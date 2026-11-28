@@ -12,6 +12,8 @@ const BIN_STATE_FILE = path.join(os.tmpdir(), '032music-e2e-bin.json');
 
 let tempRoot = null;
 let serverChild = null;
+let serverDBPath = null;
+let serverDataDir = null;
 
 function findGo() {
   const candidates = [process.env.GO || 'go', 'C:\\Program Files\\Go\\bin\\go.exe'];
@@ -47,6 +49,8 @@ async function startIsolatedServer() {
   }
 
   const dbPath = path.join(dataDir, 'music.db');
+  serverDBPath = dbPath;
+  serverDataDir = dataDir;
   const logFd = fs.openSync(path.join(tempRoot, 'server.log'), 'a');
   serverChild = spawn(serverBin, [], {
     cwd: ROOT,
@@ -88,16 +92,43 @@ async function startIsolatedServer() {
     }
     await new Promise((r) => setTimeout(r, 250));
   }
+}
 
+function seedIsolatedReviewHub() {
+  const go = findGo();
   const seedBin = path.join(tempRoot, process.platform === 'win32' ? 'seed_review_center.exe' : 'seed_review_center');
   const buildSeed = spawnSync(go, ['build', '-o', seedBin, './scripts/seed_review_center_e2e.go'], { cwd: ROOT, encoding: 'utf8' });
   if (buildSeed.error || buildSeed.status !== 0) {
     throw new Error(`seed_review_center_e2e build failed: ${buildSeed.error ? buildSeed.error.message : buildSeed.stderr}`);
   }
-  const seeded = spawnSync(seedBin, [dbPath, dataDir], { cwd: ROOT, encoding: 'utf8' });
+  const seeded = spawnSync(seedBin, [serverDBPath, serverDataDir], { cwd: ROOT, encoding: 'utf8' });
   if (seeded.error || seeded.status !== 0) {
     throw new Error(`seed_review_center_e2e failed: ${seeded.error ? seeded.error.message : seeded.stderr}`);
   }
+}
+
+async function assertWideHubGeometry(page, width, blockSelector) {
+  await page.setViewportSize({ width, height: 1080 });
+  const metrics = await page.evaluate((sel) => {
+    const main = document.querySelector('#app-main');
+    const mainRect = main.getBoundingClientRect();
+    const block = document.querySelector(sel);
+    const blockRect = block ? block.getBoundingClientRect() : null;
+    const css = getComputedStyle(main);
+    const innerLeft = mainRect.left + parseFloat(css.paddingLeft);
+    const innerRight = mainRect.right - parseFloat(css.paddingRight);
+    return {
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+      rightEdgeGap: Math.abs(mainRect.right - window.innerWidth),
+      blockWidth: blockRect ? blockRect.width : 0,
+      leftGap: blockRect ? blockRect.left - innerLeft : -1,
+      rightGap: blockRect ? innerRight - blockRect.right : -1,
+    };
+  }, blockSelector);
+  expect(metrics.overflow, `horizontal overflow at ${width}`).toBeLessThanOrEqual(0);
+  expect(metrics.rightEdgeGap, `#app-main right edge gap at ${width}`).toBeLessThanOrEqual(1);
+  expect(metrics.blockWidth, `${blockSelector} width at ${width}`).toBeGreaterThanOrEqual(1900);
+  expect(Math.abs(metrics.leftGap - metrics.rightGap), `${blockSelector} symmetric centering at ${width}`).toBeLessThanOrEqual(2);
 }
 
 async function stopIsolatedServer() {
@@ -117,7 +148,7 @@ async function stopIsolatedServer() {
 
 test.use({ baseURL: `http://127.0.0.1:${REVIEW_PORT}` });
 
-test.describe('Review Center Hub (/admin/review), filter presets, relay & PJAX badge sync', () => {
+test.describe.serial('Review Center Hub (/admin/review), filter presets, relay & PJAX badge sync', () => {
   test.beforeAll(async ({}, testInfo) => {
     if (testInfo.project.name !== 'desktop-chromium') return;
     testInfo.setTimeout(90_000);
@@ -129,9 +160,68 @@ test.describe('Review Center Hub (/admin/review), filter presets, relay & PJAX b
     await stopIsolatedServer();
   });
 
-  test('three rings, light/dark themes, preset filter jumps, relay zero-state and PJAX badge sync', async ({ page }, testInfo) => {
+  test('all-clear zero-state checkmark centering, success color & 4K wide-screen canvas', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop-chromium', '审核中心总览 E2E 在桌面端实例运行');
     test.setTimeout(60_000);
+
+    await page.goto('/admin/login');
+    await page.getByLabel('用户名').fill('admin');
+    await page.getByLabel('密码').fill('e2e-admin-password');
+    await page.getByRole('button', { name: /登录/ }).click();
+    await expect(page).toHaveURL(/\/admin(\/setup)?$/);
+
+    await page.goto('/admin/review');
+    await expect(page.locator('.review-hub-count-pill')).toContainText('核心审核已清零');
+    await expect(page.locator('.review-hub-zero')).toContainText('核心内容审核已全部清零');
+
+    // Verify checkmark icon is properly grid-centered in success color (not overridden by .zero-state span)
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
+      const checkMetrics = await page.evaluate(() => {
+        const box = document.querySelector('.review-hub-zero-ic');
+        const svg = box.querySelector('svg.icon');
+        const br = box.getBoundingClientRect();
+        const sr = svg.getBoundingClientRect();
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--success)';
+        document.body.appendChild(probe);
+        const expectedSuccess = getComputedStyle(probe).color;
+        probe.remove();
+        return {
+          display: getComputedStyle(box).display,
+          color: getComputedStyle(box).color,
+          expectedSuccess,
+          svgWidth: sr.width,
+          svgHeight: sr.height,
+          dx: Math.abs((sr.left + sr.right) / 2 - (br.left + br.right) / 2),
+          dy: Math.abs((sr.top + sr.bottom) / 2 - (br.top + br.bottom) / 2),
+        };
+      });
+      expect(checkMetrics.display, `zero-ic display in ${theme}`).toBe('grid');
+      expect(checkMetrics.color, `zero-ic color in ${theme}`).toBe(checkMetrics.expectedSuccess);
+      expect(checkMetrics.svgWidth, `zero-ic svg width in ${theme}`).toBeGreaterThanOrEqual(20);
+      expect(checkMetrics.svgHeight, `zero-ic svg height in ${theme}`).toBeGreaterThanOrEqual(20);
+      expect(checkMetrics.dx, `zero-ic svg horizontal center in ${theme}`).toBeLessThanOrEqual(1);
+      expect(checkMetrics.dy, `zero-ic svg vertical center in ${theme}`).toBeLessThanOrEqual(1);
+    }
+
+    // Verify 2K (2560px) and 4K (3840px) full-canvas shell + centered admin-max width
+    for (const width of [2560, 3840]) {
+      await assertWideHubGeometry(page, width, '.review-hub-zero');
+    }
+
+    if (process.env.REVIEW_HUB_SHOTS_DIR) {
+      fs.mkdirSync(process.env.REVIEW_HUB_SHOTS_DIR, { recursive: true });
+      await page.setViewportSize({ width: 2560, height: 1280 });
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+      await page.screenshot({ path: path.join(process.env.REVIEW_HUB_SHOTS_DIR, 'review-hub-clear-2560-dark.png'), fullPage: true });
+    }
+  });
+
+  test('three rings, light/dark themes, 4K multi-column layout, preset filter jumps, relay zero-state and PJAX badge sync', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-chromium', '审核中心总览 E2E 在桌面端实例运行');
+    test.setTimeout(60_000);
+    seedIsolatedReviewHub();
 
     const consoleErrors = [];
     page.on('console', (msg) => {
@@ -143,7 +233,7 @@ test.describe('Review Center Hub (/admin/review), filter presets, relay & PJAX b
     await page.getByLabel('用户名').fill('admin');
     await page.getByLabel('密码').fill('e2e-admin-password');
     await page.getByRole('button', { name: /登录/ }).click();
-    await expect(page).toHaveURL(/\/admin$/);
+    await expect(page).toHaveURL(/\/admin(\/setup)?$/);
 
     // 1) Home footer points to /admin/review with unified core badge = 6
     // (2 identity + 1 credit split + 2 avatars + 1 alias = 6; work review = 0)
@@ -177,7 +267,26 @@ test.describe('Review Center Hub (/admin/review), filter presets, relay & PJAX b
     await expect(page.locator('#review-hub-ops')).toContainText('受保护但无引用作品（1 部）');
     await expect(page.locator('#review-hub-ops')).toContainText('缺失音频文件（1 个）');
 
-    // Light & Dark theme check + no horizontal overflow on both desktop (1280x800) and mobile (375x760)
+    // Light & Dark theme check + no horizontal overflow on desktop (1280x800), 2K/4K (2560/3840) and mobile (375x760)
+    for (const width of [2560, 3840]) {
+      await assertWideHubGeometry(page, width, '.review-hub-core-grid');
+      const gridInfo = await page.evaluate(() => ({
+        coreCols: getComputedStyle(document.querySelector('.review-hub-core-grid')).gridTemplateColumns.split(' ').length,
+        leadWidth: document.querySelector('.review-hub-card.is-lead').getBoundingClientRect().width,
+        opsCols: getComputedStyle(document.querySelector('.review-hub-ops-list')).gridTemplateColumns.split(' ').length,
+      }));
+      expect(gridInfo.coreCols, `core grid columns at ${width}`).toBe(4);
+      expect(gridInfo.leadWidth, `lead card full-span width at ${width}`).toBeGreaterThanOrEqual(1900);
+      expect(gridInfo.opsCols, `ops list multi-column at ${width}`).toBe(2);
+    }
+    if (process.env.REVIEW_HUB_SHOTS_DIR) {
+      fs.mkdirSync(process.env.REVIEW_HUB_SHOTS_DIR, { recursive: true });
+      await page.setViewportSize({ width: 2560, height: 1280 });
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+      await page.screenshot({ path: path.join(process.env.REVIEW_HUB_SHOTS_DIR, 'review-hub-seeded-2560-dark.png'), fullPage: true });
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+      await page.screenshot({ path: path.join(process.env.REVIEW_HUB_SHOTS_DIR, 'review-hub-seeded-2560-light.png'), fullPage: true });
+    }
     for (const vp of [{ width: 1280, height: 800 }, { width: 375, height: 760 }]) {
       await page.setViewportSize(vp);
       for (const theme of ['light', 'dark']) {

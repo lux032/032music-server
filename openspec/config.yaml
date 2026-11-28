@@ -1,32 +1,14 @@
 schema: spec-driven
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
+context: |
+  - 032music-server Web UI 遵循 `DESIGN.md`（中性灰层级、1px 无阴影平面管理卡片、单一紫色强调色、深浅双主题成对令牌）及 `openspec/specs/web-wide-screen-layout/spec.md`。
+  - 任何涉及 Web 模板或 CSS 的变更 MUST 保持 `#app-main` 及页面 `*-main` 根类不设固定 `max-width`（全幅占满侧边栏与右边界之间），管理页统一使用 `.admin-wrap`（继承 `var(--admin-max)` 居中宽画布，常规 `1860px` / `≥1760px` 为 `2040px`），并用 `@container app-main` 在 2K/4K 宽屏下做多列扩展，禁止左对齐窄栏导致右侧大面积留白。
+  - CSS 仅引用 `tokens.css`（或同层样式）中真实定义的令牌；在 `.zero-state` 等共享容器内添加图标或结构块时须避免被 `base.css` 通用子元素规则（如 `.zero-state span`）覆盖。
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
-
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+rules:
+  design:
+    - 涉及 Web 页面或组件布局改动时，必须在设计中明确说明 1280px、1920px、2560px/3840px（2K/4K 宽屏）及 ≤900px 移动端的容器宽屏适配策略（使用 `.admin-wrap` 与 `@container app-main`，不得限制 `#app-main` 宽度）。
+  specs:
+    - 新增或重构 Web 页面时，必须在规格场景中覆盖宽屏（2560px/3840px）与移动端的布局表现及零状态呈现，保持与 `openspec/specs/web-wide-screen-layout/spec.md` 一致。
+  tasks:
+    - 涉及 Web UI 改动时，验证任务必须包含 2560px/3840px 宽屏与 375px 移动端无右侧大片留白、无横向溢出检查，以及静态 CSS 护栏/Playwright 回归验证。

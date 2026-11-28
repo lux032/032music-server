@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -313,5 +314,135 @@ func TestVersionedPlayerModulesJavaScriptMIME(t *testing.T) {
 				t.Fatalf("Content-Type = %q", ct)
 			}
 		})
+	}
+}
+
+// Guardrail for openspec/specs/web-wide-screen-layout/spec.md:
+// 1. Never set a fixed max-width on #app-main or any page root .*-main class.
+// 2. Never reference undefined CSS custom properties without fallback.
+// 3. Keep .zero-state .review-hub-zero-ic specificity above .zero-state span.
+func TestCSSWideScreenShellAndTokenGuards(t *testing.T) {
+	app, _, _ := setupTestApp(t)
+
+	commentRe := regexp.MustCompile(`(?s)/\*.*?\*/`)
+	defVarRe := regexp.MustCompile(`(--[a-zA-Z0-9_-]+)\s*:`)
+	useVarNoFallbackRe := regexp.MustCompile(`var\(\s*(--[a-zA-Z0-9_-]+)\s*\)`)
+	mainClassRe := regexp.MustCompile(`\.[a-zA-Z0-9_-]*-main(?:$|[:.\[])`)
+	combinatorSplitRe := regexp.MustCompile(`[\s>+~]+`)
+
+	cssFiles := make(map[string]string)
+	definedVars := make(map[string]bool)
+	for name, file := range app.assets.files {
+		if !strings.HasSuffix(name, ".css") {
+			continue
+		}
+		cleaned := commentRe.ReplaceAllString(string(file.body), "")
+		cssFiles[name] = cleaned
+		for _, m := range defVarRe.FindAllStringSubmatch(cleaned, -1) {
+			definedVars[m[1]] = true
+		}
+	}
+	if len(cssFiles) == 0 {
+		t.Fatal("no embedded CSS files found")
+	}
+
+	// Known dynamically set or pre-existing legacy custom properties.
+	allowedExternalVars := map[string]bool{
+		"--h":         true, // inline hero height variable on home.html
+		"--shadow-sm": true, // pre-existing legacy reference in discovery.css
+		"--surface-2": true, // pre-existing legacy reference in pages.css
+	}
+
+	// 1) Check undefined custom property references (without fallback).
+	for name, css := range cssFiles {
+		for _, m := range useVarNoFallbackRe.FindAllStringSubmatch(css, -1) {
+			tok := m[1]
+			if !definedVars[tok] && !allowedExternalVars[tok] {
+				t.Errorf("%s references undefined CSS custom property %s without fallback", name, tok)
+			}
+		}
+	}
+
+	// 2) Walk all CSS rule blocks (including nested @media / @container blocks)
+	// and fail if #app-main or any root .*-main selector declares a fixed max-width.
+	var scanBlocks func(file, src string)
+	scanBlocks = func(file, src string) {
+		i := 0
+		n := len(src)
+		for i < n {
+			// Skip whitespace and stray semicolons.
+			for i < n && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n' || src[i] == ';') {
+				i++
+			}
+			if i >= n {
+				break
+			}
+			start := i
+			for i < n && src[i] != '{' && src[i] != ';' {
+				i++
+			}
+			if i >= n || src[i] == ';' {
+				i++
+				continue
+			}
+			prelude := strings.TrimSpace(src[start:i])
+			i++ // skip '{'
+			bodyStart := i
+			depth := 1
+			for i < n && depth > 0 {
+				if src[i] == '{' {
+					depth++
+				} else if src[i] == '}' {
+					depth--
+				}
+				i++
+			}
+			body := src[bodyStart : i-1]
+			if strings.HasPrefix(prelude, "@") {
+				if strings.Contains(body, "{") {
+					scanBlocks(file, body)
+				}
+				continue
+			}
+			targetsMainRoot := false
+			for _, sel := range strings.Split(prelude, ",") {
+				sel = strings.TrimSpace(sel)
+				if sel == "" {
+					continue
+				}
+				parts := combinatorSplitRe.Split(sel, -1)
+				last := strings.TrimSpace(parts[len(parts)-1])
+				if strings.Contains(last, "#app-main") || mainClassRe.MatchString(last) {
+					targetsMainRoot = true
+					break
+				}
+			}
+			if !targetsMainRoot {
+				continue
+			}
+			for _, decl := range strings.Split(body, ";") {
+				colon := strings.IndexByte(decl, ':')
+				if colon < 0 {
+					continue
+				}
+				prop := strings.ToLower(strings.TrimSpace(decl[:colon]))
+				if prop != "max-width" {
+					continue
+				}
+				val := strings.ToLower(strings.TrimSpace(decl[colon+1:]))
+				val = strings.TrimSpace(strings.TrimSuffix(val, "!important"))
+				if val != "none" {
+					t.Errorf("%s sets max-width:%s on page root selector %q; #app-main / .*-main must never be width-capped (use .admin-wrap > * var(--admin-max) instead)", file, val, prelude)
+				}
+			}
+		}
+	}
+	for name, css := range cssFiles {
+		scanBlocks(name, css)
+	}
+
+	// 3) Keep zero-state icon container specificity above base.css ".zero-state span".
+	if !strings.Contains(cssFiles["pages.css"], ".zero-state .review-hub-zero-ic") {
+		t.Errorf("pages.css must scope .zero-state .review-hub-zero-ic to outrank base.css .zero-state span")
 	}
 }

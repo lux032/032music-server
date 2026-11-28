@@ -104,11 +104,17 @@ rounded:
   cover: "6px"
   pill: "999px"
 spacing:
-  content-gutter: "clamp(22px, 3.4vw, 48px)"
+  content-gutter: "clamp(24px, 2.4vw, 40px)"
+  content-gutter-wide: "48px"
   main-top: "34px"
-  sidebar-width: "232px"
-  now-playing-width: "340px"
-  player-height: "80px"
+  sidebar-width: "248px"
+  sidebar-width-wide: "268px"
+  now-playing-width: "396px"
+  now-playing-width-wide: "420px"
+  player-height: "86px"
+  player-height-wide: "92px"
+  admin-max: "1860px"
+  admin-max-wide: "2040px"
   album-grid-row-gap: "30px"
   album-grid-column-gap: "22px"
 components:
@@ -255,11 +261,16 @@ components:
 
 ## Layout
 
-固定壳层：左侧导航栏 232px 固定，右侧当前播放面板 340px 固定且可收起（收起后内容右边距归零），底部播放栏 80px 横跨全宽。主内容区顶部内边距 34px，左右使用 clamp(22px, 3.4vw, 48px) 的流动边距，底部为播放栏留出高度加 40px。
+固定壳层：左侧导航栏 248px（`≥1760px` 宽屏 268px）固定，右侧当前播放面板 396px（宽屏 420px）固定且可收起（收起或进入管理工作区后内容右边距归零），底部播放栏 86px（宽屏 92px）横跨全宽。主内容区 `#app-main` 顶部内边距 34px，左右使用流动边距（`clamp(24px, 2.4vw, 40px)`，宽屏 `48px`），底部为播放栏留出高度加 40px，并声明为 `container: app-main / inline-size` 容器查询宿主。
 
 专辑网格默认 4 列（可由网格尺寸滑块调整），≤1200px 默认 3 列，≤900px 固定 3 列；行距 30px、列距 22px（移动端 20px / 12px）。页头标题与计数共用基线，搜索与工具在右侧（桌面搜索宽 min(380px, 44%)）。
 
+管理工作区页面统一在 `<main id="app-main">` 上使用 `.admin-wrap`，其直接子区块自动继承 `max-width: var(--admin-max)`（`1860px`，`≥1760px` 宽屏 `2040px`）与 `margin-inline: auto` 对称居中展开；浏览/发现页则直接铺满 `#app-main` 全宽。卡片集合、设置表单组、审核队列与多条运维提醒须通过 `@container app-main (min-width: ...)` 在 2K/4K 宽屏下自动扩展为 2–4 列网格，既避免右侧大片空白，也避免单行卡片过宽导致正文与右侧按钮视距割裂。
+
 ≤900px：侧栏转为播放栏上方 60px 的底部导航，只保留主要入口，其余进入“更多”浮层；当前播放面板变为全屏抽屉；主内容内边距变为 22px 18px。≤480px 进一步隐藏播放栏次要控件。
+
+### Named Rules
+**The Full-Canvas Shell & Wide-Screen Adaptation Rule.** 绝不在 `#app-main` 或任何页面 `*-main` 根类上设置固定 `max-width`；管理页必须通过 `.admin-wrap` 共享 `--admin-max` 对称宽画布，并在 2K/4K 视口（`2560px` / `3840px`）使用 `@container app-main` 扩展多列布局与回归校验，杜绝左对齐窄栏造成右侧大面积空白（规范详见 `openspec/specs/web-wide-screen-layout/spec.md`）。
 
 ## Elevation & Depth
 
@@ -327,7 +338,8 @@ components:
 ## Do's and Don'ts
 
 ### Do:
-- **Do** 在应用内直接使用 `tokens.css` 的变量，并同时验证浅色与深色主题。
+- **Do** 在应用内直接使用 `tokens.css` 中真实定义的变量，并同时验证浅色与深色主题。
+- **Do** 保持 `#app-main` 全宽占满壳层空间，管理页使用 `.admin-wrap`（`--admin-max` 居中）并配合 `@container app-main` 适配 2K/4K 宽屏（回归验证覆盖 `2560px` / `3840px` 与 `375px`）。
 - **Do** 把紫色限制在主操作、播放、进度与当前选中上。
 - **Do** 用 2px 实心紫色外框、2px 偏移作为全局焦点指示。
 - **Do** 保持封面正方形、6px 圆角，悬停只做 1.02 缩放与阴影加深。
@@ -335,6 +347,8 @@ components:
 - **Do** 遵守 `prefers-reduced-motion`：取消缩放、页面入场与均衡器动画。
 
 ### Don't:
+- **Don't** 给 `#app-main` 或页面 `*-main` 根类设置 `max-width`（如 `1060px` / `1120px`），也不要用左对齐窄单列在 4K 大屏右侧留出大片空白。
+- **Don't** 在样式表中引用 `tokens.css` 未定义的 CSS 自定义属性，或在 `.zero-state` 中用普通 `<span>` 承载图标而被 `.zero-state span` 基础规则覆盖。
 - **Don't** 把紫色用于次要按钮、筛选触发器或行内工具。
 - **Don't** 给管理卡片加阴影。
 - **Don't** 用半透明 accent-line 作为焦点环（在白底上仅 1.6:1，低于 3:1）。

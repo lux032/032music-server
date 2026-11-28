@@ -359,8 +359,9 @@
       min-height: 100vh;
       margin-left: var(--sidebar-w);
       padding: 24px var(--content-gutter) calc(var(--player-h) + 52px);
+      container: app-main / inline-size;
     }
-    .workspace { max-width: 1120px; margin: 0 auto; }
+    .workspace { max-width: var(--admin-max, 2040px); margin: 0 auto; }
 
     /* ---- Prototype Controls Bar ---- */
     .proto-bar {
