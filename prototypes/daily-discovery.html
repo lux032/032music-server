@@ -367,7 +367,8 @@
     }
     .mode-tabs {
       display: flex; align-items: center; gap: 24px;
-      overflow-x: auto;
+      max-width: 100%; margin-bottom: -1px;
+      overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
     }
     .grid-size-control {
       display: inline-flex; align-items: center; gap: 8px;
@@ -390,15 +391,16 @@
     .mode-tab {
       position: relative;
       display: inline-flex; align-items: center; gap: 8px;
-      border: 0; background: transparent;
-      padding: 0 0 12px;
+      flex: none; border: 0; background: transparent;
+      padding: 2px 0 13px;
       color: var(--muted); font-size: 0.92rem; font-weight: 600; white-space: nowrap;
       transition: color var(--dur) var(--ease);
     }
     .mode-tab:hover { color: var(--text); }
+    .mode-tab:focus-visible { outline-offset: -2px; }
     .mode-tab[aria-selected="true"] { color: var(--text); }
     .mode-tab[aria-selected="true"]::after {
-      content: ""; position: absolute; left: 0; right: 0; bottom: -1px;
+      content: ""; position: absolute; left: 0; right: 0; bottom: 0;
       height: 2px; background: var(--accent);
     }
     .tab-badge {

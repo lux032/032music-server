@@ -145,6 +145,13 @@ test('未重建 RG 直达每日发掘、零默认值设置、三通道简报、�
     await expect(page.locator('[data-discovery-grid]')).toContainText('每日发掘');
   }
 
-  // Zero horizontal overflow check across desktop, mobile-375, and boundary-820.
+  // Zero horizontal page overflow and zero vertical overflow on mode tabs across all viewports.
   expect(await page.locator('body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const modeTabsOverflow = await page.locator('.discovery-mode-tabs').evaluate(el => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+    overflowY: getComputedStyle(el).overflowY,
+  }));
+  expect(modeTabsOverflow.scrollHeight).toBeLessThanOrEqual(modeTabsOverflow.clientHeight);
+  expect(modeTabsOverflow.overflowY).toBe('hidden');
 });

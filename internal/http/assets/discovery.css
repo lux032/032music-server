@@ -11,18 +11,24 @@
   margin-top: 18px; margin-bottom: 18px;
   border-bottom: 1px solid var(--line);
 }
-.discovery-mode-tabs { display: flex; align-items: center; gap: 22px; overflow-x: auto; }
+.discovery-mode-tabs {
+  display: flex; align-items: center; gap: 22px;
+  max-width: 100%; margin-bottom: -1px;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+}
 .discovery-mode-tab {
   position: relative; display: inline-flex; align-items: center; gap: 7px;
-  min-height: 0; border: 0; border-radius: 0; padding: 0 0 11px;
+  flex: none; min-height: 0; border: 0; border-radius: 0; padding: 2px 0 12px;
   background: transparent; color: var(--muted);
   font-size: var(--fs-md); font-weight: 600; white-space: nowrap;
   transition: color var(--dur) var(--ease);
 }
 .discovery-mode-tab:hover { background: transparent; color: var(--text); }
+.discovery-mode-tab:active { transform: none; }
+.discovery-mode-tab:focus-visible { outline-offset: -2px; }
 .discovery-mode-tab[aria-pressed="true"] { color: var(--text); }
 .discovery-mode-tab[aria-pressed="true"]::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: -1px;
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0;
   height: 2px; background: var(--accent);
 }
 .discovery-tab-badge {
