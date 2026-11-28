@@ -1,0 +1,2815 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="032 Music Server 每日发掘与统一搜种下载交互原型">
+  <title>发现 · 每日发掘原型 · 032 Music Server</title>
+  <style>
+    @font-face {
+      font-family: Inter;
+      src: url('../internal/http/assets/inter-latin.woff2') format('woff2');
+      font-style: normal;
+      font-weight: 400 800;
+      font-display: swap;
+    }
+
+    :root {
+      color-scheme: light;
+      --font-ui: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
+
+      --bg: #fafafa;
+      --bg-soft: #f4f4f5;
+      --bg-panel: #ffffff;
+      --surface: #ffffff;
+      --surface-hover: #f0f0f2;
+      --surface-sunken: #ededf0;
+      --fill: #efeff2;
+      --fill-hover: #e4e4e9;
+      --line: #e6e6ea;
+      --line-strong: #d4d4da;
+
+      --text: #111113;
+      --text-secondary: #4f4f59;
+      --muted: #64646e;
+      --text-on-accent: #ffffff;
+
+      --accent: #5b47e0;
+      --accent-hover: #4a37c9;
+      --accent-active: #3d2db0;
+      --accent-soft: rgba(91, 71, 224, 0.09);
+      --accent-soft-strong: rgba(91, 71, 224, 0.16);
+      --accent-strong-text: #4a37c9;
+
+      --danger: #c42b44;
+      --danger-soft: rgba(196, 43, 68, 0.09);
+      --danger-line: rgba(196, 43, 68, 0.35);
+      --success: #0e7651;
+      --success-soft: rgba(14, 118, 81, 0.09);
+      --success-line: rgba(14, 118, 81, 0.36);
+      --warning: #9a5b00;
+      --warning-soft: rgba(154, 91, 0, 0.09);
+      --warning-line: rgba(154, 91, 0, 0.38);
+
+      --scrim: rgba(17, 17, 19, 0.42);
+      --shadow-xs: 0 1px 2px rgba(17, 17, 19, 0.06);
+      --shadow-cover: 0 2px 6px rgba(17, 17, 19, 0.1);
+      --shadow-cover-hover: 0 16px 30px -12px rgba(17, 17, 19, 0.34);
+      --shadow-hero: 0 22px 42px -18px rgba(17, 17, 19, 0.36);
+      --shadow-popover: 0 14px 40px rgba(17, 17, 19, 0.16);
+
+      --radius-sm: 6px;
+      --radius-cover: 6px;
+      --radius-row: 8px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-pill: 999px;
+
+      --sidebar-w: 232px;
+      --np-w: 320px;
+      --player-h: 80px;
+      --gutter: clamp(22px, 3vw, 44px);
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+      --dur: 180ms;
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #111113;
+      --bg-soft: #161619;
+      --bg-panel: #18181b;
+      --surface: #19191c;
+      --surface-hover: #242428;
+      --surface-sunken: #222226;
+      --fill: #232327;
+      --fill-hover: #2e2e33;
+      --line: #2a2a2f;
+      --line-strong: #3a3a41;
+
+      --text: #f4f4f6;
+      --text-secondary: #b8b8c2;
+      --muted: #9a9aa5;
+      --text-on-accent: #140f33;
+
+      --accent: #8d7dff;
+      --accent-hover: #a194ff;
+      --accent-active: #b4aaff;
+      --accent-soft: rgba(141, 125, 255, 0.14);
+      --accent-soft-strong: rgba(141, 125, 255, 0.24);
+      --accent-strong-text: #b4aaff;
+
+      --danger: #ff6f83;
+      --danger-soft: rgba(255, 111, 131, 0.12);
+      --danger-line: rgba(255, 111, 131, 0.38);
+      --success: #45d39a;
+      --success-soft: rgba(69, 211, 154, 0.11);
+      --success-line: rgba(69, 211, 154, 0.38);
+      --warning: #f2b84b;
+      --warning-soft: rgba(242, 184, 75, 0.11);
+      --warning-line: rgba(242, 184, 75, 0.4);
+
+      --scrim: rgba(0, 0, 0, 0.62);
+      --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+      --shadow-cover: 0 2px 6px rgba(0, 0, 0, 0.38);
+      --shadow-cover-hover: 0 16px 30px -12px rgba(0, 0, 0, 0.72);
+      --shadow-hero: 0 26px 46px -20px rgba(0, 0, 0, 0.78);
+      --shadow-popover: 0 18px 44px rgba(0, 0, 0, 0.54);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { background: var(--bg); }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-ui);
+      font-size: 0.92rem;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    h1, h2, h3, h4, p { margin: 0; }
+    ul, ol { margin: 0; padding: 0; list-style: none; }
+    img { display: block; max-width: 100%; }
+    a { color: inherit; text-decoration: none; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: 0.48; }
+    input, textarea { caret-color: var(--accent); }
+    ::selection { background: var(--accent-soft-strong); color: var(--text); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+    .icon {
+      width: 18px; height: 18px; flex: none;
+      fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
+    .icon-sm { width: 15px; height: 15px; }
+    .icon-xs { width: 13px; height: 13px; }
+    .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+    /* Shell: fixed sidebar, optional right now-playing, fixed bottom player bar */
+    .sidebar {
+      position: fixed; inset: 0 auto var(--player-h) 0; z-index: 30;
+      width: var(--sidebar-w);
+      display: flex; flex-direction: column;
+      padding: 20px 14px 14px;
+      background: var(--bg);
+      border-right: 1px solid var(--line);
+    }
+    .wordmark {
+      display: flex; align-items: center; gap: 9px;
+      padding: 4px 10px 18px;
+      font-weight: 800;
+    }
+    .wordmark img { width: 28px; height: 28px; border-radius: var(--radius-sm); }
+    .wordmark-num { font-size: 1.15rem; letter-spacing: -0.03em; line-height: 1; }
+    .wordmark-tag {
+      margin-left: 2px; color: var(--muted);
+      font-size: 0.74rem; font-weight: 700; letter-spacing: 0.12em;
+    }
+
+    .nav { display: grid; gap: 2px; }
+    .nav-link {
+      display: flex; align-items: center; gap: 11px;
+      height: 38px; border: 0; border-radius: var(--radius-row);
+      padding: 8px 12px;
+      background: transparent; color: var(--text-secondary);
+      font-size: 0.92rem; font-weight: 500; text-align: left;
+      transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+    }
+    .nav-link:hover { background: var(--fill); color: var(--text); }
+    .nav-link.active { background: var(--fill); color: var(--text); font-weight: 700; }
+    .nav-link.active .icon { color: var(--accent); }
+
+    .nav-divider { height: 1px; margin: 12px 10px; background: var(--line); }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      display: grid; gap: 10px;
+    }
+    .health-row {
+      display: flex; align-items: center; gap: 8px;
+      padding: 0 8px; color: var(--muted); font-size: 0.84rem;
+    }
+    .status-dot {
+      width: 7px; height: 7px; border-radius: 50%; flex: none;
+      background: var(--success);
+    }
+    .status-dot.is-warning { background: var(--warning); }
+    .account-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 2px 8px; color: var(--text-secondary); font-size: 0.84rem;
+    }
+
+    .now-playing {
+      position: fixed; inset: 0 0 var(--player-h) auto; z-index: 20;
+      width: var(--np-w);
+      display: flex; flex-direction: column;
+      padding: 22px 20px;
+      background: var(--bg-panel);
+      border-left: 1px solid var(--line);
+      overflow-y: auto;
+    }
+    body.np-collapsed .now-playing { display: none; }
+    body.np-collapsed .app-main { margin-right: 0; }
+    .np-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .np-head h2 { font-size: 0.92rem; font-weight: 700; }
+    .np-cover {
+      width: 100%; aspect-ratio: 1; object-fit: cover;
+      margin-top: 16px; border-radius: var(--radius-cover);
+      background: var(--surface-sunken); box-shadow: var(--shadow-hero);
+    }
+    .np-title { margin-top: 16px; font-size: 1.05rem; font-weight: 700; line-height: 1.3; }
+    .np-artist { margin-top: 3px; color: var(--text-secondary); font-size: 0.84rem; }
+    .np-progress {
+      height: 5px; margin-top: 16px; border-radius: var(--radius-pill);
+      background: var(--surface-sunken); overflow: hidden;
+    }
+    .np-progress > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+    .np-times {
+      display: flex; justify-content: space-between; margin-top: 6px;
+      color: var(--muted); font-size: 0.74rem; font-variant-numeric: tabular-nums;
+    }
+    .np-queue { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
+    .np-queue h3 { font-size: 0.84rem; font-weight: 700; color: var(--text-secondary); margin-bottom: 10px; }
+    .np-queue-list { display: grid; gap: 2px; }
+    .np-queue-list li {
+      display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; align-items: center;
+      padding: 7px 8px; border-radius: var(--radius-row);
+      color: var(--text-secondary); font-size: 0.84rem;
+    }
+    .np-queue-list li:hover { background: var(--fill); color: var(--text); }
+    .np-queue-list li.is-playing { background: var(--accent-soft); color: var(--accent-strong-text); font-weight: 600; }
+    .np-queue-list .track-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .np-queue-list small { color: var(--muted); font-size: 0.74rem; font-variant-numeric: tabular-nums; }
+
+    /* Player bar: Ink Transport Rule */
+    .player-bar {
+      position: fixed; inset: auto 0 0 0; z-index: 40;
+      height: var(--player-h);
+      display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      align-items: center; gap: 16px;
+      padding: 0 20px;
+      background: var(--bg-panel);
+      border-top: 1px solid var(--line);
+    }
+    .player-track { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .player-track img {
+      width: 48px; height: 48px; border-radius: var(--radius-cover);
+      object-fit: cover; box-shadow: var(--shadow-cover); flex: none;
+    }
+    .player-track-copy { min-width: 0; }
+    .player-track-copy strong {
+      display: block; font-size: 0.92rem; font-weight: 600;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .player-track-copy span {
+      display: block; color: var(--text-secondary); font-size: 0.74rem;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .player-controls { display: flex; align-items: center; gap: 10px; }
+    .player-play-main {
+      width: 44px; height: 44px; border: 0; border-radius: var(--radius-pill);
+      display: inline-grid; place-items: center;
+      background: var(--text); color: var(--bg);
+      transition: transform var(--dur) var(--ease), opacity var(--dur) var(--ease);
+    }
+    .player-play-main:hover { transform: scale(1.06); }
+    .player-play-main:active { transform: scale(0.98); }
+    .player-right {
+      display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+      color: var(--muted);
+    }
+    .player-volume { width: 88px; height: 4px; accent-color: var(--accent); }
+
+    /* Main content area */
+    .app-main {
+      min-height: 100vh;
+      margin-left: var(--sidebar-w);
+      margin-right: var(--np-w);
+      padding: 34px var(--gutter) calc(var(--player-h) + 44px);
+    }
+    .content-wrap { width: 100%; }
+
+    /* Buttons & shared controls (Filled Control Rule + One Violet Rule) */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      min-height: 36px; border: 0; border-radius: var(--radius-pill);
+      padding: 0.5rem 1rem;
+      font-size: 0.84rem; font-weight: 600; white-space: nowrap;
+      transition: background var(--dur) var(--ease), color var(--dur) var(--ease), transform 120ms var(--ease);
+    }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn-primary { background: var(--accent); color: var(--text-on-accent); }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn-secondary { background: var(--fill); color: var(--text); }
+    .btn-secondary:hover:not(:disabled) { background: var(--fill-hover); }
+    .btn-ghost { background: transparent; color: var(--text-secondary); }
+    .btn-ghost:hover:not(:disabled) { background: var(--fill); color: var(--text); }
+    .btn-danger { background: var(--danger); color: #ffffff; }
+    .btn-sm { min-height: 32px; padding: 0.36rem 0.85rem; font-size: 0.84rem; }
+
+    .icon-btn {
+      width: 34px; height: 34px; border: 0; border-radius: var(--radius-row);
+      display: inline-grid; place-items: center; flex: none;
+      background: transparent; color: var(--muted);
+      transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+    }
+    .icon-btn:hover { background: var(--fill); color: var(--text); }
+
+    .text-link {
+      color: var(--accent-strong-text); font-weight: 600;
+      text-underline-offset: 3px;
+    }
+    .text-link:hover { text-decoration: underline; }
+
+    /* Page header */
+    .page-header {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 12px 20px; flex-wrap: wrap;
+    }
+    .page-header > div:first-child { flex: 1 1 340px; min-width: 0; }
+    .page-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .page-header h1 {
+      font-size: 1.9rem; font-weight: 800; line-height: 1.15; letter-spacing: -0.025em;
+    }
+    .proto-pill {
+      display: inline-flex; align-items: center;
+      padding: 2px 9px; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--muted);
+      font-size: 0.74rem; font-weight: 600;
+    }
+    .page-sub {
+      margin-top: 6px; color: var(--text-secondary); font-size: 0.92rem;
+      max-width: 58ch;
+    }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex: none; padding-top: 4px; }
+    .mobile-only { display: none; }
+
+    /* Top-level mode tabs + native per-row grid slider (matching Albums page) */
+    .mode-bar {
+      display: flex; align-items: flex-end; justify-content: space-between;
+      gap: 16px; flex-wrap: wrap;
+      margin-top: 22px;
+      border-bottom: 1px solid var(--line);
+    }
+    .mode-tabs {
+      display: flex; align-items: center; gap: 24px;
+      overflow-x: auto;
+    }
+    .grid-size-control {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding-bottom: 10px;
+      color: var(--muted); font-size: 0.84rem; white-space: nowrap;
+      flex: none;
+    }
+    .grid-size-control input[type="range"] {
+      width: 96px; min-height: 0; margin: 0; padding: 0; border: 0;
+      background: transparent; accent-color: var(--accent); cursor: pointer;
+    }
+    .grid-size-control output {
+      min-width: 1.8ch; color: var(--text); font-weight: 600;
+      font-variant-numeric: tabular-nums; text-align: right;
+    }
+    .grid-cap-note {
+      color: var(--muted); font-size: 0.74rem; font-variant-numeric: tabular-nums;
+    }
+    .grid-cap-note:empty { display: none; }
+    .mode-tab {
+      position: relative;
+      display: inline-flex; align-items: center; gap: 8px;
+      border: 0; background: transparent;
+      padding: 0 0 12px;
+      color: var(--muted); font-size: 0.92rem; font-weight: 600; white-space: nowrap;
+      transition: color var(--dur) var(--ease);
+    }
+    .mode-tab:hover { color: var(--text); }
+    .mode-tab[aria-selected="true"] { color: var(--text); }
+    .mode-tab[aria-selected="true"]::after {
+      content: ""; position: absolute; left: 0; right: 0; bottom: -1px;
+      height: 2px; background: var(--accent);
+    }
+    .tab-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 22px; height: 20px; padding: 0 6px;
+      border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: 0.74rem; font-weight: 600; font-variant-numeric: tabular-nums;
+    }
+    .mode-tab[aria-selected="true"] .tab-badge {
+      background: var(--accent-soft); color: var(--accent-strong-text);
+    }
+
+    /* Quiet status strip */
+    .status-strip {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px 16px; flex-wrap: wrap;
+      margin-top: 16px;
+      padding: 11px 16px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+    }
+    .status-strip-info {
+      display: flex; align-items: flex-start; gap: 10px;
+      flex: 1 1 280px; min-width: 0; font-size: 0.84rem; color: var(--text-secondary);
+    }
+    .status-strip-info .status-dot { margin-top: 7px; }
+    .status-strip-lines { display: grid; gap: 1px; min-width: 0; }
+    .status-strip-meta { color: var(--muted); font-size: 0.74rem; }
+    .status-strip-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+
+    /* Honest source gap alert (full border, no one-sided bar) */
+    .gap-alert {
+      display: flex; align-items: flex-start; gap: 10px;
+      margin-top: 14px;
+      padding: 12px 15px;
+      border: 1px solid var(--warning-line);
+      border-radius: var(--radius-lg);
+      background: var(--warning-soft);
+      color: var(--text);
+      font-size: 0.84rem;
+    }
+    .gap-alert .icon { color: var(--warning); margin-top: 2px; }
+    .gap-alert strong { font-weight: 700; color: var(--warning); }
+    .gap-alert p { margin-top: 2px; color: var(--text-secondary); font-size: 0.84rem; }
+
+    /* Sub-toolbar (subview chips + lane filters) */
+    .sub-toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px 16px; flex-wrap: wrap;
+      margin-top: 18px;
+    }
+    .chip-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 34px; border: 0; border-radius: var(--radius-pill);
+      padding: 0 13px;
+      background: var(--fill); color: var(--text-secondary);
+      font-size: 0.84rem; font-weight: 500; white-space: nowrap;
+      transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+    }
+    .chip:hover { background: var(--fill-hover); color: var(--text); }
+    .chip[aria-pressed="true"] {
+      background: var(--accent); color: var(--text-on-accent); font-weight: 600;
+    }
+    .chip-count {
+      font-size: 0.74rem; font-variant-numeric: tabular-nums; opacity: 0.85;
+    }
+    .lane-filter-group {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
+    .lane-chip {
+      height: 30px; border: 0; border-radius: var(--radius-pill);
+      padding: 0 11px;
+      background: transparent; color: var(--muted);
+      font-size: 0.84rem; font-weight: 500;
+      transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+    }
+    .lane-chip:hover { background: var(--fill); color: var(--text); }
+    .lane-chip[aria-pressed="true"] {
+      background: var(--fill-hover); color: var(--text); font-weight: 600;
+    }
+
+    /* Edition timeline (no outer card around cards — avoids nesting) */
+    .editions-stack { display: grid; gap: 34px; margin-top: 24px; }
+    .edition-head {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    .edition-head-title {
+      display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+    }
+    .edition-head h2 {
+      font-size: 1.15rem; font-weight: 700; letter-spacing: -0.01em;
+    }
+    .edition-date-code {
+      color: var(--muted); font-size: 0.84rem; font-variant-numeric: tabular-nums;
+    }
+    .edition-summary {
+      color: var(--muted); font-size: 0.74rem; font-variant-numeric: tabular-nums;
+    }
+
+    .lane-block { margin-top: 18px; }
+    .lane-block + .lane-block { margin-top: 24px; }
+    .lane-heading {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 4px 12px; flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .lane-heading h3 {
+      font-size: 0.92rem; font-weight: 700; color: var(--text-secondary);
+    }
+    .lane-heading span {
+      color: var(--muted); font-size: 0.74rem; font-variant-numeric: tabular-nums;
+    }
+
+    /* Briefing & gap-fill cards: cover-first user-adjustable grid (--discover-cols-eff) */
+    .brief-grid {
+      display: grid;
+      grid-template-columns: repeat(var(--discover-cols-eff, 3), minmax(0, 1fr));
+      gap: 20px 18px;
+      align-items: stretch;
+    }
+    .brief-card {
+      container-type: inline-size;
+      display: flex; flex-direction: column; min-width: 0;
+      padding: 14px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      transition: border-color var(--dur) var(--ease);
+    }
+    .brief-card:hover { border-color: var(--line-strong); }
+    .brief-card.is-new-batch { animation: card-reveal 240ms var(--ease) both; }
+    @keyframes card-reveal {
+      from { opacity: 0.4; transform: translateY(6px); }
+      to { opacity: 1; transform: none; }
+    }
+
+    .brief-head {
+      display: flex; flex-direction: column;
+      gap: 12px;
+    }
+    .cover-box {
+      position: relative;
+      display: block; width: 100%; aspect-ratio: 1; overflow: hidden;
+      border-radius: var(--radius-cover);
+      background: var(--surface-sunken);
+      box-shadow: var(--shadow-cover);
+      transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+    }
+    .brief-card:hover .cover-box,
+    .acq-card:hover .cover-box {
+      transform: scale(1.02);
+      box-shadow: var(--shadow-cover-hover);
+    }
+    .cover-box img { width: 100%; height: 100%; object-fit: cover; }
+
+    .cover-overlay {
+      position: absolute; inset: 8px 8px auto 8px;
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 6px; pointer-events: none;
+    }
+    .cover-pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 3px 9px; border-radius: var(--radius-pill);
+      background: rgba(17, 17, 19, 0.78);
+      color: #f4f4f6;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      font-size: 0.74rem; font-weight: 600; line-height: 1.35;
+      box-shadow: var(--shadow-xs);
+    }
+    .cover-pill-accent {
+      background: rgba(74, 55, 201, 0.9);
+      color: #ffffff;
+      border-color: rgba(255, 255, 255, 0.2);
+    }
+    .cover-pill-success {
+      background: rgba(17, 17, 19, 0.86);
+      color: #45d39a;
+      border-color: rgba(69, 211, 154, 0.4);
+    }
+    .cover-pill-warning {
+      background: rgba(17, 17, 19, 0.86);
+      color: #f2b84b;
+      border-color: rgba(242, 184, 75, 0.45);
+    }
+
+    .brief-copy { min-width: 0; }
+    .badge-row {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: 0.74rem; font-weight: 600; line-height: 1.45;
+    }
+    .pill-lane-new { background: var(--accent-soft); color: var(--accent-strong-text); }
+    .pill-success { background: var(--success-soft); color: var(--success); }
+    .pill-warning { background: var(--warning-soft); color: var(--warning); }
+    .pill-muted { background: var(--fill); color: var(--muted); }
+
+    .brief-title {
+      font-size: 1.05rem; font-weight: 650; line-height: 1.3;
+      color: var(--text); overflow-wrap: anywhere;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .brief-artist {
+      margin-top: 3px; color: var(--text-secondary); font-size: 0.84rem;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .brief-meta-row {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      margin-top: 4px;
+    }
+    .brief-meta {
+      color: var(--muted); font-size: 0.84rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .brief-reason {
+      margin-top: 10px; padding-top: 10px;
+      border-top: 1px solid var(--line);
+      color: var(--text-secondary); font-size: 0.84rem; line-height: 1.5;
+    }
+    .brief-track-note {
+      margin-top: 6px;
+      display: flex; align-items: flex-start; gap: 6px;
+      color: var(--muted); font-size: 0.84rem; font-variant-numeric: tabular-nums;
+    }
+    .brief-track-note .icon { margin-top: 3px; }
+
+    .listen-links {
+      display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .listen-link {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 3px 8px; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: 0.74rem; font-weight: 500;
+      transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+    }
+    .listen-link:hover { background: var(--fill-hover); color: var(--text); }
+
+    .card-actions {
+      display: flex; align-items: center; gap: 6px;
+      margin-top: auto; padding-top: 12px;
+    }
+    .card-actions .btn-primary { flex: 1 1 auto; padding-inline: 0.7rem; }
+    .card-actions .btn-secondary { flex: 0 0 auto; padding-inline: 0.7rem; }
+    @container (max-width: 228px) {
+      .brief-title { font-size: 0.92rem; }
+      .brief-reason { font-size: 0.84rem; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+      .card-actions { flex-wrap: wrap; }
+      .card-actions .btn-primary { flex-basis: 100%; }
+      .card-actions .btn-secondary { flex: 1 1 0; }
+    }
+
+    /* Watchlist (upcoming / pending) list */
+    .watchlist-panel { margin-top: 20px; display: grid; gap: 16px; }
+    .watchlist-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+    }
+    .watchlist-head p { color: var(--text-secondary); font-size: 0.84rem; max-width: 65ch; }
+
+    .inline-form {
+      padding: 16px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      display: grid; gap: 14px;
+    }
+    .form-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+    .field { display: grid; gap: 5px; }
+    .field label { font-size: 0.84rem; font-weight: 600; color: var(--text-secondary); }
+    .field input, .field select, .field textarea {
+      width: 100%; min-height: 38px;
+      border: 1px solid transparent; border-radius: var(--radius-md);
+      padding: 0.5rem 0.72rem;
+      background: var(--fill); color: var(--text); font-size: 0.84rem;
+      transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+    }
+    .field textarea { min-height: 76px; resize: vertical; line-height: 1.5; }
+    .field input:hover, .field select:hover, .field textarea:hover { background: var(--fill-hover); }
+    .field input:focus, .field select:focus, .field textarea:focus {
+      background: var(--surface); border-color: var(--accent);
+      outline: none; box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .field input::placeholder, .field textarea::placeholder { color: var(--muted); }
+    .field-help { color: var(--muted); font-size: 0.84rem; line-height: 1.5; }
+
+    .watch-rows {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 6px;
+      display: grid; gap: 2px;
+    }
+    .watch-row {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto;
+      gap: 12px 16px; align-items: center;
+      padding: 12px 12px; border-radius: var(--radius-row);
+      transition: background var(--dur) var(--ease);
+    }
+    .watch-row:hover { background: var(--fill); }
+    .watch-row-main { min-width: 0; }
+    .watch-row-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .watch-row-top strong { font-size: 0.92rem; font-weight: 650; }
+    .watch-row-meta {
+      margin-top: 3px; color: var(--text-secondary); font-size: 0.84rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .watch-row-note { margin-top: 4px; color: var(--muted); font-size: 0.84rem; }
+    .watch-row-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* Empty / Blocked / Unconfigured states */
+    .state-box {
+      margin-top: 22px;
+      padding: 44px 24px;
+      border: 1px dashed var(--line-strong);
+      border-radius: var(--radius-lg);
+      text-align: center;
+      display: grid; justify-items: center; gap: 10px;
+    }
+    .state-box .state-icon {
+      width: 44px; height: 44px; border-radius: var(--radius-pill);
+      display: inline-grid; place-items: center;
+      background: var(--fill); color: var(--text-secondary);
+    }
+    .state-box h2 { font-size: 1.15rem; font-weight: 700; }
+    .state-box p { max-width: 52ch; color: var(--text-secondary); font-size: 0.84rem; }
+    .state-box-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 6px; }
+
+    /* Acquisition unified queue cards: shares adjustable --discover-cols-eff grid */
+    .acq-grid {
+      display: grid;
+      grid-template-columns: repeat(var(--discover-cols-eff, 3), minmax(0, 1fr));
+      gap: 20px 18px;
+      margin-top: 20px;
+      align-items: stretch;
+    }
+    .acq-card {
+      container-type: inline-size;
+      display: flex; flex-direction: column; min-width: 0;
+      padding: 14px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      transition: border-color var(--dur) var(--ease);
+    }
+    .acq-card:hover { border-color: var(--line-strong); }
+    .acq-progress {
+      height: 5px; margin-top: 12px; border-radius: var(--radius-pill);
+      background: var(--surface-sunken); overflow: hidden;
+    }
+    .acq-progress > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+    .acq-progress.is-done > span { background: var(--success); }
+    .acq-steps {
+      display: grid; gap: 6px;
+      margin-top: 12px; padding-top: 11px;
+      border-top: 1px solid var(--line);
+      font-size: 0.84rem; color: var(--muted);
+    }
+    .acq-steps li { display: flex; align-items: flex-start; gap: 7px; }
+    .acq-steps li .icon { margin-top: 3px; }
+    .acq-steps li.is-done { color: var(--success); }
+    .acq-steps li.is-active { color: var(--accent-strong-text); font-weight: 600; }
+    .acq-note {
+      margin-top: 10px; font-size: 0.84rem; color: var(--text-secondary);
+    }
+    .acq-note.is-done { color: var(--success); font-weight: 600; }
+    .acq-torrent {
+      margin-top: 4px; color: var(--muted); font-size: 0.84rem;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+
+    /* Right-side drawers (Jackett Acquisition & Daily Settings) */
+    .drawer-backdrop {
+      position: fixed; inset: 0; z-index: 80;
+      background: var(--scrim);
+      opacity: 0; transition: opacity var(--dur) var(--ease);
+    }
+    .drawer-backdrop.open { opacity: 1; }
+    .drawer {
+      position: fixed; inset: 0 0 0 auto; z-index: 90;
+      width: min(540px, 100vw); height: 100dvh;
+      display: flex; flex-direction: column;
+      background: var(--bg-panel);
+      border-left: 1px solid var(--line);
+      box-shadow: var(--shadow-popover);
+      transform: translateX(100%);
+      transition: transform 240ms var(--ease);
+    }
+    .drawer.open { transform: none; }
+    .drawer-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 18px 22px;
+      border-bottom: 1px solid var(--line);
+      flex: none;
+    }
+    .drawer-head h2 { font-size: 1.15rem; font-weight: 700; }
+    .drawer-body {
+      flex: 1; overflow-y: auto;
+      padding: 20px 22px 28px;
+      display: grid; align-content: start; gap: 20px;
+    }
+    .drawer-foot {
+      padding: 14px 22px;
+      border-top: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      background: var(--bg-panel);
+      flex: none;
+    }
+
+    /* Jackett drawer contents */
+    .target-summary {
+      display: grid; grid-template-columns: 80px minmax(0, 1fr); gap: 14px; align-items: center;
+    }
+    .target-summary img {
+      width: 80px; height: 80px; object-fit: cover;
+      border-radius: var(--radius-cover); box-shadow: var(--shadow-cover);
+    }
+    .target-summary h3 { font-size: 0.92rem; font-weight: 650; }
+    .target-summary p { margin-top: 2px; color: var(--text-secondary); font-size: 0.84rem; }
+    .target-mode-note {
+      margin-top: 4px; color: var(--muted); font-size: 0.84rem;
+    }
+
+    .search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
+    .search-row input {
+      min-height: 40px; border: 1px solid transparent; border-radius: var(--radius-md);
+      padding: 0 12px; background: var(--fill); color: var(--text); font-size: 0.84rem;
+    }
+    .search-row input:focus {
+      background: var(--surface); border-color: var(--accent);
+      outline: none; box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .search-meta {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      color: var(--muted); font-size: 0.74rem;
+    }
+
+    .torrent-list { display: grid; gap: 8px; }
+    .torrent-item {
+      display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 4px 10px;
+      padding: 12px;
+      border: 1px solid var(--line); border-radius: var(--radius-md);
+      background: var(--surface); cursor: pointer;
+      transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+    }
+    .torrent-item:hover:not(.is-disabled) { border-color: var(--line-strong); background: var(--surface-hover); }
+    .torrent-item:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+    .torrent-item.is-disabled { opacity: 0.6; cursor: not-allowed; }
+    .torrent-item input { grid-row: 1 / 4; margin-top: 3px; accent-color: var(--accent); }
+    .torrent-title { font-size: 0.84rem; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+    .torrent-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+    .torrent-tag {
+      padding: 1px 7px; border-radius: var(--radius-sm);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: 0.74rem; font-weight: 600;
+    }
+    .torrent-tag.is-free { background: var(--success-soft); color: var(--success); }
+    .torrent-tag.is-warn { background: var(--warning-soft); color: var(--warning); }
+    .torrent-stats {
+      display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px;
+      color: var(--muted); font-size: 0.74rem; font-variant-numeric: tabular-nums;
+    }
+    .torrent-stats .seeders { color: var(--success); font-weight: 600; }
+
+    .drawer-success {
+      padding: 16px 0; text-align: center; display: grid; justify-items: center; gap: 12px;
+    }
+    .drawer-success-mark {
+      width: 48px; height: 48px; border-radius: var(--radius-pill);
+      display: inline-grid; place-items: center;
+      background: var(--success-soft); color: var(--success);
+    }
+    .drawer-success h3 { font-size: 1.05rem; font-weight: 700; }
+    .drawer-success p { color: var(--text-secondary); font-size: 0.84rem; max-width: 42ch; }
+
+    /* Settings drawer sections */
+    .settings-group {
+      display: grid; gap: 12px;
+      padding: 16px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      background: var(--surface);
+    }
+    .settings-group h3 { font-size: 0.92rem; font-weight: 700; }
+    .settings-group-desc { color: var(--muted); font-size: 0.84rem; line-height: 1.5; }
+    .check-row {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 0.84rem; color: var(--text); cursor: pointer;
+    }
+    .check-row:has(input:disabled) { color: var(--muted); cursor: not-allowed; }
+    .check-row input { accent-color: var(--accent); width: 16px; height: 16px; }
+    .alias-list { display: grid; gap: 6px; }
+    .alias-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 10px; border-radius: var(--radius-row);
+      background: var(--fill); font-size: 0.84rem;
+    }
+    .alias-add-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+    .settings-links {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      font-size: 0.84rem; color: var(--text-secondary);
+    }
+
+    /* Prototype state bar (clearly labeled synthetic demo controls) */
+    .proto-bar {
+      margin-top: 40px;
+      padding: 14px 16px;
+      border-top: 1px solid var(--line);
+      display: grid; gap: 10px;
+      color: var(--muted); font-size: 0.84rem;
+    }
+    .proto-bar-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .proto-bar-controls .chip { height: 30px; font-size: 0.74rem; padding: 0 10px; }
+
+    /* Toast */
+    .toast {
+      position: fixed; left: 50%; bottom: calc(var(--player-h) + 18px); z-index: 120;
+      display: inline-flex; align-items: center; gap: 12px;
+      max-width: min(460px, calc(100vw - 28px));
+      padding: 11px 16px;
+      background: var(--surface); color: var(--text);
+      border: 1px solid var(--line-strong); border-radius: var(--radius-md);
+      box-shadow: var(--shadow-popover);
+      font-size: 0.84rem;
+      transform: translate(-50%, 10px); opacity: 0; pointer-events: none;
+      transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+    }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+    .toast-undo {
+      border: 0; background: transparent; padding: 0;
+      color: var(--accent-strong-text); font-size: 0.84rem; font-weight: 600;
+    }
+    .toast-undo:hover { text-decoration: underline; }
+
+    /* Responsive breakpoints matching DESIGN.md */
+    @media (max-width: 1320px) {
+      .now-playing { display: none; }
+      .app-main { margin-right: 0; }
+    }
+    @media (max-width: 900px) {
+      :root { --player-h: 64px; }
+      .grid-size-control { display: none; }
+      .mode-bar { margin-top: 10px; }
+      .sidebar {
+        inset: auto 0 0 0; width: 100%; height: 60px;
+        flex-direction: row; padding: 0;
+        border-right: 0; border-top: 1px solid var(--line);
+        background: var(--bg-panel);
+      }
+      .wordmark, .nav-divider, .sidebar-footer, .nav .nav-extra { display: none; }
+      .nav {
+        width: 100%; grid-template-columns: repeat(5, 1fr); gap: 0; align-items: stretch;
+      }
+      .nav-link {
+        height: 100%; flex-direction: column; justify-content: center; gap: 3px;
+        border-radius: 0; padding: 4px 2px; font-size: 0.74rem;
+      }
+      .nav-link.active { background: transparent; color: var(--accent-strong-text); }
+      .player-bar {
+        bottom: 60px; grid-template-columns: minmax(0, 1fr) auto;
+        padding: 0 14px;
+      }
+      .player-right { display: none; }
+      .app-main { margin-left: 0; padding: 14px 16px 150px; }
+      .page-sub { display: none; }
+      .mode-tabs { margin-top: 10px; }
+      .status-strip { padding: 9px 12px; margin-top: 10px; gap: 8px; }
+      .status-strip-meta { display: none; }
+      .sub-toolbar { margin-top: 10px; gap: 6px; }
+      .chip-group, .lane-filter-group {
+        flex-wrap: nowrap; overflow-x: auto; max-width: 100%;
+        scrollbar-width: none;
+      }
+      .editions-stack { margin-top: 14px; gap: 22px; }
+      .lane-block { margin-top: 10px; }
+      .mobile-only { display: inline-flex; }
+      .toast { bottom: 138px; }
+    }
+    @media (max-width: 600px) {
+      .brief-grid, .acq-grid { grid-template-columns: 1fr; gap: 14px; }
+      .brief-head {
+        display: grid; grid-template-columns: 104px minmax(0, 1fr);
+        gap: 12px; align-items: start;
+      }
+      .cover-overlay { inset: 6px 6px auto 6px; }
+      .cover-pill { padding: 2px 7px; }
+      .page-header h1 { font-size: 1.9rem; }
+      .search-row { grid-template-columns: minmax(0, 1fr) auto; }
+      .search-row [data-action="force-search"] { grid-column: 1 / -1; }
+      .watch-row { grid-template-columns: 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation: none !important; transition: none !important; scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true"><defs>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8v9a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-album" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 3v6m9 3h-6"/></symbol>
+  <symbol id="i-artist" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-5 3-8 8-8s8 3 8 8"/></symbol>
+  <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+  <symbol id="i-work" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9h16M9 4v5m6-5v5"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8a7 7 0 0 1 11.4-1L20 12M4 12l2.5 5a7 7 0 0 0 11.4-1"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 21h16"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-9 9M19 13v7H4V5h7"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 1.5 5.5L19 10l-5.5 1.5L12 17l-1.5-5.5L5 10l5.5-1.5zM19 16l.7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 9v4m0 4h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 15.5A9 9 0 0 1 8.5 4 9 9 0 1 0 20 15.5z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="m18 5-10 7 10 7zM5 5v14"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="m6 5 10 7L6 19zM19 5v14"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4zM15 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/></symbol>
+  <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></symbol>
+</defs></svg>
+
+<aside class="sidebar" aria-label="主导航">
+  <a class="wordmark" href="#top" aria-label="032 Music Server">
+    <img src="../docs/images/icon-v2.png" alt="">
+    <span class="wordmark-num">032</span>
+    <span class="wordmark-tag">MUSIC</span>
+  </a>
+  <nav class="nav">
+    <a class="nav-link" href="#top"><svg class="icon"><use href="#i-home"/></svg><span>主页</span></a>
+    <a class="nav-link" href="#top"><svg class="icon"><use href="#i-album"/></svg><span>专辑</span></a>
+    <a class="nav-link" href="#top"><svg class="icon"><use href="#i-artist"/></svg><span>歌手</span></a>
+    <a class="nav-link active" href="#discover" aria-current="page"><svg class="icon"><use href="#i-compass"/></svg><span>发现</span></a>
+    <a class="nav-link" href="#top"><svg class="icon"><use href="#i-heart"/></svg><span>收藏</span></a>
+    <a class="nav-link nav-extra" href="#top"><svg class="icon"><use href="#i-work"/></svg><span>作品</span></a>
+    <a class="nav-link nav-extra" href="#top"><svg class="icon"><use href="#i-list"/></svg><span>歌单</span></a>
+    <div class="nav-divider"></div>
+    <button type="button" class="nav-link nav-extra" data-open-settings><svg class="icon"><use href="#i-sliders"/></svg><span>发掘设置</span></button>
+    <button type="button" class="nav-link nav-extra" data-open-acq-settings><svg class="icon"><use href="#i-gear"/></svg><span>获取设置</span></button>
+  </nav>
+  <div class="sidebar-footer">
+    <div class="health-row"><span class="status-dot"></span><span>Jackett · qBittorrent 就绪</span></div>
+    <div class="account-row">
+      <span>admin</span>
+      <button type="button" class="icon-btn" id="theme-toggle" title="切换浅色 / 深色主题" aria-label="切换浅色 / 深色主题">
+        <svg class="icon icon-sm"><use href="#i-moon"/></svg>
+      </button>
+    </div>
+  </div>
+</aside>
+
+<aside class="now-playing" aria-label="当前播放">
+  <div class="np-head">
+    <h2>当前播放</h2>
+    <button type="button" class="icon-btn" id="np-collapse" title="收起右侧播放栏" aria-label="收起右侧播放栏">
+      <svg class="icon icon-sm"><use href="#i-sidebar"/></svg>
+    </button>
+  </div>
+  <img class="np-cover" src="assets/the-book.jpg" alt="THE BOOK 封面">
+  <h3 class="np-title">夜に駆ける</h3>
+  <p class="np-artist">YOASOBI · THE BOOK</p>
+  <div class="np-progress"><span style="width: 38%"></span></div>
+  <div class="np-times"><span>1:38</span><span>4:21</span></div>
+  <div class="np-queue">
+    <h3>播放队列</h3>
+    <ol class="np-queue-list">
+      <li class="is-playing"><span>1</span><span class="track-name">夜に駆ける</span><small>4:21</small></li>
+      <li><span>2</span><span class="track-name">あの夢をなぞって</span><small>4:02</small></li>
+      <li><span>3</span><span class="track-name">たぶん</span><small>4:18</small></li>
+      <li><span>4</span><span class="track-name">群青</span><small>4:08</small></li>
+      <li><span>5</span><span class="track-name">ハルジオン</span><small>3:19</small></li>
+    </ol>
+  </div>
+</aside>
+
+<main class="app-main" id="discover">
+  <div class="content-wrap">
+    <header class="page-header">
+      <div>
+        <div class="page-title-row">
+          <h1>发现新音乐</h1>
+          <span class="proto-pill">交互原型 · 演示数据</span>
+        </div>
+        <p class="page-sub" id="mode-subtitle">结合跨平台 ListenBrainz 收听轨迹与 MusicButler 关注流，每日低噪发现新歌、漏听新作与相邻圈层发行，并直接搜种下载。</p>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="btn btn-secondary btn-sm mobile-only" id="mobile-theme" aria-label="切换主题">
+          <svg class="icon icon-sm"><use href="#i-moon"/></svg>
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" data-open-settings>
+          <svg class="icon icon-sm"><use href="#i-sliders"/></svg>
+          <span>发掘设置</span>
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" data-open-acq-settings>
+          <svg class="icon icon-sm"><use href="#i-gear"/></svg>
+          <span>获取设置</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="mode-bar">
+      <nav class="mode-tabs" role="tablist" aria-label="发现模式">
+        <button type="button" class="mode-tab" role="tab" data-mode="daily" aria-selected="true">
+          每日发掘 <span class="tab-badge" data-mode-count="daily">7</span>
+        </button>
+        <button type="button" class="mode-tab" role="tab" data-mode="gapfill" aria-selected="false">
+          曲库补漏 <span class="tab-badge" data-mode-count="gapfill">4</span>
+        </button>
+        <button type="button" class="mode-tab" role="tab" data-mode="acquiring" aria-selected="false">
+          获取中 <span class="tab-badge" data-mode-count="acquiring">4</span>
+        </button>
+      </nav>
+      <label class="grid-size-control" id="discover-grid-size-control" title="调节每行显示的卡片数量">
+        <span>每行</span>
+        <input type="range" min="2" max="8" step="1" value="3" aria-label="每行显示的卡片数量" data-discover-grid-cols>
+        <output id="discover-grid-cols-out">3</output>
+        <small class="grid-cap-note" id="discover-grid-cap-note"></small>
+      </label>
+    </div>
+
+    <!-- MODE 1: 每日发掘 -->
+    <section id="panel-daily" role="tabpanel" aria-label="每日发掘">
+      <div class="status-strip" id="daily-status-strip">
+        <div class="status-strip-info">
+          <span class="status-dot" id="daily-health-dot"></span>
+          <div class="status-strip-lines">
+            <span id="daily-status-text" class="tabular">上次更新：今天 08:00 · 已归档 2 期简报</span>
+            <span class="status-strip-meta" id="daily-source-note">ListenBrainz · MusicButler · iTunes JP · AI 辅助</span>
+          </div>
+        </div>
+        <div class="status-strip-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-dig-more">
+            <svg class="icon icon-sm"><use href="#i-spark"/></svg>
+            <span>今天再挖一批</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-daily">
+            <svg class="icon icon-sm"><use href="#i-refresh"/></svg>
+            <span>刷新简报</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="gap-alert" id="source-gap-alert" role="status" hidden>
+        <svg class="icon icon-sm"><use href="#i-alert"/></svg>
+        <div>
+          <strong>数据源缺口：MusicButler 私人 Feed 请求超时（HTTP 504）</strong>
+          <p>本次仅展示 ListenBrainz 通道（库内未听与发掘新音乐）的核验结果；未以历史旧期冒充今日新歌，请稍后手动刷新复查。</p>
+        </div>
+      </div>
+
+      <div id="daily-unconfigured" class="state-box" hidden>
+        <span class="state-icon"><svg class="icon"><use href="#i-sliders"/></svg></span>
+        <h2>尚未配置每日发掘数据源</h2>
+        <p>所有设置项默认留空，不会预设个人账号、Feed 地址或常听艺人名单。填写 ListenBrainz 公开用户名（免 Token）或 MusicButler 私人 Feed 后即可生成每日简报，且不受本地发行组身份重建阻断。</p>
+        <div class="state-box-actions">
+          <button type="button" class="btn btn-primary" data-open-settings>前往发掘设置</button>
+          <button type="button" class="btn btn-secondary" data-preview-scenario="normal">回到演示简报</button>
+        </div>
+      </div>
+
+      <div id="daily-configured-body">
+        <div class="sub-toolbar">
+          <div class="chip-group" role="group" aria-label="每日发掘视图">
+            <button type="button" class="chip" data-daily-view="feed" aria-pressed="true">
+              简报流 <span class="chip-count" data-sub-count="feed">7</span>
+            </button>
+            <button type="button" class="chip" data-daily-view="watchlist" aria-pressed="false">
+              即将发行 / 待查 <span class="chip-count" data-sub-count="watchlist">2</span>
+            </button>
+            <button type="button" class="chip" data-daily-view="handled" aria-pressed="false">
+              已处理 / 已忽略 <span class="chip-count" data-sub-count="handled">2</span>
+            </button>
+          </div>
+          <div class="lane-filter-group" id="lane-filter-bar" role="group" aria-label="按通道筛选">
+            <button type="button" class="lane-chip" data-lane="all" aria-pressed="true">全部通道</button>
+            <button type="button" class="lane-chip" data-lane="new_release" aria-pressed="false">新歌提醒</button>
+            <button type="button" class="lane-chip" data-lane="backlog" aria-pressed="false">库内未听</button>
+            <button type="button" class="lane-chip" data-lane="explore" aria-pressed="false">发掘新音乐</button>
+          </div>
+        </div>
+
+        <div id="daily-feed-root" class="editions-stack" aria-live="polite"></div>
+
+        <section id="daily-watchlist-root" class="watchlist-panel" hidden>
+          <div class="watchlist-head">
+            <p>发行日晚于今天的条目会自动落入待查，不提前计入已听；到达发行日后自动核查未听曲目并浮出到当日简报。</p>
+            <button type="button" class="btn btn-secondary btn-sm" id="toggle-watch-form">
+              <svg class="icon icon-sm"><use href="#i-plus"/></svg>
+              <span>手工添加待查</span>
+            </button>
+          </div>
+
+          <form class="inline-form" id="watch-add-form" hidden>
+            <div class="form-grid">
+              <div class="field">
+                <label for="w-artist">艺人</label>
+                <input id="w-artist" name="artist" required placeholder="例如：艺人名">
+              </div>
+              <div class="field">
+                <label for="w-title">发行标题</label>
+                <input id="w-title" name="title" required placeholder="例如：专辑或 EP 标题">
+              </div>
+              <div class="field">
+                <label for="w-type">类型</label>
+                <select id="w-type" name="type">
+                  <option value="Album">Album</option>
+                  <option value="EP">EP</option>
+                  <option value="Single">Single</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="w-date">预定发行日</label>
+                <input id="w-date" name="date" type="date" required>
+              </div>
+            </div>
+            <div class="field">
+              <label for="w-note">备注（可选，例如需剔除的已发旧单）</label>
+              <input id="w-note" name="note" placeholder="留空则到期自动按目录曲目表比对已听曲目">
+            </div>
+            <div class="header-actions">
+              <button type="submit" class="btn btn-primary btn-sm">加入待查清单</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="cancel-watch-form">取消</button>
+            </div>
+          </form>
+
+          <div class="watch-rows" id="watch-list"></div>
+        </section>
+
+        <section id="daily-handled-root" class="watchlist-panel" hidden>
+          <div class="watchlist-head">
+            <p>已标记“已听”或“忽略”的发行将永久去重，不再在后续简报重复出现；可随时恢复到简报。</p>
+          </div>
+          <div class="watch-rows" id="handled-list"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- MODE 2: 曲库补漏 (保留既有能力预览) -->
+    <section id="panel-gapfill" role="tabpanel" aria-label="曲库补漏" hidden>
+      <div id="gapfill-blocked" class="state-box" hidden>
+        <span class="state-icon"><svg class="icon"><use href="#i-alert"/></svg></span>
+        <h2>曲库补漏尚未就绪</h2>
+        <p>发行组身份（Release Group）尚未完成重建，请先前往控制台重建身份后使用「曲库补漏」。此限制不会影响「每日发掘」与无 RG 任务的搜种下载。</p>
+        <div class="state-box-actions">
+          <button type="button" class="btn btn-primary" data-switch-mode="daily">返回每日发掘</button>
+          <button type="button" class="btn btn-secondary" data-toggle-rg-block>模拟已完成身份重建</button>
+        </div>
+      </div>
+
+      <div id="gapfill-ready">
+        <div class="status-strip">
+          <div class="status-strip-info">
+            <span class="status-dot"></span>
+            <div class="status-strip-lines">
+              <span class="tabular">目录更新时间：2026-11-26 04:00</span>
+              <span class="status-strip-meta">MusicBrainz Release Group · Bangumi 作品映射（原有补漏逻辑完整保留）</span>
+            </div>
+          </div>
+          <div class="status-strip-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-gapfill-refresh">
+              <svg class="icon icon-sm"><use href="#i-refresh"/></svg>
+              <span>刷新目录</span>
+            </button>
+          </div>
+        </div>
+        <div class="brief-grid" id="gapfill-grid" style="margin-top: 20px;"></div>
+      </div>
+    </section>
+
+    <!-- MODE 3: 获取中 (统一展示无 RG 与有 RG 两类任务) -->
+    <section id="panel-acquiring" role="tabpanel" aria-label="获取中" hidden>
+      <div class="status-strip">
+        <div class="status-strip-info">
+          <span class="status-dot"></span>
+          <div class="status-strip-lines">
+            <span>统一追踪 qBittorrent 获取任务（共用 Jackett、同一 Category 与全局 InfoHash 防重锁）</span>
+            <span class="status-strip-meta">每日发掘任务下载完成即标记「已下载」；曲库补漏任务继续等待 RG 入库证据</span>
+          </div>
+        </div>
+      </div>
+      <div class="acq-grid" id="acq-grid" aria-live="polite"></div>
+    </section>
+
+    <!-- Prototype inspection bar -->
+    <footer class="proto-bar" aria-label="原型状态演示切换">
+      <div class="proto-bar-controls">
+        <span>原型场景切换：</span>
+        <button type="button" class="chip" data-preview-scenario="normal" aria-pressed="true">常规简报态</button>
+        <button type="button" class="chip" data-preview-scenario="unconfigured" aria-pressed="false">首次未配置态（零默认值）</button>
+        <button type="button" class="chip" data-preview-scenario="gap" aria-pressed="false">部分数据源失败缺口态</button>
+        <button type="button" class="chip" id="proto-rg-toggle" aria-pressed="false">模拟本地 RG 未就绪</button>
+      </div>
+      <p>说明：本文件为需求与样式评审用的静态交互原型，封面复用本地 prototypes/assets 目录中的示例资源，简报条目、试听外链、Jackett 候选和 qBittorrent 进度均为演示数据，不会访问任何外部服务或修改曲库。</p>
+    </footer>
+  </div>
+</main>
+
+<footer class="player-bar" aria-label="播放器控制栏">
+  <div class="player-track">
+    <img src="assets/the-book.jpg" alt="">
+    <div class="player-track-copy">
+      <strong>夜に駆ける</strong>
+      <span>YOASOBI · THE BOOK</span>
+    </div>
+  </div>
+  <div class="player-controls">
+    <button type="button" class="icon-btn" aria-label="上一首"><svg class="icon"><use href="#i-prev"/></svg></button>
+    <button type="button" class="player-play-main" id="play-toggle" aria-label="暂停">
+      <svg class="icon"><use href="#i-pause"/></svg>
+    </button>
+    <button type="button" class="icon-btn" aria-label="下一首"><svg class="icon"><use href="#i-next"/></svg></button>
+  </div>
+  <div class="player-right">
+    <svg class="icon icon-sm"><use href="#i-volume"/></svg>
+    <input class="player-volume" type="range" min="0" max="100" value="72" aria-label="音量">
+    <button type="button" class="icon-btn" id="np-expand" title="显示 / 隐藏右侧播放栏" aria-label="显示或隐藏右侧播放栏">
+      <svg class="icon icon-sm"><use href="#i-sidebar"/></svg>
+    </button>
+  </div>
+</footer>
+
+<!-- Backdrop -->
+<div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+
+<!-- Drawer 1: Shared Jackett Search & Confirm Drawer -->
+<aside class="drawer" id="acq-drawer" role="dialog" aria-modal="true" aria-labelledby="acq-drawer-title" hidden>
+  <header class="drawer-head">
+    <h2 id="acq-drawer-title">获取发行</h2>
+    <button type="button" class="icon-btn" data-close-drawer aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+  </header>
+  <div class="drawer-body" id="acq-drawer-body"></div>
+  <footer class="drawer-foot" id="acq-drawer-foot"></footer>
+</aside>
+
+<!-- Drawer 2: Zero-Default Daily Discovery Settings Drawer -->
+<aside class="drawer" id="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="settings-drawer-title" hidden>
+  <header class="drawer-head">
+    <h2 id="settings-drawer-title">每日发掘设置</h2>
+    <button type="button" class="icon-btn" data-close-drawer aria-label="关闭"><svg class="icon"><use href="#i-x"/></svg></button>
+  </header>
+  <form class="drawer-body" id="settings-form" autocomplete="off">
+    <section class="settings-group">
+      <h3>ListenBrainz 公开收听数据</h3>
+      <p class="settings-group-desc">仅读取公开统计与收听记录（免登录、免 Token），不读取 Last.fm。所有字段默认留空，由你自行填写。</p>
+      <div class="field">
+        <label for="s-lb-user">ListenBrainz 公开用户名</label>
+        <input id="s-lb-user" name="lb_username" value="" placeholder="未设置（填写公开用户名即可读取）">
+      </div>
+      <div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-scrobble-user">从已有 ListenBrainz 设置填入用户名</button>
+      </div>
+      <div class="field">
+        <label for="s-lb-url">ListenBrainz 接口地址（可选）</label>
+        <input id="s-lb-url" name="lb_server_url" type="url" value="" placeholder="留空默认使用 https://api.listenbrainz.org">
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3>MusicButler 私人发行流（通道 1 · 新歌提醒）</h3>
+      <p class="settings-group-desc">URL 中的 UUID 相当于免登录私钥，保存后只写不读、日志与报错自动脱敏，备份恢复时随凭据保留。留空则跳过新歌提醒通道。</p>
+      <div class="field">
+        <label for="s-mb-feed">MusicButler RSS Feed URL</label>
+        <input id="s-mb-feed" name="musicbutler_feed_url" type="password" value="" autocomplete="new-password" placeholder="未设置（粘贴 https://www.musicbutler.io/users/feeds/.../）">
+      </div>
+      <label class="check-row">
+        <input type="checkbox" id="s-mb-clear" name="clear_feed" disabled>
+        <span>清除已保存的 Feed URL</span>
+      </label>
+    </section>
+
+    <section class="settings-group">
+      <h3>定时生成与每日额度</h3>
+      <label class="check-row">
+        <input type="checkbox" id="s-enabled" name="enabled">
+        <span>启用每日定时自动生成简报（无合格内容保持静默不建空期）</span>
+      </label>
+      <div class="form-grid">
+        <div class="field">
+          <label for="s-hour">每日执行时间（本机时区）</label>
+          <select id="s-hour" name="schedule_hour">
+            <option value="">未设置</option>
+            <option value="6">06:00</option>
+            <option value="8">08:00</option>
+            <option value="9">09:00</option>
+            <option value="12">12:00</option>
+            <option value="20">20:00</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="s-quota">库内未听 + 发掘每日上限</label>
+          <input id="s-quota" name="daily_quota" type="number" min="1" max="10" value="" placeholder="留空按默认 3 条/期">
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3>外部艺人多名义等价组</h3>
+      <p class="settings-group-desc">系统会自动复用本地曲库艺人合并链与别名；此处可额外维护 ListenBrainz 中拆分名义的等价归并（每组用逗号分隔，初始留空）。</p>
+      <div class="alias-list" id="alias-list"></div>
+      <div class="alias-add-row">
+        <div class="field">
+          <label for="s-alias-input" class="sr-only">新增艺人多名义等价组</label>
+          <input id="s-alias-input" value="" placeholder="用逗号分隔等价名义，例如：艺人日文名, Artist Name">
+        </div>
+        <button type="button" class="btn btn-secondary" id="btn-add-alias">添加等价组</button>
+      </div>
+    </section>
+
+    <section class="settings-group">
+      <h3>复用站内已有集成</h3>
+      <div class="settings-links">
+        <span>下载搜种沿用既有配置：</span>
+        <a href="#acq-settings" class="text-link" data-open-acq-settings>获取设置（Jackett / qBittorrent / Category）</a>
+        <a href="#ai-settings" class="text-link" id="link-ai-settings">AI 模型与联网搜索设置</a>
+      </div>
+    </section>
+  </form>
+  <footer class="drawer-foot">
+    <button type="button" class="btn btn-secondary" data-close-drawer>取消</button>
+    <button type="submit" form="settings-form" class="btn btn-primary">保存发掘设置</button>
+  </footer>
+</aside>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (s, root = document) => root.querySelector(s);
+  const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+
+  // Synthetic demo dataset (no hardcoded credentials in settings!)
+  const state = {
+    mode: 'daily',
+    dailyView: 'feed',
+    laneFilter: 'all',
+    scenario: 'normal',
+    rgBlocked: false,
+    digBatchUsed: false,
+    // Settings strictly start blank (zero prefilled defaults)
+    settings: {
+      lbUsername: '',
+      lbServerURL: '',
+      feedSet: false,
+      enabled: false,
+      scheduleHour: '',
+      dailyQuota: '',
+      aliasGroups: []
+    },
+    editions: [
+      {
+        date: '2026-11-28',
+        label: '今天',
+        items: [
+          {
+            id: 'd1',
+            lane: 'new_release',
+            artist: '星街すいせい',
+            title: '星屑のレゾナンス',
+            type: 'Single',
+            date: '2026-11-28',
+            cover: 'assets/gentou.jpg',
+            badges: [{ text: '常听歌手', kind: 'neutral' }],
+            reason: '来自 MusicButler 关注流，已核对 ListenBrainz 近 7 天收听记录，尚未播放。',
+            links: ['Apple Music', 'Spotify', 'YouTube Music'],
+            status: 'active'
+          },
+          {
+            id: 'd2',
+            lane: 'new_release',
+            artist: '音乃瀬奏',
+            title: 'Midnight Sketch',
+            type: 'EP',
+            date: '2026-11-28',
+            cover: 'assets/the-book-2.jpg',
+            badges: [
+              { text: '近期上升', kind: 'neutral' },
+              { text: '本地已有', kind: 'success' }
+            ],
+            reason: '近 90 天快速上升艺人；目录曲目表比对含 4 首未听新曲（已排除 1 首已听旧单）。',
+            trackNote: '曲目表核验：4 首新曲未听 · 已剔除 1 首已听旧单',
+            links: ['Apple Music', 'Spotify'],
+            status: 'active'
+          },
+          {
+            id: 'd3',
+            lane: 'backlog',
+            artist: 'tuki.',
+            title: '星街の夜に',
+            type: 'EP',
+            date: '2026-10-18',
+            cover: 'assets/walpurgis.jpg',
+            badges: [],
+            reason: '你在 ListenBrainz 听过她 34 次（非 Top 30 常听），这张 10 月发行的 EP 按发行日后窗口复核为 0 播放。',
+            links: ['Apple Music'],
+            status: 'active'
+          },
+          {
+            id: 'd4',
+            lane: 'explore',
+            artist: '月には叢雲花には風',
+            title: '透明な夕立',
+            type: 'Album',
+            date: '2026-11-06',
+            cover: 'assets/lander.jpg',
+            badges: [],
+            reason: '和ヨルシカ同一脉络的文学系吉他摇滚；已核实 ListenBrainz 0 次播放，iTunes JP 目录核验真实发行。',
+            links: ['Apple Music'],
+            status: 'active'
+          },
+          {
+            id: 'd5',
+            lane: 'explore',
+            artist: 'Guiano',
+            title: '白昼夢のほとり',
+            type: 'Album',
+            date: '2026-09-24',
+            cover: 'assets/iv.jpg',
+            badges: [],
+            reason: '由 Vocaloid 制作脉络延伸的清透电子流行，与近期常听的 NOMELON NOLEMON 听感接近（核实仅 2 次播放）。',
+            links: ['Apple Music'],
+            status: 'active'
+          }
+        ]
+      },
+      {
+        date: '2026-11-27',
+        label: '昨天',
+        items: [
+          {
+            id: 'd6',
+            lane: 'new_release',
+            artist: 'Reol',
+            title: 'REDLINE',
+            type: 'Single',
+            date: '2026-11-27',
+            cover: 'assets/zankyo-sanka.jpg',
+            badges: [{ text: '常听歌手', kind: 'neutral' }],
+            reason: '来自 MusicButler 关注流，动态 Top 30 常听歌手新作，ListenBrainz 尚未记录播放。',
+            links: ['Apple Music', 'Spotify', 'YouTube Music'],
+            status: 'active'
+          },
+          {
+            id: 'd7',
+            lane: 'backlog',
+            artist: 'トゲナシトゲアリ',
+            title: '棘アリ (Deluxe)',
+            type: 'Album',
+            date: '2026-10-29',
+            cover: 'assets/infinite-synthesis-6.jpg',
+            badges: [],
+            reason: '你累计在 ListenBrainz 听过该团 48 次；本次新版含 6 首未听新曲，已自动剔除 4 首先前已听旧单曲。',
+            trackNote: '曲目表核验：6 首新曲未听 · 已剔除 4 首已听旧单',
+            links: ['Apple Music'],
+            status: 'active'
+          }
+        ]
+      }
+    ],
+    extraPool: [
+      {
+        id: 'd8',
+        lane: 'backlog',
+        artist: 'ずっと真夜中でいいのに。',
+        title: '虚仮威し',
+        type: 'Single',
+        date: '2026-11-12',
+        cover: 'assets/the-book.jpg',
+        badges: [{ text: '追加发掘', kind: 'muted' }],
+        reason: '你在 ListenBrainz 听过 61 次，这张 11 月数字单曲尚未有收听记录（iTunes JP 已核验）。',
+        links: ['Apple Music'],
+        status: 'active',
+        fresh: true
+      },
+      {
+        id: 'd9',
+        lane: 'explore',
+        artist: '春ねむり',
+        title: 'INSAINT',
+        type: 'EP',
+        date: '2026-10-04',
+        cover: 'assets/attack-on-titan-ost.jpg',
+        badges: [{ text: '追加发掘', kind: 'muted' }],
+        reason: '高张力日系另类摇滚与念白节奏，与 Reol / Ado 强节奏段落气质契合（核实 ListenBrainz 0 次播放）。',
+        links: ['Apple Music'],
+        status: 'active',
+        fresh: true
+      }
+    ],
+    watchlist: [
+      {
+        id: 'w1',
+        artist: 'Eve',
+        title: 'AIYOU',
+        type: 'EP',
+        date: '2026-12-04',
+        source: '自动捕获 · MusicButler 预售',
+        note: '未到发行日，暂不计入已听；到期后自动核查未听曲目并浮出到简报。',
+        cover: 'assets/gentou.jpg'
+      },
+      {
+        id: 'w2',
+        artist: '夢限大みゅーたいぷ',
+        title: "It's Our Choice",
+        type: 'Album',
+        date: '2027-01-27',
+        source: '手工登记',
+        note: '收录先前单曲《夢我夢中》《in my words》《愛は衝動》，到期按曲目表剔除旧单后仅提示新曲。',
+        cover: 'assets/the-book-2.jpg'
+      }
+    ],
+    handled: [
+      {
+        id: 'h1',
+        artist: 'YOASOBI',
+        title: 'モノトーン',
+        type: 'Single',
+        date: '2026-11-24',
+        disposition: 'listened',
+        note: '已在 ListenBrainz 检测到收听记录，永久去重。'
+      },
+      {
+        id: 'h2',
+        artist: 'Ado',
+        title: '桜日和とタイムマシン (Live Ver.)',
+        type: 'Single',
+        date: '2026-11-21',
+        disposition: 'ignored',
+        note: '已手动忽略，后续简报不再出现。'
+      }
+    ],
+    gapfillItems: [
+      {
+        id: 'gf1',
+        rgid: 'c03178ba-4eb0-41ca-873e-cbc339689fd4',
+        artist: 'fripSide',
+        title: 'infinite synthesis 6',
+        type: 'Album',
+        date: '2022',
+        cover: 'assets/infinite-synthesis-6.jpg',
+        sourceLabel: '来自艺人',
+        reason: '近 90 天播放了 fripSide 28 次 · 你已有 5 张专辑，曲库缺这张录音室专辑'
+      },
+      {
+        id: 'gf2',
+        rgid: '704ca992-2976-426a-9e72-12cf62d7827e',
+        artist: 'SawanoHiroyuki[nZk]',
+        title: 'iv',
+        type: 'Album',
+        date: '2021',
+        cover: 'assets/iv.jpg',
+        sourceLabel: '来自作品',
+        reason: '来自你常听的作品《86-不存在的战区-》关联音乐 · Bangumi 已确认对应'
+      },
+      {
+        id: 'gf3',
+        rgid: '9a1a0031-e552-4386-b67a-c46ebb7f666d',
+        artist: 'Aimer',
+        title: 'Walpurgis',
+        type: 'Album',
+        date: '2021',
+        cover: 'assets/walpurgis.jpg',
+        sourceLabel: '来自艺人',
+        reason: '你收藏了 Aimer · 你已有 Aimer 的 6 张专辑'
+      },
+      {
+        id: 'gf4',
+        rgid: '3c1aa9ef-67ff-4171-bd84-40bbd19f960b',
+        artist: 'LiSA',
+        title: 'LANDER',
+        type: 'Album',
+        date: '2022',
+        cover: 'assets/lander.jpg',
+        sourceLabel: '来自作品',
+        reason: '探索：来自你曲库里较少听的关联作品发行'
+      }
+    ],
+    acquisitions: [
+      {
+        id: 'acq-1',
+        targetKind: 'daily',
+        artist: '星街すいせい',
+        title: 'ビーナスバグ',
+        type: 'Single',
+        cover: 'assets/gentou.jpg',
+        torrentTitle: '[Hoshimachi Suisei] Venus Bug [FLAC 24bit/48kHz WEB]',
+        state: 'DOWNLOADING',
+        progress: 64,
+        sizeText: '86.4 MB / 135.0 MB',
+        tag: '032acq-8a4f2c19'
+      },
+      {
+        id: 'acq-2',
+        targetKind: 'daily',
+        artist: 'Vaundy',
+        title: '風神',
+        type: 'Single',
+        cover: 'assets/zankyo-sanka.jpg',
+        torrentTitle: '[Vaundy] Fujin [FLAC 16bit/44.1kHz]',
+        state: 'DOWNLOADED',
+        progress: 100,
+        sizeText: '38.2 MB · 保留展示 7 天',
+        tag: '032acq-2b91e044'
+      },
+      {
+        id: 'acq-3',
+        targetKind: 'rg',
+        rgid: '11a34b2e-9c01-4821-a8d7-84ab1090ff12',
+        artist: '澤野弘之',
+        title: '進撃の巨人 Season 3 OST',
+        type: 'OST',
+        cover: 'assets/attack-on-titan-ost.jpg',
+        torrentTitle: '[Hiroyuki Sawano] Attack on Titan S3 OST [FLAC + Log + Cue]',
+        state: 'AWAITING_LIBRARY',
+        progress: 100,
+        sizeText: '642.0 MB · qB 已完成，等待 MAT 整理并扫描匹配 RG',
+        tag: '032acq-6d719002'
+      },
+      {
+        id: 'acq-4',
+        targetKind: 'rg',
+        rgid: 'c03178ba-4eb0-41ca-873e-cbc339689fd4',
+        artist: 'Aimer',
+        title: '残響散歌 / 朝が来る',
+        type: 'Single',
+        cover: 'assets/walpurgis.jpg',
+        torrentTitle: '[Aimer] Zankyosanka / Asa ga Kuru [FLAC]',
+        state: 'IN_LIBRARY',
+        progress: 100,
+        detectedCount: 4,
+        sizeText: '专辑已入库 · 检测到 4 首',
+        tag: '032acq-1f00c83a'
+      }
+    ]
+  };
+
+  let activeDrawer = null;
+  let acqTarget = null;
+  let selectedTorrentIdx = null;
+  let toastTimer = null;
+  let lastTrigger = null;
+
+  const laneLabel = {
+    new_release: '新歌提醒',
+    backlog: '库内未听',
+    explore: '发掘新音乐'
+  };
+
+  function esc(str) {
+    return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function showToast(text, undoAction) {
+    const el = $('#toast');
+    el.replaceChildren(document.createTextNode(text));
+    if (undoAction) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-undo';
+      btn.textContent = undoAction.label;
+      btn.addEventListener('click', () => {
+        el.classList.remove('show');
+        undoAction.onClick();
+      }, { once: true });
+      el.appendChild(btn);
+    }
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), undoAction ? 5200 : 2800);
+  }
+
+  function countActiveDaily() {
+    let n = 0;
+    state.editions.forEach(ed => ed.items.forEach(it => { if (it.status === 'active') n++; }));
+    return n;
+  }
+
+  function updateCounts() {
+    const dailyCount = countActiveDaily();
+    $('[data-mode-count="daily"]').textContent = dailyCount;
+    $('[data-mode-count="gapfill"]').textContent = state.gapfillItems.length;
+    $('[data-mode-count="acquiring"]').textContent = state.acquisitions.length;
+    $('[data-sub-count="feed"]').textContent = dailyCount;
+    $('[data-sub-count="watchlist"]').textContent = state.watchlist.length;
+    $('[data-sub-count="handled"]').textContent = state.handled.length;
+  }
+
+  function renderBriefCard(item) {
+    const laneOverlayCls = item.lane === 'new_release' ? 'cover-pill cover-pill-accent' : 'cover-pill';
+    const ownedBadge = (item.badges || []).find(b => b.kind === 'success');
+    const inlineBadges = (item.badges || []).filter(b => b !== ownedBadge).map(b => {
+      const cls = b.kind === 'warning' ? 'pill pill-warning' : b.kind === 'accent' ? 'pill pill-lane-new' : b.kind === 'neutral' ? 'pill' : 'pill pill-muted';
+      return `<span class="${cls}">${esc(b.text)}</span>`;
+    }).join('');
+    const linksHtml = (item.links || []).map(name => {
+      const shortName = name === 'YouTube Music' ? 'YT Music' : name;
+      return `<a href="#audition" class="listen-link" data-audition="${esc(name)}" data-item-title="${esc(item.title)}">${esc(shortName)}<svg class="icon icon-xs"><use href="#i-external"/></svg></a>`;
+    }).join('');
+    const trackNoteHtml = item.trackNote
+      ? `<p class="brief-track-note"><svg class="icon icon-xs"><use href="#i-check"/></svg><span>${esc(item.trackNote)}</span></p>`
+      : '';
+
+    return `
+      <article class="brief-card${item.fresh ? ' is-new-batch' : ''}" data-item-id="${esc(item.id)}">
+        <div class="brief-head">
+          <div class="cover-box">
+            <img src="${esc(item.cover)}" alt="${esc(item.title)} 封面">
+            <div class="cover-overlay">
+              <span class="${laneOverlayCls}">${esc(laneLabel[item.lane] || item.lane)}</span>
+              ${ownedBadge ? `<span class="cover-pill cover-pill-success">${esc(ownedBadge.text)}</span>` : ''}
+            </div>
+          </div>
+          <div class="brief-copy">
+            <h4 class="brief-title" title="${esc(item.title)}">${esc(item.title)}</h4>
+            <p class="brief-artist" title="${esc(item.artist)}">${esc(item.artist)}</p>
+            <div class="brief-meta-row">
+              <span class="brief-meta">${esc(item.type)} · ${esc(item.date)}</span>
+              ${inlineBadges}
+            </div>
+          </div>
+        </div>
+        <p class="brief-reason">${esc(item.reason)}</p>
+        ${trackNoteHtml}
+        <div class="listen-links">${linksHtml}</div>
+        <div class="card-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-daily-acquire="${esc(item.id)}">
+            <svg class="icon icon-xs"><use href="#i-search"/></svg>
+            <span>获取</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" data-daily-listened="${esc(item.id)}">已听</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-daily-ignore="${esc(item.id)}">忽略</button>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderDailyFeed() {
+    const root = $('#daily-feed-root');
+    const htmlParts = [];
+
+    state.editions.forEach(edition => {
+      const activeItems = edition.items.filter(it => {
+        if (it.status !== 'active') return false;
+        if (state.scenario === 'gap' && it.lane === 'new_release') return false;
+        if (state.laneFilter !== 'all' && it.lane !== state.laneFilter) return false;
+        return true;
+      });
+      if (!activeItems.length) return;
+
+      const newItems = activeItems.filter(it => it.lane === 'new_release');
+      const quotaItems = activeItems.filter(it => it.lane !== 'new_release');
+      const summaryParts = [];
+      if (newItems.length) summaryParts.push(`${newItems.length} 首新歌提醒`);
+      if (quotaItems.length) summaryParts.push(`${quotaItems.length} 条库内未听与发掘`);
+
+      let body = '';
+      if (newItems.length) {
+        body += `
+          <div class="lane-block">
+            <div class="lane-heading">
+              <h3>新歌提醒</h3>
+              <span>MusicButler 关注流 · 不占每日额度</span>
+            </div>
+            <div class="brief-grid">${newItems.map(renderBriefCard).join('')}</div>
+          </div>
+        `;
+      }
+      if (quotaItems.length) {
+        body += `
+          <div class="lane-block">
+            <div class="lane-heading">
+              <h3>库内未听与发掘新音乐</h3>
+              <span>共享每日额度 · 宁缺毋滥（本次 ${quotaItems.length} 条）</span>
+            </div>
+            <div class="brief-grid">${quotaItems.map(renderBriefCard).join('')}</div>
+          </div>
+        `;
+      }
+
+      htmlParts.push(`
+        <section class="edition-section" aria-label="${esc(edition.date)} 简报">
+          <header class="edition-head">
+            <div class="edition-head-title">
+              <h2>${esc(edition.label)}简报</h2>
+              <span class="edition-date-code">${esc(edition.date)}</span>
+            </div>
+            <span class="edition-summary">${esc(summaryParts.join(' · '))}</span>
+          </header>
+          ${body}
+        </section>
+      `);
+    });
+
+    if (!htmlParts.length) {
+      root.innerHTML = `
+        <div class="state-box">
+          <span class="state-icon"><svg class="icon"><use href="#i-compass"/></svg></span>
+          <h2>当前筛选下没有待处理发行</h2>
+          <p>已处理的条目会自动去重保持简报安静；你可以切换回“全部通道”，或点击“今天再挖一批”补充新候选。</p>
+          <div class="state-box-actions">
+            <button type="button" class="btn btn-secondary" id="reset-lane-filter">查看全部通道</button>
+          </div>
+        </div>
+      `;
+    } else {
+      root.innerHTML = htmlParts.join('');
+    }
+  }
+
+  function renderWatchlist() {
+    const list = $('#watch-list');
+    if (!state.watchlist.length) {
+      list.innerHTML = `<div style="padding:28px;text-align:center;color:var(--muted);font-size:0.84rem">暂无即将发行或待查条目</div>`;
+      return;
+    }
+    list.innerHTML = state.watchlist.map(w => `
+      <div class="watch-row" data-watch-id="${esc(w.id)}">
+        <div class="watch-row-main">
+          <div class="watch-row-top">
+            <strong>${esc(w.artist)} — 《${esc(w.title)}》</strong>
+            <span class="pill">${esc(w.type)}</span>
+            <span class="pill pill-warning tabular">预定 ${esc(w.date)}</span>
+          </div>
+          <p class="watch-row-meta">${esc(w.source)}</p>
+          ${w.note ? `<p class="watch-row-note">${esc(w.note)}</p>` : ''}
+        </div>
+        <div class="watch-row-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-watch-graduate="${esc(w.id)}">模拟到期核查</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-watch-remove="${esc(w.id)}">移除</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function renderHandled() {
+    const list = $('#handled-list');
+    if (!state.handled.length) {
+      list.innerHTML = `<div style="padding:28px;text-align:center;color:var(--muted);font-size:0.84rem">暂无已听或已忽略的记录</div>`;
+      return;
+    }
+    list.innerHTML = state.handled.map(h => `
+      <div class="watch-row">
+        <div class="watch-row-main">
+          <div class="watch-row-top">
+            <strong>${esc(h.artist)} — 《${esc(h.title)}》</strong>
+            <span class="pill">${esc(h.type)}</span>
+            <span class="pill ${h.disposition === 'listened' ? 'pill-success' : 'pill-muted'}">${h.disposition === 'listened' ? '已听 · 永久去重' : '已忽略 · 永久去重'}</span>
+          </div>
+          <p class="watch-row-meta">${esc(h.date)} · ${esc(h.note)}</p>
+        </div>
+        <div class="watch-row-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-handled-restore="${esc(h.id)}">恢复到简报</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function renderGapfill() {
+    $('#gapfill-blocked').hidden = !state.rgBlocked;
+    $('#gapfill-ready').hidden = state.rgBlocked;
+    const grid = $('#gapfill-grid');
+    grid.innerHTML = state.gapfillItems.map(item => `
+      <article class="brief-card">
+        <div class="brief-head">
+          <div class="cover-box">
+            <img src="${esc(item.cover)}" alt="${esc(item.title)} 封面">
+            <div class="cover-overlay">
+              <span class="cover-pill">${esc(item.sourceLabel)}</span>
+              <span class="cover-pill">${esc(item.type)}</span>
+            </div>
+          </div>
+          <div class="brief-copy">
+            <h4 class="brief-title" title="${esc(item.title)}">${esc(item.title)}</h4>
+            <p class="brief-artist">${esc(item.artist)}</p>
+            <div class="brief-meta-row">
+              <span class="brief-meta">${esc(item.date)} · MB RG ${esc(item.rgid.slice(0, 8))}…</span>
+            </div>
+          </div>
+        </div>
+        <p class="brief-reason">${esc(item.reason)}</p>
+        <div class="card-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-gapfill-acquire="${esc(item.id)}">
+            <svg class="icon icon-xs"><use href="#i-search"/></svg>
+            <span>获取</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" data-gapfill-owned="${esc(item.id)}">我已有</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-gapfill-ignore="${esc(item.id)}">忽略</button>
+        </div>
+      </article>
+    `).join('');
+  }
+
+  function renderAcquisitions() {
+    const grid = $('#acq-grid');
+    if (!state.acquisitions.length) {
+      grid.innerHTML = `
+        <div class="state-box" style="grid-column:1/-1">
+          <span class="state-icon"><svg class="icon"><use href="#i-download"/></svg></span>
+          <h2>暂无获取任务</h2>
+          <p>在「每日发掘」或「曲库补漏」卡片点击“获取”，即可经 Jackett 搜种并交给 qBittorrent 下载。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const stateMeta = {
+      QB_SUBMITTING: { label: '提交中', coverCls: 'cover-pill' },
+      DOWNLOADING: { label: '下载中', coverCls: 'cover-pill cover-pill-accent' },
+      DOWNLOADED: { label: '已下载', coverCls: 'cover-pill cover-pill-success' },
+      AWAITING_LIBRARY: { label: '等待入库', coverCls: 'cover-pill cover-pill-warning' },
+      IN_LIBRARY: { label: '已入库', coverCls: 'cover-pill cover-pill-success' }
+    };
+
+    grid.innerHTML = state.acquisitions.map(t => {
+      const meta = stateMeta[t.state] || { label: t.state, coverCls: 'cover-pill' };
+      const isDaily = t.targetKind === 'daily';
+      const sourceBadge = isDaily
+        ? `<span class="pill pill-muted">每日发掘 · 无 RG</span>`
+        : `<span class="pill pill-muted">曲库补漏 · RG</span>`;
+
+      let steps = '';
+      if (isDaily) {
+        steps = `
+          <ol class="acq-steps">
+            <li class="is-done"><svg class="icon icon-xs"><use href="#i-check"/></svg>JPopsuki 种子已确认（${esc(t.tag)}）</li>
+            <li class="${t.state === 'DOWNLOADED' ? 'is-done' : 'is-active'}"><svg class="icon icon-xs"><use href="#i-${t.state === 'DOWNLOADED' ? 'check' : 'download'}"/></svg>${t.state === 'DOWNLOADED' ? 'qBittorrent 下载完成 · 已结束追踪（交由外部刮削器整理）' : `qBittorrent 下载中 · ${t.progress}%`}</li>
+          </ol>
+        `;
+      } else {
+        steps = `
+          <ol class="acq-steps">
+            <li class="is-done"><svg class="icon icon-xs"><use href="#i-check"/></svg>qBittorrent 下载完成（${esc(t.tag)}）</li>
+            <li class="${t.state === 'IN_LIBRARY' ? 'is-done' : 'is-active'}"><svg class="icon icon-xs"><use href="#i-${t.state === 'IN_LIBRARY' ? 'check' : 'folder'}"/></svg>${t.state === 'IN_LIBRARY' ? `专辑已入库 · 检测到 ${t.detectedCount} 首` : '等待 MAT 整理并由曲库扫描确认 RG 证据'}</li>
+          </ol>
+        `;
+      }
+
+      const actions = [];
+      if (t.state === 'DOWNLOADING') {
+        actions.push(`<button type="button" class="btn btn-secondary btn-sm" data-acq-complete="${esc(t.id)}">模拟下载完成</button>`);
+      }
+      if (t.state !== 'DOWNLOADED' && t.state !== 'IN_LIBRARY') {
+        actions.push(`<button type="button" class="btn btn-ghost btn-sm" data-acq-cancel="${esc(t.id)}">取消本地追踪</button>`);
+      }
+
+      return `
+        <article class="acq-card">
+          <div class="brief-head">
+            <div class="cover-box">
+              <img src="${esc(t.cover)}" alt="${esc(t.title)} 封面">
+              <div class="cover-overlay">
+                <span class="${meta.coverCls}">${esc(meta.label)}</span>
+              </div>
+            </div>
+            <div class="brief-copy">
+              <h4 class="brief-title" title="${esc(t.title)}">${esc(t.title)}</h4>
+              <p class="brief-artist">${esc(t.artist)} · ${esc(t.type)}</p>
+              <div class="brief-meta-row">${sourceBadge}</div>
+              <p class="acq-torrent" title="${esc(t.torrentTitle)}">${esc(t.torrentTitle)}</p>
+            </div>
+          </div>
+          <div class="acq-progress${t.progress === 100 ? ' is-done' : ''}"><span style="width:${t.progress}%"></span></div>
+          <p class="acq-note${t.state === 'DOWNLOADED' || t.state === 'IN_LIBRARY' ? ' is-done' : ''} tabular">${esc(t.sizeText)}</p>
+          ${steps}
+          ${actions.length ? `<div class="card-actions">${actions.join('')}</div>` : ''}
+        </article>
+      `;
+    }).join('');
+  }
+
+  function renderAliasList() {
+    const container = $('#alias-list');
+    if (!state.settings.aliasGroups.length) {
+      container.innerHTML = `<p class="field-help">尚未添加外部别名等价组（系统仍会自动复用本地曲库中的艺人合并链与别名）。</p>`;
+      return;
+    }
+    container.innerHTML = state.settings.aliasGroups.map((group, idx) => `
+      <div class="alias-item">
+        <span>${esc(group.join(' = '))}</span>
+        <button type="button" class="icon-btn" data-remove-alias="${idx}" aria-label="删除等价组"><svg class="icon icon-xs"><use href="#i-x"/></svg></button>
+      </div>
+    `).join('');
+  }
+
+  const GRID_COLS_STORAGE_KEY = '032:discover-grid-cols-proto';
+  const MIN_CARD_WIDTH = 188;
+
+  function loadSavedGridCols() {
+    try {
+      const n = parseInt(localStorage.getItem(GRID_COLS_STORAGE_KEY), 10);
+      if (n >= 2 && n <= 8) return n;
+    } catch (_) {}
+    return 3;
+  }
+
+  function applyDiscoverGridCols(chosenOverride) {
+    const input = $('[data-discover-grid-cols]');
+    const output = $('#discover-grid-cols-out');
+    const note = $('#discover-grid-cap-note');
+    const control = $('#discover-grid-size-control');
+    if (!input || !output) return;
+
+    const showControl = !(state.mode === 'daily' && (state.scenario === 'unconfigured' || state.dailyView !== 'feed')) && !(state.mode === 'gapfill' && state.rgBlocked);
+    control.hidden = !showControl;
+
+    let chosen = chosenOverride ?? parseInt(input.value, 10);
+    if (!(chosen >= 2 && chosen <= 8)) chosen = 3;
+    input.value = String(chosen);
+    output.textContent = String(chosen);
+
+    const grids = $$('.brief-grid, .acq-grid');
+    let referenceWidth = 0;
+    for (const g of grids) {
+      if (g.offsetParent !== null && g.clientWidth > 0) {
+        referenceWidth = g.clientWidth;
+        break;
+      }
+    }
+    if (!referenceWidth) {
+      const wrap = $('.content-wrap');
+      referenceWidth = wrap ? wrap.clientWidth : 800;
+    }
+
+    const gap = 18;
+    const maxFit = Math.max(2, Math.floor((referenceWidth + gap) / (MIN_CARD_WIDTH + gap)));
+    const eff = window.innerWidth <= 600 ? 1 : Math.min(chosen, maxFit);
+    document.documentElement.style.setProperty('--discover-cols-eff', String(eff));
+
+    const capped = window.innerWidth > 900 && eff < chosen;
+    note.textContent = capped ? `当前 ${eff} 列` : '';
+    note.title = capped ? `当前宽度最多容纳 ${eff} 列；加宽窗口或收起右侧播放栏后按 ${chosen} 列显示` : '';
+  }
+
+  function renderAll() {
+    updateCounts();
+
+    // Mode visibility
+    $$('.mode-tab').forEach(btn => {
+      btn.setAttribute('aria-selected', String(btn.dataset.mode === state.mode));
+    });
+    $('#panel-daily').hidden = state.mode !== 'daily';
+    $('#panel-gapfill').hidden = state.mode !== 'gapfill';
+    $('#panel-acquiring').hidden = state.mode !== 'acquiring';
+
+    const subtitles = {
+      daily: '结合跨平台 ListenBrainz 收听轨迹与 MusicButler 关注流，每日低噪发现新歌、漏听新作与相邻圈层发行，并直接搜种下载。',
+      gapfill: '从你本地曲库已入库的艺人（MusicBrainz ID）与作品（Bangumi）出发，补全尚未拥有的发行。',
+      acquiring: '统一查看 Jackett 选种并交给 qBittorrent 的下载任务；每日发掘下完即止，曲库补漏追踪至 RG 入库。'
+    };
+    $('#mode-subtitle').textContent = subtitles[state.mode];
+
+    // Daily scenario toggles
+    const unconfigured = state.scenario === 'unconfigured';
+    $('#daily-unconfigured').hidden = !unconfigured;
+    $('#daily-configured-body').hidden = unconfigured;
+    $('#daily-status-strip').hidden = unconfigured;
+    $('#source-gap-alert').hidden = state.scenario !== 'gap';
+    $('#daily-health-dot').classList.toggle('is-warning', state.scenario === 'gap');
+    $('#daily-status-text').textContent = state.scenario === 'gap'
+      ? '上次更新：今天 08:00 · 部分外部源异常（仅 ListenBrainz 通道完成）'
+      : `上次更新：今天 08:00 · 已归档 ${state.editions.length} 期简报`;
+
+    // Sub-views
+    $$('[data-daily-view]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.dailyView === state.dailyView)));
+    $$('[data-lane]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.lane === state.laneFilter)));
+    $('#lane-filter-bar').hidden = state.dailyView !== 'feed';
+    $('#daily-feed-root').hidden = state.dailyView !== 'feed';
+    $('#daily-watchlist-root').hidden = state.dailyView !== 'watchlist';
+    $('#daily-handled-root').hidden = state.dailyView !== 'handled';
+
+    // Proto bar buttons
+    $$('[data-preview-scenario]').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.previewScenario === state.scenario)));
+    $('#proto-rg-toggle').setAttribute('aria-pressed', String(state.rgBlocked));
+
+    renderDailyFeed();
+    renderWatchlist();
+    renderHandled();
+    renderGapfill();
+    renderAcquisitions();
+    renderAliasList();
+    applyDiscoverGridCols();
+  }
+
+  // Drawer helpers
+  function openDrawer(drawerEl, triggerEl) {
+    lastTrigger = triggerEl || document.activeElement;
+    if (activeDrawer && activeDrawer !== drawerEl) {
+      activeDrawer.classList.remove('open');
+      activeDrawer.hidden = true;
+    }
+    activeDrawer = drawerEl;
+    const backdrop = $('#drawer-backdrop');
+    backdrop.hidden = false;
+    drawerEl.hidden = false;
+    document.body.style.overflow = 'hidden';
+    requestAnimationFrame(() => {
+      backdrop.classList.add('open');
+      drawerEl.classList.add('open');
+      drawerEl.querySelector('[data-close-drawer]')?.focus();
+    });
+  }
+
+  function closeDrawer() {
+    if (!activeDrawer) return;
+    const closing = activeDrawer;
+    const backdrop = $('#drawer-backdrop');
+    closing.classList.remove('open');
+    backdrop.classList.remove('open');
+    document.body.style.overflow = '';
+    activeDrawer = null;
+    setTimeout(() => {
+      closing.hidden = true;
+      if (!activeDrawer) backdrop.hidden = true;
+    }, 220);
+    if (lastTrigger?.isConnected) lastTrigger.focus();
+  }
+
+  function openAcquisitionDrawer(target, triggerEl) {
+    acqTarget = target;
+    selectedTorrentIdx = null;
+    const isDaily = target.targetKind === 'daily';
+    const modeNote = isDaily
+      ? '每日发掘目标 · 无需 MusicBrainz RG（qB 下载完成即结束，刮削交由外部刮削器）'
+      : `曲库补漏目标 · MB RG ${target.rgid.slice(0, 8)}…（下载后等待曲库扫出匹配 RG 证据）`;
+
+    const query = `${target.artist} ${target.title}`;
+    const torrents = [
+      {
+        title: `[${target.artist}] ${target.title} [FLAC 24bit/48kHz WEB]`,
+        tags: [{ text: 'FREELEECH', cls: 'is-free' }, { text: 'FLAC' }, { text: '24bit' }],
+        size: '412.6 MB', seeders: 24, peers: 4, grabs: 89, date: target.date, magnetOnly: false
+      },
+      {
+        title: `[${target.artist}] ${target.title} [FLAC 16bit/44.1kHz + Log + Cue]`,
+        tags: [{ text: 'FLAC' }, { text: 'Log' }, { text: 'Cue' }],
+        size: '236.4 MB', seeders: 11, peers: 1, grabs: 42, date: target.date, magnetOnly: false
+      },
+      {
+        title: `[${target.artist}] ${target.title} [MP3 320]`,
+        tags: [{ text: 'MP3 320' }],
+        size: '68.5 MB', seeders: 6, peers: 0, grabs: 19, date: target.date, magnetOnly: false
+      },
+      {
+        title: `[${target.artist}] ${target.title} [WEB FLAC] (仅磁力链接)`,
+        tags: [{ text: 'FLAC' }, { text: '不支持磁力', cls: 'is-warn' }],
+        size: '220.0 MB', seeders: 3, peers: 1, grabs: 7, date: target.date, magnetOnly: true
+      }
+    ];
+    acqTarget.torrents = torrents;
+
+    $('#acq-drawer-title').textContent = '获取发行';
+    $('#acq-drawer-body').innerHTML = `
+      <div class="target-summary">
+        <img src="${esc(target.cover)}" alt="">
+        <div>
+          <h3>${esc(target.title)}</h3>
+          <p>${esc(target.artist)} · ${esc(target.type)} · ${esc(target.date)}</p>
+          <p class="target-mode-note">${esc(modeNote)}</p>
+        </div>
+      </div>
+
+      <form class="search-row" id="jackett-search-form">
+        <input id="jackett-query" aria-label="JPopsuki 搜索关键词" value="${esc(query)}">
+        <button type="submit" class="btn btn-secondary">搜索</button>
+        <button type="button" class="btn btn-secondary" data-action="force-search">强制刷新</button>
+      </form>
+
+      <div class="search-meta">
+        <span>索引器：JPopsuki（经 Jackett）· 结果按做种数倒序</span>
+        <span>快照缓存 15 分钟</span>
+      </div>
+
+      <div class="torrent-list" role="radiogroup" aria-label="种子候选">
+        ${torrents.map((r, idx) => `
+          <label class="torrent-item${r.magnetOnly ? ' is-disabled' : ''}">
+            <input type="radio" name="torrent-pick" value="${idx}" ${r.magnetOnly ? 'disabled' : ''}>
+            <span class="torrent-title">${esc(r.title)}</span>
+            <span class="torrent-tags">${r.tags.map(t => `<span class="torrent-tag ${t.cls || ''}">${esc(t.text)}</span>`).join('')}</span>
+            <span class="torrent-stats">
+              <span>${esc(r.size)}</span>
+              <span class="seeders">${r.seeders} 做种</span>
+              <span>${r.peers} 下载</span>
+              <span>${r.grabs} 完成</span>
+              <span>${esc(r.date)}</span>
+            </span>
+          </label>
+        `).join('')}
+      </div>
+      <p class="field-help">不会自动选中种子，请人工核对艺人、标题与版本。服务端自行下载种子并计算 InfoHash 后以 multipart 上传 qBittorrent，沿用现有获取设置中的 Category。</p>
+    `;
+
+    $('#acq-drawer-foot').innerHTML = `
+      <button type="button" class="btn btn-secondary" data-close-drawer>取消</button>
+      <button type="button" class="btn btn-primary" id="btn-confirm-acquire" disabled>
+        <svg class="icon icon-sm"><use href="#i-download"/></svg>
+        <span>确认种子并获取</span>
+      </button>
+    `;
+
+    openDrawer($('#acq-drawer'), triggerEl);
+  }
+
+  function confirmAcquire() {
+    if (!acqTarget || selectedTorrentIdx === null) return;
+    const picked = acqTarget.torrents[selectedTorrentIdx];
+    const isDaily = acqTarget.targetKind === 'daily';
+    const newTask = {
+      id: 'acq-' + Date.now(),
+      targetKind: acqTarget.targetKind,
+      rgid: acqTarget.rgid || '',
+      artist: acqTarget.artist,
+      title: acqTarget.title,
+      type: acqTarget.type,
+      cover: acqTarget.cover,
+      torrentTitle: picked.title,
+      state: 'DOWNLOADING',
+      progress: 12,
+      sizeText: `已由服务端提交至 qBittorrent · ${picked.size}`,
+      tag: '032acq-' + Math.random().toString(16).slice(2, 10)
+    };
+    state.acquisitions.unshift(newTask);
+
+    if (isDaily) {
+      state.editions.forEach(ed => ed.items.forEach(it => {
+        if (it.id === acqTarget.id) it.status = 'acquired';
+      }));
+    } else {
+      state.gapfillItems = state.gapfillItems.filter(it => it.id !== acqTarget.id);
+    }
+
+    renderAll();
+
+    $('#acq-drawer-body').innerHTML = `
+      <div class="drawer-success">
+        <span class="drawer-success-mark"><svg class="icon"><use href="#i-check"/></svg></span>
+        <h3>已交给 qBittorrent</h3>
+        <p>${isDaily
+          ? `《${esc(acqTarget.title)}》已创建无 RG 获取任务（${esc(newTask.tag)}）。qBittorrent 下载完成后将直接标记为「已下载」结束，后续由外部刮削器整理入库。`
+          : `《${esc(acqTarget.title)}》已关联 RG 并提交至 qBittorrent（${esc(newTask.tag)}）。下载完成后将追踪本地曲库扫出的 RG 入库证据。`
+        }</p>
+        <button type="button" class="btn btn-primary" id="btn-goto-acquiring">前往「获取中」查看进度</button>
+      </div>
+    `;
+    $('#acq-drawer-foot').innerHTML = `
+      <button type="button" class="btn btn-secondary" data-close-drawer style="width:100%">继续浏览发现</button>
+    `;
+  }
+
+  function openSettingsDrawer(triggerEl) {
+    $('#s-lb-user').value = state.settings.lbUsername;
+    $('#s-lb-url').value = state.settings.lbServerURL;
+    const feedInput = $('#s-mb-feed');
+    feedInput.value = '';
+    feedInput.placeholder = state.settings.feedSet
+      ? '已设置（只写不读，留空保留）'
+      : '未设置（粘贴 https://www.musicbutler.io/users/feeds/.../）';
+    $('#s-mb-clear').checked = false;
+    $('#s-mb-clear').disabled = !state.settings.feedSet;
+    $('#s-enabled').checked = state.settings.enabled;
+    $('#s-hour').value = state.settings.scheduleHour;
+    $('#s-quota').value = state.settings.dailyQuota;
+    renderAliasList();
+    openDrawer($('#settings-drawer'), triggerEl);
+  }
+
+  // Event delegation
+  document.addEventListener('click', event => {
+    const modeBtn = event.target.closest('[data-mode], [data-switch-mode]');
+    if (modeBtn) {
+      state.mode = modeBtn.dataset.mode || modeBtn.dataset.switchMode;
+      renderAll();
+      return;
+    }
+
+    const subViewBtn = event.target.closest('[data-daily-view]');
+    if (subViewBtn) {
+      state.dailyView = subViewBtn.dataset.dailyView;
+      renderAll();
+      return;
+    }
+
+    const laneBtn = event.target.closest('[data-lane]');
+    if (laneBtn) {
+      state.laneFilter = laneBtn.dataset.lane;
+      renderAll();
+      return;
+    }
+
+    if (event.target.closest('#reset-lane-filter')) {
+      state.laneFilter = 'all';
+      renderAll();
+      return;
+    }
+
+    const scenarioBtn = event.target.closest('[data-preview-scenario]');
+    if (scenarioBtn) {
+      state.scenario = scenarioBtn.dataset.previewScenario;
+      state.mode = 'daily';
+      renderAll();
+      return;
+    }
+
+    if (event.target.closest('#proto-rg-toggle') || event.target.closest('[data-toggle-rg-block]')) {
+      state.rgBlocked = !state.rgBlocked;
+      renderAll();
+      showToast(state.rgBlocked
+        ? '已模拟本地 RG 身份未就绪：曲库补漏受限，每日发掘与获取中不受影响'
+        : '已恢复本地 RG 身份就绪状态');
+      return;
+    }
+
+    const openSettingsBtn = event.target.closest('[data-open-settings]');
+    if (openSettingsBtn) {
+      event.preventDefault();
+      openSettingsDrawer(openSettingsBtn);
+      return;
+    }
+
+    if (event.target.closest('[data-open-acq-settings]')) {
+      event.preventDefault();
+      showToast('跳转既有页面：/admin/settings/acquisition（Jackett / qBittorrent / Category 共用）');
+      return;
+    }
+
+    if (event.target.closest('#link-ai-settings')) {
+      event.preventDefault();
+      showToast('跳转既有页面：/admin/settings/ai（复用全局 LLM 与联网搜索路由）');
+      return;
+    }
+
+    if (event.target.closest('[data-close-drawer]') || event.target === $('#drawer-backdrop')) {
+      closeDrawer();
+      return;
+    }
+
+    const audition = event.target.closest('[data-audition]');
+    if (audition) {
+      event.preventDefault();
+      showToast(`演示试听外链：将在新标签打开 ${audition.dataset.audition} 播放《${audition.dataset.itemTitle}》`);
+      return;
+    }
+
+    const dailyAcq = event.target.closest('[data-daily-acquire]');
+    if (dailyAcq) {
+      const id = dailyAcq.dataset.dailyAcquire;
+      let found = null;
+      state.editions.forEach(ed => ed.items.forEach(it => { if (it.id === id) found = it; }));
+      if (found) openAcquisitionDrawer({ ...found, targetKind: 'daily' }, dailyAcq);
+      return;
+    }
+
+    const gapAcq = event.target.closest('[data-gapfill-acquire]');
+    if (gapAcq) {
+      const found = state.gapfillItems.find(it => it.id === gapAcq.dataset.gapfillAcquire);
+      if (found) openAcquisitionDrawer({ ...found, targetKind: 'rg' }, gapAcq);
+      return;
+    }
+
+    const dailyListened = event.target.closest('[data-daily-listened]');
+    if (dailyListened) {
+      const id = dailyListened.dataset.dailyListened;
+      let target = null;
+      state.editions.forEach(ed => ed.items.forEach(it => { if (it.id === id) target = it; }));
+      if (!target) return;
+      target.status = 'listened';
+      const rec = { id: 'h-' + target.id, sourceItem: target, artist: target.artist, title: target.title, type: target.type, date: target.date, disposition: 'listened', note: '手动标记已听，永久去重。' };
+      state.handled.unshift(rec);
+      renderAll();
+      showToast(`已标记《${target.title}》为已听`, {
+        label: '撤销',
+        onClick: () => {
+          target.status = 'active';
+          state.handled = state.handled.filter(h => h.id !== rec.id);
+          renderAll();
+        }
+      });
+      return;
+    }
+
+    const dailyIgnore = event.target.closest('[data-daily-ignore]');
+    if (dailyIgnore) {
+      const id = dailyIgnore.dataset.dailyIgnore;
+      let target = null;
+      state.editions.forEach(ed => ed.items.forEach(it => { if (it.id === id) target = it; }));
+      if (!target) return;
+      target.status = 'ignored';
+      const rec = { id: 'h-' + target.id, sourceItem: target, artist: target.artist, title: target.title, type: target.type, date: target.date, disposition: 'ignored', note: '已手动忽略，后续不再推荐。' };
+      state.handled.unshift(rec);
+      renderAll();
+      showToast(`已忽略《${target.title}》`, {
+        label: '撤销',
+        onClick: () => {
+          target.status = 'active';
+          state.handled = state.handled.filter(h => h.id !== rec.id);
+          renderAll();
+        }
+      });
+      return;
+    }
+
+    const restoreBtn = event.target.closest('[data-handled-restore]');
+    if (restoreBtn) {
+      const idx = state.handled.findIndex(h => h.id === restoreBtn.dataset.handledRestore);
+      if (idx >= 0) {
+        const [item] = state.handled.splice(idx, 1);
+        if (item.sourceItem) {
+          item.sourceItem.status = 'active';
+        } else {
+          state.editions[0].items.push({
+            id: 'restored-' + Date.now(),
+            lane: 'new_release',
+            artist: item.artist,
+            title: item.title,
+            type: item.type,
+            date: item.date,
+            cover: 'assets/the-book.jpg',
+            badges: [{ text: '已恢复', kind: 'muted' }],
+            reason: '已从历史去重记录恢复，可继续试听或搜种下载。',
+            links: ['Apple Music'],
+            status: 'active',
+            fresh: true
+          });
+        }
+        renderAll();
+        showToast(`已恢复《${item.title}》到简报`);
+      }
+      return;
+    }
+
+    const watchGraduate = event.target.closest('[data-watch-graduate]');
+    if (watchGraduate) {
+      const idx = state.watchlist.findIndex(w => w.id === watchGraduate.dataset.watchGraduate);
+      if (idx >= 0) {
+        const [w] = state.watchlist.splice(idx, 1);
+        state.editions[0].items.unshift({
+          id: 'grad-' + Date.now(),
+          lane: 'new_release',
+          artist: w.artist,
+          title: w.title,
+          type: w.type,
+          date: '2026-11-28',
+          cover: w.cover || 'assets/gentou.jpg',
+          badges: [{ text: '待查到期浮出', kind: 'accent' }],
+          reason: `来自待查清单到期核查：已确认发行并核对 ListenBrainz 存在未听曲目。`,
+          trackNote: w.note || undefined,
+          links: ['Apple Music', 'Spotify'],
+          status: 'active',
+          fresh: true
+        });
+        state.dailyView = 'feed';
+        state.laneFilter = 'all';
+        renderAll();
+        showToast(`《${w.title}》到期核查通过，已浮出至今日简报`);
+      }
+      return;
+    }
+
+    const watchRemove = event.target.closest('[data-watch-remove]');
+    if (watchRemove) {
+      state.watchlist = state.watchlist.filter(w => w.id !== watchRemove.dataset.watchRemove);
+      renderAll();
+      showToast('已从待查清单移除');
+      return;
+    }
+
+    const acqComplete = event.target.closest('[data-acq-complete]');
+    if (acqComplete) {
+      const task = state.acquisitions.find(t => t.id === acqComplete.dataset.acqComplete);
+      if (task) {
+        task.progress = 100;
+        if (task.targetKind === 'daily') {
+          task.state = 'DOWNLOADED';
+          task.sizeText = '下载完成（DOWNLOADED）· 保留展示 7 天，交由外部刮削器整理';
+          showToast(`《${task.title}》已下载完成（无需 RG 入库确认）`);
+        } else {
+          task.state = 'AWAITING_LIBRARY';
+          task.sizeText = 'qBittorrent 已完成，等待 MAT 整理并扫描确认 RG';
+        }
+        renderAll();
+      }
+      return;
+    }
+
+    const acqCancel = event.target.closest('[data-acq-cancel]');
+    if (acqCancel) {
+      const id = acqCancel.dataset.acqCancel;
+      const task = state.acquisitions.find(t => t.id === id);
+      state.acquisitions = state.acquisitions.filter(t => t.id !== id);
+      renderAll();
+      showToast(`已取消《${task?.title || ''}》本地追踪（未删除 qBittorrent 任务）`);
+      return;
+    }
+
+    const gapOwned = event.target.closest('[data-gapfill-owned]');
+    if (gapOwned) {
+      const found = state.gapfillItems.find(it => it.id === gapOwned.dataset.gapfillOwned);
+      state.gapfillItems = state.gapfillItems.filter(it => it.id !== gapOwned.dataset.gapfillOwned);
+      renderAll();
+      showToast(`已将《${found?.title || ''}》关联到本地专辑（RG 补漏）`);
+      return;
+    }
+
+    const gapIgnore = event.target.closest('[data-gapfill-ignore]');
+    if (gapIgnore) {
+      const found = state.gapfillItems.find(it => it.id === gapIgnore.dataset.gapfillIgnore);
+      state.gapfillItems = state.gapfillItems.filter(it => it.id !== gapIgnore.dataset.gapfillIgnore);
+      renderAll();
+      showToast(`已忽略《${found?.title || ''}》`);
+      return;
+    }
+
+    if (event.target.closest('#btn-confirm-acquire')) {
+      confirmAcquire();
+      return;
+    }
+
+    if (event.target.closest('#btn-goto-acquiring')) {
+      closeDrawer();
+      state.mode = 'acquiring';
+      renderAll();
+      return;
+    }
+
+    if (event.target.closest('[data-action="force-search"]')) {
+      showToast('已忽略 15 分钟缓存并重新查询 JPopsuki（演示结果）');
+      return;
+    }
+
+    const removeAlias = event.target.closest('[data-remove-alias]');
+    if (removeAlias) {
+      state.settings.aliasGroups.splice(Number(removeAlias.dataset.removeAlias), 1);
+      renderAliasList();
+      return;
+    }
+  });
+
+  document.addEventListener('change', event => {
+    if (event.target.name === 'torrent-pick') {
+      selectedTorrentIdx = Number(event.target.value);
+      const btn = $('#btn-confirm-acquire');
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.addEventListener('submit', event => {
+    if (event.target.id === 'jackett-search-form') {
+      event.preventDefault();
+      const q = $('#jackett-query').value.trim();
+      if (!q) { showToast('请输入搜索关键词'); return; }
+      showToast(`已按“${q}”更新 JPopsuki 候选（演示）`);
+    }
+  });
+
+  $('#btn-dig-more').addEventListener('click', () => {
+    if (state.digBatchUsed || !state.extraPool.length) {
+      showToast('今日演示候选池已全部挖掘完毕（宁缺毋滥）');
+      return;
+    }
+    const added = state.extraPool.splice(0, 2);
+    state.editions[0].items.push(...added);
+    state.digBatchUsed = true;
+    state.dailyView = 'feed';
+    state.laneFilter = 'all';
+    renderAll();
+    showToast(`已补充 ${added.length} 条通过硬核验的新候选到今日简报`);
+  });
+
+  $('#btn-refresh-daily').addEventListener('click', () => {
+    const btn = $('#btn-refresh-daily');
+    btn.disabled = true;
+    setTimeout(() => {
+      btn.disabled = false;
+      showToast('已完成简报核查：暂无新的未听发行');
+    }, 500);
+  });
+
+  $('#btn-gapfill-refresh').addEventListener('click', () => {
+    showToast('曲库补漏目录刷新完成（沿用缓存期内已抓取的艺人/作品数据）');
+  });
+
+  $('#toggle-watch-form').addEventListener('click', () => {
+    const form = $('#watch-add-form');
+    form.hidden = !form.hidden;
+    if (!form.hidden) $('#w-artist').focus();
+  });
+  $('#cancel-watch-form').addEventListener('click', () => { $('#watch-add-form').hidden = true; });
+  $('#watch-add-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const fd = new FormData(event.target);
+    state.watchlist.unshift({
+      id: 'w-' + Date.now(),
+      artist: String(fd.get('artist')).trim(),
+      title: String(fd.get('title')).trim(),
+      type: String(fd.get('type')),
+      date: String(fd.get('date')),
+      source: '手工登记',
+      note: String(fd.get('note')).trim(),
+      cover: 'assets/the-book.jpg'
+    });
+    event.target.reset();
+    event.target.hidden = true;
+    renderAll();
+    showToast('已加入待查清单，到期自动核查未听曲目');
+  });
+
+  $('#btn-copy-scrobble-user').addEventListener('click', () => {
+    $('#s-lb-user').value = 'demo_user';
+    showToast('已手动填入演示用户名（实际使用时会从你的 ListenBrainz Scrobble 设置读取）');
+  });
+
+  $('#btn-add-alias').addEventListener('click', () => {
+    const input = $('#s-alias-input');
+    const parts = input.value.split(/[,，/／=]/).map(s => s.trim()).filter(Boolean);
+    if (parts.length < 2) {
+      showToast('请至少输入 2 个用逗号分隔的等价艺人名义');
+      input.focus();
+      return;
+    }
+    state.settings.aliasGroups.push(parts);
+    input.value = '';
+    renderAliasList();
+  });
+
+  $('#settings-form').addEventListener('submit', event => {
+    event.preventDefault();
+    state.settings.lbUsername = $('#s-lb-user').value.trim();
+    state.settings.lbServerURL = $('#s-lb-url').value.trim();
+    const rawFeed = $('#s-mb-feed').value.trim();
+    if ($('#s-mb-clear').checked) {
+      state.settings.feedSet = false;
+    } else if (rawFeed) {
+      state.settings.feedSet = true;
+    }
+    state.settings.enabled = $('#s-enabled').checked;
+    state.settings.scheduleHour = $('#s-hour').value;
+    state.settings.dailyQuota = $('#s-quota').value;
+    if (state.scenario === 'unconfigured' && (state.settings.lbUsername || state.settings.feedSet)) {
+      state.scenario = 'normal';
+    }
+    closeDrawer();
+    renderAll();
+    showToast('发掘设置已保存（敏感 Feed URL 已按只写不读脱敏存储）');
+  });
+
+  function toggleTheme() {
+    const root = document.documentElement;
+    const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    root.dataset.theme = next;
+    const icon = next === 'dark' ? '#i-sun' : '#i-moon';
+    $('#theme-toggle use').setAttribute('href', icon);
+    $('#mobile-theme use').setAttribute('href', icon);
+  }
+  $('#theme-toggle').addEventListener('click', toggleTheme);
+  $('#mobile-theme').addEventListener('click', toggleTheme);
+
+  $('#np-collapse').addEventListener('click', () => {
+    document.body.classList.add('np-collapsed');
+    applyDiscoverGridCols();
+  });
+  $('#np-expand').addEventListener('click', () => {
+    document.body.classList.toggle('np-collapsed');
+    applyDiscoverGridCols();
+  });
+
+  $('[data-discover-grid-cols]').addEventListener('input', event => {
+    const val = parseInt(event.target.value, 10);
+    applyDiscoverGridCols(val);
+    try { localStorage.setItem(GRID_COLS_STORAGE_KEY, String(val)); } catch (_) {}
+  });
+  window.addEventListener('resize', () => applyDiscoverGridCols());
+
+  const initialCols = loadSavedGridCols();
+  $('[data-discover-grid-cols]').value = String(initialCols);
+
+  $('#play-toggle').addEventListener('click', event => {
+    const btn = event.currentTarget;
+    const playing = btn.dataset.playing !== 'false';
+    btn.dataset.playing = String(!playing);
+    btn.setAttribute('aria-label', playing ? '播放' : '暂停');
+    btn.querySelector('use').setAttribute('href', playing ? '#i-play' : '#i-pause');
+  });
+
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && activeDrawer) closeDrawer();
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

@@ -16,27 +16,30 @@ var ErrAcquisitionOwned = errors.New("release group already owned")
 
 var ErrAcquisitionStale = errors.New("acquisition task version changed")
 var ErrAcquisitionRGActive = errors.New("release group already has an active acquisition")
+var ErrAcquisitionTargetActive = errors.New("target already has an active acquisition")
 var ErrAcquisitionHashBound = errors.New("torrent hash already bound to an active acquisition")
+var ErrAcquisitionIdempotencyConflict = errors.New("idempotency key bound to a different target")
 
 const AcquisitionActiveStates = `'QB_SUBMITTING','DOWNLOADING','AWAITING_LIBRARY','ATTENTION'`
 
 type AcquisitionTask struct {
-	ID                                                                                           int64
-	PublicID, IdempotencyKey, RGID, Title, Artist, Kind, TorrentTitle                            string
-	TorrentSize                                                                                  int64
-	InfoHash, State, AttentionReason, AttentionDetail, AddOutcome                                string
-	DownloadRef                                                                                  string `json:"-"`
-	SubmitAttempts                                                                               int
+	ID                                                                                       int64
+	PublicID, IdempotencyKey, TargetKind, TargetKey, RGID, Title, Artist, Kind, TorrentTitle string
+	DailyItemID                                                                              int64
+	TorrentSize                                                                              int64
+	InfoHash, State, AttentionReason, AttentionDetail, AddOutcome                            string
+	DownloadRef                                                                              string `json:"-"`
+	SubmitAttempts                                                                           int
 	NextCheckAt, QBSeenAt, QBMissingSince, DownloadCompletedAt, CreatedAt, UpdatedAt, FinishedAt string
 	AddUnknownSince, QBUnreachableSince                                                          string
 	Version                                                                                      int64
 }
 
-const acquisitionTaskColumns = `id,public_id,idempotency_key,rgid,title,artist,kind,torrent_title,torrent_size,coalesce(info_hash,''),download_ref,state,attention_reason,attention_detail,submit_attempts,add_outcome,coalesce(next_check_at,''),coalesce(qb_seen_at,''),coalesce(qb_missing_since,''),coalesce(download_completed_at,''),created_at,updated_at,coalesce(finished_at,''),version,coalesce(add_unknown_since,''),coalesce(qb_unreachable_since,'')`
+const acquisitionTaskColumns = `id,public_id,idempotency_key,target_kind,target_key,coalesce(rgid,''),coalesce(daily_item_id,0),title,artist,kind,torrent_title,torrent_size,coalesce(info_hash,''),download_ref,state,attention_reason,attention_detail,submit_attempts,add_outcome,coalesce(next_check_at,''),coalesce(qb_seen_at,''),coalesce(qb_missing_since,''),coalesce(download_completed_at,''),created_at,updated_at,coalesce(finished_at,''),version,coalesce(add_unknown_since,''),coalesce(qb_unreachable_since,'')`
 
 func scanAcquisitionTask(row interface{ Scan(...any) error }) (AcquisitionTask, error) {
 	var t AcquisitionTask
-	e := row.Scan(&t.ID, &t.PublicID, &t.IdempotencyKey, &t.RGID, &t.Title, &t.Artist, &t.Kind, &t.TorrentTitle, &t.TorrentSize, &t.InfoHash, &t.DownloadRef, &t.State, &t.AttentionReason, &t.AttentionDetail, &t.SubmitAttempts, &t.AddOutcome, &t.NextCheckAt, &t.QBSeenAt, &t.QBMissingSince, &t.DownloadCompletedAt, &t.CreatedAt, &t.UpdatedAt, &t.FinishedAt, &t.Version, &t.AddUnknownSince, &t.QBUnreachableSince)
+	e := row.Scan(&t.ID, &t.PublicID, &t.IdempotencyKey, &t.TargetKind, &t.TargetKey, &t.RGID, &t.DailyItemID, &t.Title, &t.Artist, &t.Kind, &t.TorrentTitle, &t.TorrentSize, &t.InfoHash, &t.DownloadRef, &t.State, &t.AttentionReason, &t.AttentionDetail, &t.SubmitAttempts, &t.AddOutcome, &t.NextCheckAt, &t.QBSeenAt, &t.QBMissingSince, &t.DownloadCompletedAt, &t.CreatedAt, &t.UpdatedAt, &t.FinishedAt, &t.Version, &t.AddUnknownSince, &t.QBUnreachableSince)
 	return t, e
 }
 func (s *Store) AcquisitionTask(ctx context.Context, id int64) (AcquisitionTask, error) {
@@ -49,19 +52,47 @@ func (s *Store) AcquisitionTaskByIdempotencyKey(ctx context.Context, key string)
 	return scanAcquisitionTask(s.db.QueryRowContext(ctx, `SELECT `+acquisitionTaskColumns+` FROM acquisition_tasks WHERE idempotency_key=?`, key))
 }
 func (s *Store) CreateAcquisitionTask(ctx context.Context, t AcquisitionTask) (AcquisitionTask, error) {
+	if t.IdempotencyKey == "" {
+		return t, errors.New("missing idempotency key")
+	}
+	// Support pure idempotency-key replay probes that omit target fields; when a target IS
+	// provided (all service Confirm / ConfirmDaily calls), validate and match target strictly.
+	if t.TargetKind == "" && t.RGID == "" && t.DailyItemID == 0 {
+		if old, e := s.AcquisitionTaskByIdempotencyKey(ctx, t.IdempotencyKey); e == nil {
+			return old, nil
+		} else if !errors.Is(e, sql.ErrNoRows) {
+			return t, e
+		}
+	}
+	if t.TargetKind == "" {
+		t.TargetKind = "rg"
+	}
+	switch t.TargetKind {
+	case "rg":
+		id, e := normalizedDiscoveryID(t.RGID)
+		if e != nil {
+			return t, e
+		}
+		t.RGID = id
+		t.TargetKey = "rg:" + id
+		t.DailyItemID = 0
+	case "daily":
+		if t.DailyItemID <= 0 {
+			return t, errors.New("missing daily discovery item id")
+		}
+		t.TargetKey = fmt.Sprintf("daily:%d", t.DailyItemID)
+		t.RGID = ""
+	default:
+		return t, errors.New("invalid acquisition target kind")
+	}
 	if old, e := s.AcquisitionTaskByIdempotencyKey(ctx, t.IdempotencyKey); e == nil {
+		if old.TargetKind != t.TargetKind || old.TargetKey != t.TargetKey {
+			return old, ErrAcquisitionIdempotencyConflict
+		}
 		return old, nil
 	} else if !errors.Is(e, sql.ErrNoRows) {
 		return t, e
 	}
-	if t.IdempotencyKey == "" {
-		return t, errors.New("missing idempotency key")
-	}
-	id, e := normalizedDiscoveryID(t.RGID)
-	if e != nil {
-		return t, e
-	}
-	t.RGID = id
 	if t.PublicID == "" {
 		h := acquisitionRandomID()
 		t.PublicID = h[:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:]
@@ -84,37 +115,71 @@ func (s *Store) CreateAcquisitionTask(ctx context.Context, t AcquisitionTask) (A
 	defer tx.Rollback()
 	old, e := scanAcquisitionTask(tx.QueryRowContext(ctx, `SELECT `+acquisitionTaskColumns+` FROM acquisition_tasks WHERE idempotency_key=?`, t.IdempotencyKey))
 	if e == nil {
+		if old.TargetKind != t.TargetKind || old.TargetKey != t.TargetKey {
+			return old, ErrAcquisitionIdempotencyConflict
+		}
 		return old, nil
 	}
 	if !errors.Is(e, sql.ErrNoRows) {
 		return t, e
 	}
-	var ignored, owned bool
-	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM release_group_decisions WHERE rgid=? AND decision='ignore'),EXISTS(SELECT 1 FROM album_release_groups WHERE rgid=? AND status='resolved')`, t.RGID, t.RGID).Scan(&ignored, &owned); e != nil {
-		return t, e
+	var dailyRelKey, dailyArtist, dailyCanonical, dailyTitle, dailyRelType, dailyRelDate, dailyExtID string
+	if t.TargetKind == "rg" {
+		var ignored, owned bool
+		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM release_group_decisions WHERE rgid=? AND decision='ignore'),EXISTS(SELECT 1 FROM album_release_groups WHERE rgid=? AND status='resolved')`, t.RGID, t.RGID).Scan(&ignored, &owned); e != nil {
+			return t, e
+		}
+		if owned {
+			return t, ErrAcquisitionOwned
+		}
+		if ignored {
+			return t, ErrAcquisitionIgnored
+		}
+	} else {
+		var itemStatus string
+		e = tx.QueryRowContext(ctx, `SELECT status, release_key, artist, canonical_artist, title, release_type, release_date, external_id FROM daily_discovery_items WHERE id=?`, t.DailyItemID).Scan(&itemStatus, &dailyRelKey, &dailyArtist, &dailyCanonical, &dailyTitle, &dailyRelType, &dailyRelDate, &dailyExtID)
+		if e != nil {
+			return t, e
+		}
+		switch itemStatus {
+		case "ignored":
+			return t, ErrAcquisitionIgnored
+		case "acquired":
+			return t, ErrAcquisitionTargetActive
+		case "listened":
+			return t, ErrAcquisitionOwned
+		}
 	}
-	if owned {
-		return t, ErrAcquisitionOwned
-	}
-	if ignored {
-		return t, ErrAcquisitionIgnored
-	}
-	result, e := tx.ExecContext(ctx, `INSERT INTO acquisition_tasks(public_id,idempotency_key,rgid,title,artist,kind,torrent_title,torrent_size,info_hash,download_ref,state) VALUES(?,?,?,?,?,?,?,?,?,?,'QB_SUBMITTING') ON CONFLICT(idempotency_key) DO NOTHING`, t.PublicID, t.IdempotencyKey, t.RGID, t.Title, t.Artist, t.Kind, t.TorrentTitle, t.TorrentSize, nullableAcquisitionString(t.InfoHash), t.DownloadRef)
+	result, e := tx.ExecContext(ctx, `INSERT INTO acquisition_tasks(public_id,idempotency_key,target_kind,target_key,rgid,daily_item_id,title,artist,kind,torrent_title,torrent_size,info_hash,download_ref,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'QB_SUBMITTING') ON CONFLICT(idempotency_key) DO NOTHING`, t.PublicID, t.IdempotencyKey, t.TargetKind, t.TargetKey, nullableAcquisitionString(t.RGID), nullableAcquisitionID(t.DailyItemID), t.Title, t.Artist, t.Kind, t.TorrentTitle, t.TorrentSize, nullableAcquisitionString(t.InfoHash), t.DownloadRef)
 	if e != nil {
-		if strings.Contains(e.Error(), "acquisition_tasks.rgid") {
-			return t, ErrAcquisitionRGActive
-		}
-		if strings.Contains(e.Error(), "acquisition_tasks.info_hash") {
-			return t, ErrAcquisitionHashBound
-		}
-		return t, e
+		return t, acquisitionConflictForKind(e, t.TargetKind)
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
-		return scanAcquisitionTask(tx.QueryRowContext(ctx, `SELECT `+acquisitionTaskColumns+` FROM acquisition_tasks WHERE idempotency_key=?`, t.IdempotencyKey))
+		existing, scanErr := scanAcquisitionTask(tx.QueryRowContext(ctx, `SELECT `+acquisitionTaskColumns+` FROM acquisition_tasks WHERE idempotency_key=?`, t.IdempotencyKey))
+		if scanErr != nil {
+			return t, scanErr
+		}
+		if existing.TargetKind != t.TargetKind || existing.TargetKey != t.TargetKey {
+			return existing, ErrAcquisitionIdempotencyConflict
+		}
+		return existing, nil
 	}
 	t.ID, e = result.LastInsertId()
 	if e != nil {
 		return t, e
+	}
+	if t.TargetKind == "daily" {
+		if _, e = tx.ExecContext(ctx, `UPDATE daily_discovery_items SET status='acquired', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`, t.DailyItemID); e != nil {
+			return t, e
+		}
+		if _, e = tx.ExecContext(ctx, `
+			INSERT INTO daily_discovery_seen_releases(release_key,artist,canonical_artist,title,release_type,release_date,external_id,disposition)
+			VALUES(?,?,?,?,?,?,?,'acquired')
+			ON CONFLICT(release_key) DO UPDATE SET disposition='acquired', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
+			dailyRelKey, dailyArtist, dailyCanonical, dailyTitle, dailyRelType, dailyRelDate, dailyExtID,
+		); e != nil {
+			return t, e
+		}
 	}
 	if e = tx.Commit(); e != nil {
 		return t, e
@@ -128,6 +193,12 @@ func (s *Store) CASAcquisitionTask(ctx context.Context, t AcquisitionTask) (Acqu
 	if t.State == "IN_LIBRARY" {
 		return t, errors.New("IN_LIBRARY requires acquisition evidence")
 	}
+	if t.State == "DOWNLOADED" && t.TargetKind != "" && t.TargetKind != "daily" {
+		return t, errors.New("DOWNLOADED is only valid for daily discovery acquisitions")
+	}
+	if t.State == "AWAITING_LIBRARY" && t.TargetKind == "daily" {
+		return t, errors.New("daily discovery acquisitions cannot enter AWAITING_LIBRARY")
+	}
 	if t.DownloadRef != "" {
 		ref, magnet, err := catalog.DownloadRef(t.DownloadRef)
 		if err != nil {
@@ -138,9 +209,37 @@ func (s *Store) CASAcquisitionTask(ctx context.Context, t AcquisitionTask) (Acqu
 		}
 		t.DownloadRef = ref
 	}
-	result, e := s.db.ExecContext(ctx, `UPDATE acquisition_tasks SET info_hash=?,download_ref=CASE WHEN ? IN ('DOWNLOADING','AWAITING_LIBRARY','IN_LIBRARY','CANCELLED') THEN '' ELSE ? END,state=?,attention_reason=?,attention_detail=?,submit_attempts=?,add_outcome=?,next_check_at=?,qb_seen_at=?,qb_missing_since=CASE WHEN state='ATTENTION' AND ?='DOWNLOADING' AND download_ref='' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE ? END,download_completed_at=?,add_unknown_since=CASE WHEN ? IS NULL THEN NULL WHEN submit_attempts<? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE coalesce(add_unknown_since,strftime('%Y-%m-%dT%H:%M:%fZ','now')) END,qb_unreachable_since=CASE WHEN ? IS NULL THEN NULL ELSE coalesce(qb_unreachable_since,strftime('%Y-%m-%dT%H:%M:%fZ','now')) END,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),finished_at=CASE WHEN ? IN ('IN_LIBRARY','CANCELLED') THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,version=version+1 WHERE id=? AND version=? AND state IN (`+AcquisitionActiveStates+`)`, nullableAcquisitionString(t.InfoHash), t.State, t.DownloadRef, t.State, t.AttentionReason, sanitize.Text(t.AttentionDetail), t.SubmitAttempts, t.AddOutcome, nullableAcquisitionString(t.NextCheckAt), nullableAcquisitionString(t.QBSeenAt), t.State, nullableAcquisitionString(t.QBMissingSince), nullableAcquisitionString(t.DownloadCompletedAt), nullableAcquisitionString(t.AddUnknownSince), t.SubmitAttempts, nullableAcquisitionString(t.QBUnreachableSince), t.State, t.ID, t.Version)
+	if t.State == "CANCELLED" && t.TargetKind == "daily" && t.DailyItemID > 0 {
+		tx, err := s.beginWrite(ctx)
+		if err != nil {
+			return t, err
+		}
+		defer tx.Rollback()
+		result, e := tx.ExecContext(ctx, `UPDATE acquisition_tasks SET info_hash=?,download_ref='',state='CANCELLED',attention_reason=?,attention_detail=?,submit_attempts=?,add_outcome=?,next_check_at=?,qb_seen_at=?,qb_missing_since=?,download_completed_at=?,add_unknown_since=CASE WHEN ? IS NULL THEN NULL WHEN submit_attempts<? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE coalesce(add_unknown_since,strftime('%Y-%m-%dT%H:%M:%fZ','now')) END,qb_unreachable_since=CASE WHEN ? IS NULL THEN NULL ELSE coalesce(qb_unreachable_since,strftime('%Y-%m-%dT%H:%M:%fZ','now')) END,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),version=version+1 WHERE id=? AND version=? AND state IN (`+AcquisitionActiveStates+`)`, nullableAcquisitionString(t.InfoHash), t.AttentionReason, sanitize.Text(t.AttentionDetail), t.SubmitAttempts, t.AddOutcome, nullableAcquisitionString(t.NextCheckAt), nullableAcquisitionString(t.QBSeenAt), nullableAcquisitionString(t.QBMissingSince), nullableAcquisitionString(t.DownloadCompletedAt), nullableAcquisitionString(t.AddUnknownSince), t.SubmitAttempts, nullableAcquisitionString(t.QBUnreachableSince), t.ID, t.Version)
+		if e != nil {
+			return t, acquisitionConflictForKind(e, t.TargetKind)
+		}
+		n, e := result.RowsAffected()
+		if e != nil {
+			return t, e
+		}
+		if n == 0 {
+			return t, ErrAcquisitionStale
+		}
+		if _, e = tx.ExecContext(ctx, `UPDATE daily_discovery_items SET status='active', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status='acquired'`, t.DailyItemID); e != nil {
+			return t, e
+		}
+		if _, e = tx.ExecContext(ctx, `UPDATE daily_discovery_seen_releases SET disposition='reported', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE release_key=(SELECT release_key FROM daily_discovery_items WHERE id=?) AND disposition='acquired'`, t.DailyItemID); e != nil {
+			return t, e
+		}
+		if e = tx.Commit(); e != nil {
+			return t, e
+		}
+		return s.AcquisitionTask(ctx, t.ID)
+	}
+	result, e := s.db.ExecContext(ctx, `UPDATE acquisition_tasks SET info_hash=?,download_ref=CASE WHEN ? IN ('DOWNLOADING','AWAITING_LIBRARY','IN_LIBRARY','DOWNLOADED','CANCELLED') THEN '' ELSE ? END,state=?,attention_reason=?,attention_detail=?,submit_attempts=?,add_outcome=?,next_check_at=?,qb_seen_at=?,qb_missing_since=CASE WHEN state='ATTENTION' AND ?='DOWNLOADING' AND download_ref='' THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE ? END,download_completed_at=?,add_unknown_since=CASE WHEN ? IS NULL THEN NULL WHEN submit_attempts<? THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE coalesce(add_unknown_since,strftime('%Y-%m-%dT%H:%M:%fZ','now')) END,qb_unreachable_since=CASE WHEN ? IS NULL THEN NULL ELSE coalesce(qb_unreachable_since,strftime('%Y-%m-%dT%H:%M:%fZ','now')) END,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),finished_at=CASE WHEN ? IN ('IN_LIBRARY','DOWNLOADED','CANCELLED') THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END,version=version+1 WHERE id=? AND version=? AND state IN (`+AcquisitionActiveStates+`) AND (?<>'DOWNLOADED' OR target_kind='daily') AND (?<>'AWAITING_LIBRARY' OR target_kind='rg')`, nullableAcquisitionString(t.InfoHash), t.State, t.DownloadRef, t.State, t.AttentionReason, sanitize.Text(t.AttentionDetail), t.SubmitAttempts, t.AddOutcome, nullableAcquisitionString(t.NextCheckAt), nullableAcquisitionString(t.QBSeenAt), t.State, nullableAcquisitionString(t.QBMissingSince), nullableAcquisitionString(t.DownloadCompletedAt), nullableAcquisitionString(t.AddUnknownSince), t.SubmitAttempts, nullableAcquisitionString(t.QBUnreachableSince), t.State, t.ID, t.Version, t.State, t.State)
 	if e != nil {
-		return t, acquisitionConflict(e)
+		return t, acquisitionConflictForKind(e, t.TargetKind)
 	}
 	n, e := result.RowsAffected()
 	if e != nil {
@@ -152,7 +251,7 @@ func (s *Store) CASAcquisitionTask(ctx context.Context, t AcquisitionTask) (Acqu
 	return s.AcquisitionTask(ctx, t.ID)
 }
 func (s *Store) ListAcquisitionTasks(ctx context.Context) ([]AcquisitionTask, error) {
-	rows, e := s.db.QueryContext(ctx, `SELECT `+acquisitionTaskColumns+` FROM acquisition_tasks WHERE state IN (`+AcquisitionActiveStates+`) OR (state='IN_LIBRARY' AND finished_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days')) ORDER BY id DESC`)
+	rows, e := s.db.QueryContext(ctx, `SELECT `+acquisitionTaskColumns+` FROM acquisition_tasks WHERE state IN (`+AcquisitionActiveStates+`) OR (state IN ('IN_LIBRARY','DOWNLOADED') AND finished_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days')) ORDER BY id DESC`)
 	if e != nil {
 		return nil, e
 	}
@@ -181,6 +280,9 @@ func (s *Store) AcquisitionFileEvidence(ctx context.Context, t AcquisitionTask) 
 	stored, err := s.AcquisitionTask(ctx, t.ID)
 	if err != nil {
 		return nil, err
+	}
+	if stored.TargetKind != "rg" || stored.RGID == "" {
+		return nil, nil
 	}
 	return s.ReleaseGroupFileEvidence(ctx, stored.RGID, stored.CreatedAt)
 }
@@ -224,7 +326,10 @@ func (s *Store) completeAcquisition(ctx context.Context, t AcquisitionTask, e Ac
 	if s.acquisitionAfterRead != nil {
 		s.acquisitionAfterRead()
 	}
-	if t.State == "CANCELLED" || t.State == "IN_LIBRARY" {
+	if t.TargetKind != "rg" {
+		return t, errors.New("daily discovery acquisition cannot link to a release group")
+	}
+	if t.State == "CANCELLED" || t.State == "IN_LIBRARY" || t.State == "DOWNLOADED" {
 		return t, ErrAcquisitionStale
 	}
 	if e.Source == "manual" || e.Source == "owned" {
@@ -293,11 +398,17 @@ func (s *Store) AcquisitionEvidence(ctx context.Context, taskID int64) (Acquisit
 	return e, err
 }
 
-func acquisitionConflict(err error) error {
+func acquisitionConflictForKind(err error, targetKind string) error {
 	if strings.Contains(err.Error(), "acquisition_tasks.info_hash") {
 		return ErrAcquisitionHashBound
 	}
 	if strings.Contains(err.Error(), "acquisition_tasks.rgid") {
+		return ErrAcquisitionRGActive
+	}
+	if strings.Contains(err.Error(), "acquisition_tasks.target_key") {
+		if targetKind == "daily" {
+			return ErrAcquisitionTargetActive
+		}
 		return ErrAcquisitionRGActive
 	}
 	return err
@@ -332,4 +443,9 @@ func (s *Store) ActiveAcquisitionByHash(ctx context.Context, hash string) (Acqui
 // ActiveAcquisitionByRG finds the task used by discovery's owned action.
 func (s *Store) ActiveAcquisitionByRG(ctx context.Context, rgid string) (AcquisitionTask, error) {
 	return scanAcquisitionTask(s.db.QueryRowContext(ctx, `SELECT `+acquisitionTaskColumns+` FROM acquisition_tasks WHERE rgid=? AND state IN (`+AcquisitionActiveStates+`)`, rgid))
+}
+
+// ActiveAcquisitionByTarget finds the active task bound to any target_key (rg:<uuid> or daily:<item_id>).
+func (s *Store) ActiveAcquisitionByTarget(ctx context.Context, targetKey string) (AcquisitionTask, error) {
+	return scanAcquisitionTask(s.db.QueryRowContext(ctx, `SELECT `+acquisitionTaskColumns+` FROM acquisition_tasks WHERE target_key=? AND state IN (`+AcquisitionActiveStates+`)`, targetKey))
 }

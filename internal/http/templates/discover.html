@@ -5,46 +5,211 @@
 <body class="roon-shell" data-nav="{{.Nav}}">
 {{template "sidebar" .}}{{template "nowplaying" .}}
 <main id="app-main" class="browser-main discovery-main">
-<header class="browser-header collection-header discovery-header"><div><h1>发现新音乐</h1><p class="result-count">从你喜欢的艺人与作品出发，寻找曲库之外值得拥有的发行。</p></div><a class="secondary-button discovery-settings-link" href="/admin/settings/acquisition">获取设置</a></header>
-{{if .Blocked}}
-<section class="card discovery-blocked"><h2>发现功能尚未就绪</h2><p>{{.Blocked}}</p>{{if .Rebuild.Status}}<p>身份重建状态：{{.Rebuild.Status}} · {{.Rebuild.Processed}} / {{.Rebuild.Discovered}}</p>{{if .Rebuild.Error}}<p>{{.Rebuild.Error}}</p>{{end}}<a href="/admin">前往控制台重建</a>{{end}}</section>
-{{else}}
-<section data-discovery data-icons="{{assetIconsSVG}}">
-<div class="card discovery-status"><p class="discovery-status-text"><span data-discovery-status>目录更新时间：{{if .Status.FinishedAt}}{{formatTime .Status.FinishedAt}}{{else}}尚未刷新{{end}}</span><span class="discovery-status-note" data-discovery-schedule-text></span></p><div class="discovery-status-actions"><button type="button" class="secondary" data-action="cancel" {{if ne .Status.Status "running"}}hidden{{end}}>取消刷新</button><button type="button" class="secondary" data-action="schedule" aria-expanded="false" aria-controls="discovery-schedule">定时与缓存</button><button type="button" data-action="refresh" title="复用缓存期内已抓取的数据，只补过期和新增的艺人与作品，并重新计算排名">刷新目录</button></div>
-<form class="discovery-schedule" id="discovery-schedule" data-discovery-schedule hidden>
-<label class="switch discovery-switch"><input type="checkbox" name="enabled"> 定时自动刷新</label>
-<label>间隔<select name="intervalDays"><option value="1">每天</option><option value="3">每 3 天</option><option value="7">每周</option><option value="14">每 2 周</option><option value="30">每月</option></select></label>
-<label>时间<select name="hour" data-hour-select></select></label>
-<label>数据复用<select name="cacheDays"><option value="1">1 天</option><option value="3">3 天</option><option value="7">7 天</option><option value="14">14 天</option><option value="30">30 天</option></select></label>
-<div class="discovery-schedule-actions"><button type="submit">保存</button><button type="button" class="secondary" data-action="refresh-full">全部重新抓取</button></div>
-<p class="discovery-schedule-help">“刷新目录”和定时刷新都会复用“数据复用”期内已抓取的艺人与作品，只联网补过期和新增的部分，排名每次都会重新计算。“全部重新抓取”会重新请求所有艺人（约每 2 秒一个，艺人多时需要较长时间）。时间按本机时区显示。</p>
-</form></div>
-<nav class="admin-tabs discovery-tabs" aria-label="发现内容状态">
-<button type="button" class="admin-tab" data-tab="recommended" aria-pressed="true">为你发现 <span data-count="recommended">{{.Counts.Recommended}}</span></button>
-<button type="button" class="admin-tab" data-tab="acquiring" aria-pressed="false">获取中 <span data-count="acquiring">{{.Counts.Acquiring}}</span></button>
-<button type="button" class="admin-tab" data-tab="ignored" aria-pressed="false">已忽略 <span data-count="ignored">{{.Counts.Ignored}}</span></button>
-</nav>
-<div class="chip-row discovery-chips" role="group" aria-label="按推荐来源筛选">
-<button type="button" class="chip" data-filter="all" aria-pressed="true">全部</button><button type="button" class="chip" data-filter="artist" aria-pressed="false">来自艺人</button><button type="button" class="chip" data-filter="work" aria-pressed="false">来自作品</button><button type="button" class="chip" data-filter="mapping" aria-pressed="false">待确认对应 <span data-count="mapping">{{.Counts.Mapping}}</span></button><button type="button" class="chip" data-filter="possible" aria-pressed="false">可能已有 <span data-count="possible">{{.Counts.Possible}}</span></button>
-</div>
-<div class="discovery-grid" data-discovery-grid>{{template "discovery-cards" .Items}}</div>
-<button type="button" class="secondary discovery-more" data-action="more" {{if lt (len .Items) 60}}hidden{{end}}>加载更多</button>
-<p class="discovery-announcement" aria-live="polite" data-discovery-live></p>
-<dialog class="discovery-dialog" aria-labelledby="discovery-dialog-title">
-<div class="drawer-head discovery-dialog-header"><h2 id="discovery-dialog-title">关联本地专辑</h2><button type="button" data-action="close" aria-label="关闭">关闭</button></div>
-<div class="discovery-dialog-body">
-<p data-discovery-target></p>
-<div data-discovery-compare></div>
-<form data-discovery-search><label for="discovery-album-query">搜索本地专辑</label><p>优先选择尚无发行组身份的专辑；关联前请核对标题与版本。</p><div class="discovery-search"><input id="discovery-album-query" name="q" autocomplete="off" placeholder="输入专辑名"><button type="submit">搜索</button></div></form>
-<div data-discovery-results></div>
-<div data-acquisition-controls hidden><button type="button" data-action="force-search">强制刷新</button><button type="button" data-action="confirm-acquire" disabled>确认种子并获取</button><p>请核对艺人、标题与版本。下载后仍需整理并扫描入库。</p><a href="/admin/settings/acquisition">获取设置</a></div>
-<div data-task-cancel hidden><p>仅取消本地追踪，不会删除 qBittorrent 任务。</p><button type="button" data-action="confirm-task-cancel">确认取消获取</button></div>
-<div data-discovery-confirm hidden><p data-discovery-replace></p><button type="button" data-action="confirm-replace">确认替换发行组</button></div>
-<p role="status" data-discovery-dialog-message></p>
-</div>
-</dialog>
+<header class="browser-header collection-header discovery-header">
+  <div>
+    <h1>发现新音乐</h1>
+    <p class="result-count">每日追踪新歌、挖掘库内未听与跨圈新作，并与曲库补漏共享搜种下载。</p>
+  </div>
+  <div class="discovery-header-actions">
+    <button type="button" class="secondary-button" data-daily-action="open-settings">发掘设置</button>
+    <a class="secondary-button discovery-settings-link" href="/admin/settings/acquisition">获取设置</a>
+  </div>
+</header>
+
+<section
+  data-discovery
+  data-icons="{{assetIconsSVG}}"
+  data-discover-cols="{{.DiscoverCols}}"
+  data-rg-blocked="{{if .Blocked}}1{{else}}0{{end}}"
+  data-daily-configured="{{if .DailyConfigured}}1{{else}}0{{end}}"
+  data-default-mode="{{if or .Blocked .DailyConfigured (gt .DailyCounts.Active 0) (gt .DailyCounts.Watchlist 0)}}daily{{else}}gapfill{{end}}">
+
+  <div class="discovery-mode-bar">
+    <nav class="discovery-mode-tabs" aria-label="发现模式">
+      <button type="button" class="discovery-mode-tab" data-mode="daily" aria-pressed="{{if or .Blocked .DailyConfigured (gt .DailyCounts.Active 0) (gt .DailyCounts.Watchlist 0)}}true{{else}}false{{end}}">每日发掘 <span class="discovery-tab-badge" data-daily-count="active">{{.DailyCounts.Active}}</span></button>
+      <button type="button" class="discovery-mode-tab" data-mode="gapfill" aria-pressed="{{if or .Blocked .DailyConfigured (gt .DailyCounts.Active 0) (gt .DailyCounts.Watchlist 0)}}false{{else}}true{{end}}">曲库补漏 <span class="discovery-tab-badge" data-gapfill-count="recommended">{{.Counts.Recommended}}</span></button>
+      <button type="button" class="discovery-mode-tab" data-mode="acquiring" data-tab="acquiring" aria-pressed="false">获取中 <span class="discovery-tab-badge" data-count="acquiring">{{if .Blocked}}{{.AcquiringCount}}{{else}}{{.Counts.Acquiring}}{{end}}</span></button>
+    </nav>
+    <label class="grid-size-control discovery-grid-size" title="每行显示的卡片数量">
+      <span>每行</span>
+      <input type="range" min="2" max="8" step="1" value="{{.DiscoverCols}}" aria-label="每行显示的发现卡片数量" data-discover-grid-cols>
+      <output data-discover-grid-output>{{.DiscoverCols}}</output>
+      <small class="grid-cap-note" data-discover-grid-cap></small>
+    </label>
+  </div>
+
+  <!-- 模式 1：每日发掘（不依赖发行组身份重建） -->
+  <div class="daily-panel" data-daily-panel {{if not (or .Blocked .DailyConfigured (gt .DailyCounts.Active 0) (gt .DailyCounts.Watchlist 0))}}hidden{{end}}>
+    <div class="card discovery-status daily-status">
+      <p class="discovery-status-text">
+        <span data-daily-status-text>{{if .DailyRunning}}正在刷新每日简报…{{else if .DailyConfigured}}每日发掘已就绪{{else}}尚未配置每日发掘来源{{end}}</span>
+        <span class="discovery-status-note" data-daily-status-note></span>
+      </p>
+      <div class="discovery-status-actions">
+        <button type="button" class="secondary" data-daily-action="more">今天再挖一批</button>
+        <button type="button" data-daily-action="refresh">立即刷新</button>
+      </div>
+    </div>
+
+    <div class="daily-gap-alert" data-daily-gaps hidden role="status">
+      <strong>数据源缺口提示</strong>
+      <ul data-daily-gap-list></ul>
+    </div>
+
+    <div class="daily-subbar">
+      <div class="chip-row daily-subview-chips" role="group" aria-label="每日发掘视图">
+        <button type="button" class="chip" data-daily-view="briefing" aria-pressed="true">简报 <span data-daily-count="briefing">{{.DailyCounts.Active}}</span></button>
+        <button type="button" class="chip" data-daily-view="watchlist" aria-pressed="false">即将发行 <span data-daily-count="watchlist">{{.DailyCounts.Watchlist}}</span></button>
+        <button type="button" class="chip" data-daily-view="handled" aria-pressed="false">已处理 <span data-daily-count="handled">{{.DailyCounts.Handled}}</span></button>
+      </div>
+      <div class="daily-lane-chips" data-daily-lane-bar role="group" aria-label="按通道筛选">
+        <button type="button" class="daily-lane-chip" data-daily-lane="all" aria-pressed="true">全部</button>
+        <button type="button" class="daily-lane-chip" data-daily-lane="new_release" aria-pressed="false">新歌提醒</button>
+        <button type="button" class="daily-lane-chip" data-daily-lane="backlog" aria-pressed="false">库内未听</button>
+        <button type="button" class="daily-lane-chip" data-daily-lane="explore" aria-pressed="false">发掘新音乐</button>
+      </div>
+    </div>
+
+    <div class="daily-editions" data-daily-briefing></div>
+    <button type="button" class="secondary discovery-more" data-daily-action="more-briefing" hidden>加载更早简报</button>
+
+    <div class="daily-watchlist-panel" data-daily-watchlist hidden>
+      <form class="card daily-inline-form" data-daily-watch-form>
+        <div class="daily-form-head">
+          <h2>添加即将发行 / 待查</h2>
+          <p class="daily-help">尚未发行的条目不会计入已听，到达发行日后将自动核查未听曲目并进入当日简报。</p>
+        </div>
+        <div class="daily-form-grid">
+          <label class="daily-field"><span>艺人</span><input name="artist" required placeholder="如 Eve"></label>
+          <label class="daily-field"><span>发行标题</span><input name="title" required placeholder="如 AIYOU"></label>
+          <label class="daily-field"><span>类型</span><select name="releaseType"><option value="Album">Album</option><option value="EP">EP</option><option value="Single">Single</option></select></label>
+          <label class="daily-field"><span>预定发行日</span><input type="date" name="releaseDate" required></label>
+        </div>
+        <div class="daily-form-grid">
+          <label class="daily-field"><span>已知旧单曲（可选，逗号或斜杠分隔）</span><input name="excludedSingles" placeholder="到期核查专辑时自动排除这些已发行单曲"></label>
+          <label class="daily-field"><span>备注（可选）</span><input name="note" placeholder="如 2nd Album，届时核查新曲"></label>
+        </div>
+        <div class="daily-form-actions"><button type="submit">加入待查清单</button></div>
+      </form>
+      <div class="daily-watch-list" data-daily-watch-list></div>
+    </div>
+
+    <div class="daily-handled-panel" data-daily-handled hidden>
+      <div class="daily-brief-grid" data-daily-handled-grid></div>
+      <button type="button" class="secondary discovery-more" data-daily-action="more-handled" hidden>加载更多已处理</button>
+    </div>
+  </div>
+
+  <!-- 模式 2 & 3：曲库补漏（RG/Bangumi）与统一获取队列 -->
+  <div class="gapfill-panel" data-gapfill-panel {{if or .Blocked .DailyConfigured (gt .DailyCounts.Active 0) (gt .DailyCounts.Watchlist 0)}}hidden{{end}}>
+    {{if .Blocked}}
+    <section class="card discovery-blocked" data-gapfill-blocked>
+      <h2>曲库补漏尚未就绪</h2>
+      <p>{{.Blocked}}</p>
+      {{if .Rebuild.Status}}<p>身份重建状态：{{.Rebuild.Status}} · {{.Rebuild.Processed}} / {{.Rebuild.Discovered}}</p>{{if .Rebuild.Error}}<p>{{.Rebuild.Error}}</p>{{end}}<a href="/admin">前往控制台重建</a>{{end}}
+    </section>
+    {{else}}
+    <div class="card discovery-status" data-gapfill-status-bar>
+      <p class="discovery-status-text"><span data-discovery-status>目录更新时间：{{if .Status.FinishedAt}}{{formatTime .Status.FinishedAt}}{{else}}尚未刷新{{end}}</span><span class="discovery-status-note" data-discovery-schedule-text></span></p>
+      <div class="discovery-status-actions"><button type="button" class="secondary" data-action="cancel" {{if ne .Status.Status "running"}}hidden{{end}}>取消刷新</button><button type="button" class="secondary" data-action="schedule" aria-expanded="false" aria-controls="discovery-schedule">定时与缓存</button><button type="button" data-action="refresh" title="复用缓存期内已抓取的数据，只补过期和新增的艺人与作品，并重新计算排名">刷新目录</button></div>
+      <form class="discovery-schedule" id="discovery-schedule" data-discovery-schedule hidden>
+        <label class="switch discovery-switch"><input type="checkbox" name="enabled"> 定时自动刷新</label>
+        <label>间隔<select name="intervalDays"><option value="1">每天</option><option value="3">每 3 天</option><option value="7">每周</option><option value="14">每 2 周</option><option value="30">每月</option></select></label>
+        <label>时间<select name="hour" data-hour-select></select></label>
+        <label>数据复用<select name="cacheDays"><option value="1">1 天</option><option value="3">3 天</option><option value="7">7 天</option><option value="14">14 天</option><option value="30">30 天</option></select></label>
+        <div class="discovery-schedule-actions"><button type="submit">保存</button><button type="button" class="secondary" data-action="refresh-full">全部重新抓取</button></div>
+        <p class="discovery-schedule-help">“刷新目录”和定时刷新都会复用“数据复用”期内已抓取的艺人与作品，只联网补过期和新增的部分，排名每次都会重新计算。“全部重新抓取”会重新请求所有艺人（约每 2 秒一个，艺人多时需要较长时间）。时间按本机时区显示。</p>
+      </form>
+    </div>
+    <nav class="admin-tabs discovery-tabs" data-gapfill-tabs aria-label="发现内容状态">
+      <button type="button" class="admin-tab" data-tab="recommended" aria-pressed="true">为你发现 <span data-count="recommended">{{.Counts.Recommended}}</span></button>
+      <button type="button" class="admin-tab" data-tab="ignored" aria-pressed="false">已忽略 <span data-count="ignored">{{.Counts.Ignored}}</span></button>
+    </nav>
+    <div class="chip-row discovery-chips" role="group" aria-label="按推荐来源筛选">
+      <button type="button" class="chip" data-filter="all" aria-pressed="true">全部</button><button type="button" class="chip" data-filter="artist" aria-pressed="false">来自艺人</button><button type="button" class="chip" data-filter="work" aria-pressed="false">来自作品</button><button type="button" class="chip" data-filter="mapping" aria-pressed="false">待确认对应 <span data-count="mapping">{{.Counts.Mapping}}</span></button><button type="button" class="chip" data-filter="possible" aria-pressed="false">可能已有 <span data-count="possible">{{.Counts.Possible}}</span></button>
+    </div>
+    {{end}}
+    <div class="discovery-grid" data-discovery-grid {{if .Blocked}}hidden{{end}}>{{if not .Blocked}}{{template "discovery-cards" .Items}}{{end}}</div>
+    <button type="button" class="secondary discovery-more" data-action="more" {{if or .Blocked (lt (len .Items) 60)}}hidden{{end}}>加载更多</button>
+  </div>
+
+  <p class="discovery-announcement" aria-live="polite" data-discovery-live></p>
+
+  <!-- 共享选种 / 对比 / 关联本地专辑对话框（保持全页唯一 <dialog>） -->
+  <dialog class="discovery-dialog" aria-labelledby="discovery-dialog-title">
+    <div class="drawer-head discovery-dialog-header"><h2 id="discovery-dialog-title">关联本地专辑</h2><button type="button" data-action="close" aria-label="关闭">关闭</button></div>
+    <div class="discovery-dialog-body">
+      <p data-discovery-target></p>
+      <div data-discovery-compare></div>
+      <form data-discovery-search><label for="discovery-album-query">搜索本地专辑</label><p data-discovery-search-hint>优先选择尚无发行组身份的专辑；关联前请核对标题与版本。</p><div class="discovery-search"><input id="discovery-album-query" name="q" autocomplete="off" placeholder="输入专辑名"><button type="submit">搜索</button></div></form>
+      <div data-discovery-results></div>
+      <div data-acquisition-controls hidden><button type="button" data-action="force-search">强制刷新</button><button type="button" data-action="confirm-acquire" disabled>确认种子并获取</button><p data-acquisition-mode-note>请核对艺人、标题与版本。下载后仍需整理并扫描入库。</p><a href="/admin/settings/acquisition">获取设置</a></div>
+      <div data-task-cancel hidden><p>仅取消本地追踪，不会删除 qBittorrent 任务。</p><button type="button" data-action="confirm-task-cancel">确认取消获取</button></div>
+      <div data-discovery-confirm hidden><p data-discovery-replace></p><button type="button" data-action="confirm-replace">确认替换发行组</button></div>
+      <p role="status" data-discovery-dialog-message></p>
+    </div>
+  </dialog>
+
+  <!-- 每日发掘零默认值设置抽屉 -->
+  <div class="daily-drawer-backdrop" data-daily-drawer-backdrop hidden></div>
+  <aside class="daily-drawer" role="dialog" aria-modal="true" aria-labelledby="daily-settings-title" data-daily-settings-drawer hidden>
+    <div class="drawer-head discovery-dialog-header">
+      <h2 id="daily-settings-title">每日发掘设置</h2>
+      <button type="button" class="secondary" data-daily-action="close-settings" aria-label="关闭">关闭</button>
+    </div>
+    <div class="daily-drawer-body">
+      <form class="daily-settings-form" data-daily-settings-form>
+        <section class="daily-settings-group">
+          <h3>ListenBrainz 公开数据源</h3>
+          <p class="daily-help">仅调用 ListenBrainz 公开只读接口（无需 User Token，不使用 Last.fm），用于动态计算常听名单并核对已听曲目。</p>
+          <label class="daily-field"><span>ListenBrainz 公开用户名</span><input name="lbUsername" autocomplete="off" placeholder="未设置（填写后启用统计与已听核对）"></label>
+          <label class="daily-field"><span>ListenBrainz 服务器地址（可选）</span><input name="lbServerUrl" autocomplete="off" placeholder="留空默认 https://api.listenbrainz.org"></label>
+        </section>
+
+        <section class="daily-settings-group">
+          <h3>MusicButler 新歌 Feed（只写凭据）</h3>
+          <p class="daily-help">私有订阅链接包含个人 Token，仅服务端保存并抓取，界面与日志永不回显明文。</p>
+          <label class="daily-field"><span>MusicButler RSS / Atom Feed 地址</span><input type="password" name="musicbutlerFeedUrl" autocomplete="new-password" placeholder="未配置（粘贴私有 Feed 地址）"></label>
+          <label class="daily-check" data-daily-clear-feed-wrap hidden><input type="checkbox" name="clearFeed"> 清除已保存的 MusicButler Feed 地址</label>
+        </section>
+
+        <section class="daily-settings-group">
+          <h3>定时刷新与每日额度</h3>
+          <p class="daily-help">定时开关默认关闭；安静日（无新歌、无推荐且无数据源缺口）不生成空期次。</p>
+          <label class="daily-check"><input type="checkbox" name="enabled"> 启用每日定时发掘</label>
+          <div class="daily-form-grid">
+            <label class="daily-field"><span>每日执行时间（本机时区）</span><select name="scheduleHour" data-daily-hour-select><option value="-1">未设置</option></select></label>
+            <label class="daily-field"><span>库内未听 + 发掘共享每日额度</span><input type="number" name="dailyQuota" min="1" max="20" inputmode="numeric" placeholder="留空默认 3 条"></label>
+          </div>
+        </section>
+
+        <div class="daily-form-actions">
+          <button type="submit">保存发掘设置</button>
+          <span class="daily-help" role="status" data-daily-settings-msg></span>
+        </div>
+      </form>
+
+      <section class="daily-settings-group">
+        <h3>艺人别名等价合并</h3>
+        <p class="daily-help" data-daily-local-alias-note>自动融合本地曲库已合并的艺人别名；以下仅需补充未入库或跨平台的多名义艺人。</p>
+        <form class="daily-alias-add" data-daily-alias-form>
+          <input name="aliasInput" autocomplete="off" placeholder="用 / 或逗号分隔，如 艺人日文名 / 艺人英文名">
+          <button type="submit" class="secondary">添加等价组</button>
+        </form>
+        <ul class="daily-alias-list" data-daily-alias-list role="list"></ul>
+      </section>
+
+      <section class="daily-settings-group">
+        <h3>关联能力状态</h3>
+        <p class="daily-help" data-daily-capabilities></p>
+        <div class="daily-settings-links">
+          <a href="/admin/settings/acquisition">获取设置（Jackett / qB）</a>
+          <a href="/admin/ai-tagging">AI 模型服务</a>
+        </div>
+      </section>
+    </div>
+  </aside>
 </section>
-{{end}}
 </main></body></html>
 {{define "discovery-cards"}}
 {{range .}}
@@ -66,7 +231,7 @@
 {{end}}
 {{define "discovery-card"}}
 <article class="card discovery-card" data-rgid="{{.RGID}}" data-title="{{.Title}}" data-artist="{{.Artist}}">
-<div class="discovery-card-head"><a class="discovery-cover" href="https://musicbrainz.org/release-group/{{.RGID}}" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-albums"></use></svg>{{if .CoverAvailable}}<img src="/admin/discover/covers/{{.RGID}}" alt="" loading="lazy">{{end}}</a><div class="discovery-card-copy"><span class="discovery-kind">{{.Kind}}</span><h2><a href="https://musicbrainz.org/release-group/{{.RGID}}" target="_blank" rel="noopener noreferrer" title="在 MusicBrainz 查看：{{.Title}}">{{.Title}}</a></h2><p class="discovery-artist" title="{{.Artist}}">{{.Artist}}</p><p class="discovery-meta">{{if .Year}}{{.Year}}{{else}}年份未知{{end}}{{if eq .Source "work"}} · {{if .Work}}《{{.Work}}》{{else}}来自作品{{end}}{{end}}{{if .Mapping}}{{if .Mapping.BangumiURL}} · <a href="{{.Mapping.BangumiURL}}" target="_blank" rel="noopener noreferrer">Bangumi</a>{{end}}{{end}}</p>
+<div class="discovery-card-head"><a class="discovery-cover" href="https://musicbrainz.org/release-group/{{.RGID}}" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-albums"></use></svg>{{if .CoverAvailable}}<img src="/admin/discover/covers/{{.RGID}}" alt="" loading="lazy">{{end}}<span class="discovery-cover-pill">{{.Kind}}</span></a><div class="discovery-card-copy"><h2><a href="https://musicbrainz.org/release-group/{{.RGID}}" target="_blank" rel="noopener noreferrer" title="在 MusicBrainz 查看：{{.Title}}">{{.Title}}</a></h2><p class="discovery-artist" title="{{.Artist}}">{{.Artist}}</p><p class="discovery-meta">{{if .Year}}{{.Year}}{{else}}年份未知{{end}}{{if eq .Source "work"}} · {{if .Work}}《{{.Work}}》{{else}}来自作品{{end}}{{end}}{{if .Mapping}}{{if .Mapping.BangumiURL}} · <a href="{{.Mapping.BangumiURL}}" target="_blank" rel="noopener noreferrer">Bangumi</a>{{end}}{{end}}</p>
 </div></div>
 {{if .Mapping}}{{if eq .Mapping.Status "auto"}}<div class="discovery-auto"><span class="discovery-flag">Bangumi 自动对应</span><button type="button" class="discovery-text-button" data-action="mapping-reject" aria-label="不是这张：{{.Title}}" data-subject-id="{{.Mapping.SubjectID}}">不是这张</button></div>{{end}}{{end}}
 {{if .Reasons}}<ul class="discovery-reasons" role="list" title="{{range .Reasons}}{{.}}&#10;{{end}}">{{range .Reasons}}<li>{{.}}</li>{{end}}</ul>{{end}}

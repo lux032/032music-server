@@ -25,6 +25,7 @@ import (
 	"github.com/lux032/032music-server/internal/analysis"
 	"github.com/lux032/032music-server/internal/artistaliases"
 	"github.com/lux032/032music-server/internal/config"
+	"github.com/lux032/032music-server/internal/dailydiscovery"
 	"github.com/lux032/032music-server/internal/dailymix"
 	"github.com/lux032/032music-server/internal/discovery"
 	"github.com/lux032/032music-server/internal/enrichment"
@@ -39,8 +40,10 @@ import (
 )
 
 type App struct {
-	discovery      *discovery.Service
-	acquisition    *acquisition.Service
+	discovery       *discovery.Service
+	dailyDiscovery  *dailydiscovery.Service
+	dailyAllowLocal bool
+	acquisition     *acquisition.Service
 	backups        *storage.Backups
 	RequestRestart func()
 	// config keeps the raw environment values; effective (possibly
@@ -579,11 +582,34 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("GET /admin/options/artists", a.requireAdminJSON(http.HandlerFunc(a.handleAdminArtistOptions)))
 	mux.Handle("GET /admin/settings/acquisition", a.requireAdmin(http.HandlerFunc(a.handleAcquisitionSettings)))
 	mux.Handle("POST /admin/settings/acquisition", a.requireAdmin(http.HandlerFunc(a.handleAcquisitionSettings)))
-	for _, route := range []string{"POST /admin/discover/rg/{rgid}/search", "POST /admin/discover/rg/{rgid}/acquire", "GET /admin/discover/acquisitions.json", "POST /admin/acquisitions/{publicId}/cancel", "POST /admin/acquisitions/{publicId}/retry", "POST /admin/acquisitions/{publicId}/link", "POST /admin/settings/acquisition/test-jackett", "POST /admin/settings/acquisition/test-qb"} {
+	for _, route := range []string{"POST /admin/discover/rg/{rgid}/search", "POST /admin/discover/rg/{rgid}/acquire", "POST /admin/discover/daily/{itemId}/search", "POST /admin/discover/daily/{itemId}/acquire", "GET /admin/discover/acquisitions.json", "POST /admin/acquisitions/{publicId}/cancel", "POST /admin/acquisitions/{publicId}/retry", "POST /admin/acquisitions/{publicId}/link", "POST /admin/settings/acquisition/test-jackett", "POST /admin/settings/acquisition/test-qb"} {
 		mux.Handle(route, a.requireAdminJSON(http.HandlerFunc(a.handleAcquisitionJSON)))
 	}
 	mux.Handle("GET /admin/discover", a.requireAdmin(http.HandlerFunc(a.handleDiscover)))
 	mux.Handle("GET /admin/discover/covers/{rgid}", a.requireAdmin(http.HandlerFunc(a.handleDiscoveryCover)))
+	mux.Handle("GET /admin/discover/daily/covers/{itemId}", a.requireAdmin(http.HandlerFunc(a.handleDailyDiscoveryCover)))
+	for _, route := range []string{
+		"GET /admin/discover/daily/status.json",
+		"GET /admin/discover/daily/editions.json",
+		"GET /admin/discover/daily/watchlist.json",
+		"GET /admin/discover/daily/handled.json",
+		"GET /admin/discover/daily/settings.json",
+		"POST /admin/discover/daily/settings",
+		"POST /admin/discover/daily/aliases",
+		"DELETE /admin/discover/daily/aliases/{groupId}",
+		"POST /admin/discover/daily/refresh",
+		"POST /admin/discover/daily/watchlist",
+		"DELETE /admin/discover/daily/watchlist/{watchId}",
+	} {
+		mux.Handle(route, a.requireAdminJSON(http.HandlerFunc(a.handleDailyDiscoveryJSON)))
+	}
+	for _, action := range []string{"listened", "ignore", "restore"} {
+		act := action
+		mux.Handle("POST /admin/discover/daily/items/{itemId}/"+act, a.requireAdminJSON(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.SetPathValue("action", act)
+			a.handleDailyDiscoveryJSON(w, r)
+		})))
+	}
 	for _, route := range []string{"GET /admin/discover/items.json", "GET /admin/discover/status.json", "POST /admin/discover/refresh", "POST /admin/discover/refresh/cancel", "POST /admin/discover/schedule"} {
 		mux.Handle(route, a.requireAdminJSON(http.HandlerFunc(a.handleDiscoveryJSON)))
 	}
@@ -1404,7 +1430,9 @@ func writeAPIError(w http.ResponseWriter, status int, code, message string) {
 	})
 }
 
-func (a *App) SetDiscovery(s *discovery.Service) { a.discovery = s }
+func (a *App) SetDiscovery(s *discovery.Service)                { a.discovery = s }
+func (a *App) SetDailyDiscovery(s *dailydiscovery.Service)      { a.dailyDiscovery = s }
+func (a *App) SetDailyDiscoveryAllowLocal(allow bool)           { a.dailyAllowLocal = allow }
 func (a *App) validCSRFHeader(r *http.Request) bool {
 	session, ok := a.sessions.get(r)
 	return ok && secureEqual(r.Header.Get("X-CSRF-Token"), session.CSRFToken)

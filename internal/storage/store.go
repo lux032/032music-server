@@ -276,6 +276,22 @@ func (s *Store) applyMigration(ctx context.Context, conn *sql.Conn, version int,
 // migrationGoSteps 是需要复用 Go 常量（SQL 片段）的迁移步骤，在同编号 SQL 脚本之后、同一事务内执行。
 var migrationGoSteps = map[int]func(context.Context, *sql.Tx) error{
 	55: upgradeTaggingStampsV2,
+	97: verifyMigrationForeignKeys,
+}
+
+func verifyMigrationForeignKeys(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("foreign_key_check: %w", err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		var table, parent string
+		var rowid, fkid any
+		_ = rows.Scan(&table, &rowid, &parent, &fkid)
+		return fmt.Errorf("foreign_key_check failed on table %s referencing %s", table, parent)
+	}
+	return rows.Err()
 }
 
 func columnExists(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {

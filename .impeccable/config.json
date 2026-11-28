@@ -35,6 +35,15 @@
         ],
         "createdAt": "2026-11-27T04:51:00.367Z",
         "reason": "Go html/template links stylesheets via {{assetTokensCSS}}/{{assetSetupCSS}} so static HTML check sees unstyled 16px h1/body; rendered page uses --fs-title (clamp(1.75rem,2.3vw,2.15rem)) vs --fs-md (0.9375rem)"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "internal/http/templates/discover.html"
+        ],
+        "createdAt": "2026-11-28T14:39:26.937Z",
+        "reason": "Go html/template loads base.css/tokens.css via {{template \"head\" .}} so h1 uses --fs-title (clamp 1.75rem..2.15rem) at runtime"
       }
     ]
   }

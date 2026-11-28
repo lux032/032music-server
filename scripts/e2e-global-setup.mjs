@@ -19,6 +19,8 @@ export const BIN_STATE_FILE = path.join(os.tmpdir(), '032music-e2e-bin.json');
 export const DISCOVERY_STATE_FILE = path.join(os.tmpdir(), '032music-e2e-discovery-state.json');
 export const DISCOVERY_FAKE_STATE_FILE = path.join(os.tmpdir(), '032music-e2e-discovery-fake.json');
 export const ACQUISITION_FAKE_STATE_FILE = path.join(os.tmpdir(), '032music-e2e-acquisition-fake.json');
+export const DAILY_DISCOVERY_STATE_FILE = path.join(os.tmpdir(), '032music-e2e-daily-discovery-state.json');
+export const DAILY_DISCOVERY_FAKE_STATE_FILE = path.join(os.tmpdir(), '032music-e2e-daily-discovery-fake.json');
 export const BATCH3_PORT = 45441;
 export const EMPTY_STATE_FILE = path.join(os.tmpdir(), '032music-e2e-empty-state.json');
 
@@ -140,5 +142,34 @@ export default async function setup() {
     go,
     ffmpeg,
     serverBin
+  });
+
+  // 每日发掘独立实例（45449，空曲库且不重建 RG 身份）+ 本地 fake ListenBrainz/MusicButler/iTunes（45448）。
+  const dailyFake = spawn(process.execPath, [path.join(ROOT, 'scripts/daily-discovery-fake.mjs')], { detached: true, stdio: 'ignore' });
+  dailyFake.unref();
+  fs.writeFileSync(DAILY_DISCOVERY_FAKE_STATE_FILE, JSON.stringify({ pid: dailyFake.pid }));
+  let dailyFakeErr;
+  dailyFake.on('error', e => { dailyFakeErr = e; });
+  dailyFake.on('exit', () => { dailyFakeErr = new Error('daily discovery fake exited; check port 45448'); });
+  const dailyDeadline = Date.now() + 10000;
+  for (;;) {
+    if (dailyFakeErr) throw dailyFakeErr;
+    try { const r = await fetch('http://127.0.0.1:45448/health', { signal: AbortSignal.timeout(1000) }); if (await r.text() === String(dailyFake.pid)) break; } catch { /* starting */ }
+    if (Date.now() > dailyDeadline) throw new Error('daily discovery fake readiness timed out');
+    await sleep(100);
+  }
+  await fixtureSetup({
+    port: 45449,
+    stateFile: DAILY_DISCOVERY_STATE_FILE,
+    tempPrefix: '032music-e2e-daily-discovery-',
+    emptyMusic: true,
+    go,
+    ffmpeg,
+    serverBin,
+    env: {
+      MUSIC_SERVER_DAILY_DISCOVERY_ALLOW_LOCAL: '1',
+      MUSIC_SERVER_ITUNES_BASE_URL: 'http://127.0.0.1:45448',
+      MUSIC_SERVER_LB_LABS_URL: 'http://127.0.0.1:45448'
+    }
   });
 }

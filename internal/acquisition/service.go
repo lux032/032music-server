@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"strings"
@@ -221,8 +222,168 @@ func (s *Service) Search(ctx context.Context, rgid, q string, force bool) (Searc
 	if e != nil {
 		return SearchResponse{}, e
 	}
-	v, e := s.store.SaveAcquisitionSearch(ctx, storage.AcquisitionSearch{RGID: rgid, Indexer: settings.JackettIndexer, Query: q, Results: r})
+	v, e := s.store.SaveAcquisitionSearch(ctx, storage.AcquisitionSearch{TargetKind: "rg", TargetKey: "rg:" + rgid, RGID: rgid, Indexer: settings.JackettIndexer, Query: q, Results: r})
 	return searchView(v), e
+}
+
+// SearchDaily searches Jackett for a Daily Discovery item without requiring a MusicBrainz RGID
+// or local Release Group identity readiness.
+func (s *Service) SearchDaily(ctx context.Context, itemID int64, q string, force bool) (SearchResponse, error) {
+	if e := s.enabled(ctx); e != nil {
+		return SearchResponse{}, e
+	}
+	if itemID <= 0 {
+		return SearchResponse{}, failure("invalid_item")
+	}
+	item, e := s.store.DailyDiscoveryItemByID(ctx, itemID)
+	if e != nil {
+		return SearchResponse{}, e
+	}
+	if strings.TrimSpace(q) == "" {
+		q = item.Artist + " " + item.Title
+	}
+	q = strings.Join(strings.Fields(q), " ")
+	targetKey := fmt.Sprintf("daily:%d", itemID)
+	settings, e := s.store.AcquisitionSettings(ctx)
+	if e != nil {
+		return SearchResponse{}, e
+	}
+	if !force {
+		v, e := s.store.CachedAcquisitionSearchByTarget(ctx, targetKey, settings.JackettIndexer, q)
+		if e == nil {
+			return searchView(v), nil
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return SearchResponse{}, e
+		}
+	}
+	_, j, _, e := s.clients(ctx)
+	if e != nil {
+		return SearchResponse{}, e
+	}
+	r, e := j.Search(ctx, q)
+	if e != nil {
+		return SearchResponse{}, e
+	}
+	v, e := s.store.SaveAcquisitionSearch(ctx, storage.AcquisitionSearch{TargetKind: "daily", TargetKey: targetKey, Indexer: settings.JackettIndexer, Query: q, Results: r})
+	return searchView(v), e
+}
+
+// ConfirmDaily submits a selected Jackett torrent for a Daily Discovery item without RG identity gates.
+// It shares the global active info_hash conflict lock and transitions directly to DOWNLOADED on completion.
+func (s *Service) ConfirmDaily(ctx context.Context, itemID int64, searchID string, resultIdx int, key string) (storage.AcquisitionTask, error) {
+	var zero storage.AcquisitionTask
+	if e := s.enabled(ctx); e != nil {
+		return zero, e
+	}
+	if itemID <= 0 {
+		return zero, failure("invalid_item")
+	}
+	if key == "" {
+		return zero, failure("invalid_idempotency_key")
+	}
+	targetKey := fmt.Sprintf("daily:%d", itemID)
+	if old, e := s.store.AcquisitionTaskByIdempotencyKey(ctx, key); e == nil {
+		if old.TargetKind != "daily" || old.TargetKey != targetKey {
+			return zero, failure("idempotency_conflict")
+		}
+		return old, nil
+	} else if !errors.Is(e, sql.ErrNoRows) {
+		return zero, e
+	}
+	item, e := s.store.DailyDiscoveryItemByID(ctx, itemID)
+	if e != nil {
+		return zero, e
+	}
+	if item.Status == "ignored" {
+		return zero, failure("ignored")
+	}
+	if item.Status == "listened" {
+		return zero, failure("already_owned")
+	}
+	if item.Status == "acquired" {
+		return zero, storage.ErrAcquisitionTargetActive
+	}
+	if _, err := s.store.ActiveAcquisitionByTarget(ctx, targetKey); err == nil {
+		return zero, storage.ErrAcquisitionTargetActive
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return zero, err
+	}
+	v, e := s.store.AcquisitionSearch(ctx, searchID)
+	if e != nil {
+		return zero, e
+	}
+	if v.TargetKind != "daily" || v.TargetKey != targetKey || resultIdx < 0 || resultIdx >= len(v.Results) {
+		return zero, failure("invalid_result")
+	}
+	r := v.Results[resultIdx]
+	if r.MagnetOnly {
+		return zero, jackett.ErrMagnetOnly
+	}
+	q, j, _, e := s.clients(ctx)
+	if e != nil {
+		return zero, e
+	}
+	if e = q.Probe(ctx); e != nil {
+		return zero, e
+	}
+	b, e := j.Download(ctx, r.DownloadRef)
+	if e != nil {
+		return zero, e
+	}
+	m, e := torrent.Parse(b)
+	if e != nil {
+		return zero, e
+	}
+	if _, err := s.store.ActiveAcquisitionByHash(ctx, m.InfoHash); err == nil {
+		return s.hashBound(ctx, m.InfoHash)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return zero, err
+	}
+	if s.beforeCreate != nil {
+		s.beforeCreate()
+	}
+	kind := item.ReleaseType
+	if kind == "" {
+		kind = "Release"
+	}
+	t, e := s.store.CreateAcquisitionTask(ctx, storage.AcquisitionTask{
+		TargetKind:     "daily",
+		TargetKey:      targetKey,
+		DailyItemID:    item.ID,
+		IdempotencyKey: key,
+		Title:          item.Title,
+		Artist:         item.Artist,
+		Kind:           kind,
+		TorrentTitle:   r.Title,
+		TorrentSize:    r.Size,
+		InfoHash:       m.InfoHash,
+		DownloadRef:    r.DownloadRef,
+	})
+	if e != nil {
+		if errors.Is(e, storage.ErrAcquisitionIdempotencyConflict) {
+			return zero, failure("idempotency_conflict")
+		}
+		if errors.Is(e, storage.ErrAcquisitionIgnored) {
+			return zero, failure("ignored")
+		}
+		if errors.Is(e, storage.ErrAcquisitionOwned) {
+			return zero, failure("already_owned")
+		}
+		if errors.Is(e, storage.ErrAcquisitionHashBound) {
+			return s.hashBound(ctx, m.InfoHash)
+		}
+		return zero, e
+	}
+	if t.InfoHash == m.InfoHash && t.State == "QB_SUBMITTING" {
+		s.pendingMu.Lock()
+		if _, exists := s.pending[t.ID]; !exists {
+			s.pending[t.ID] = b
+		}
+		s.pendingMu.Unlock()
+		s.Wake()
+	}
+	return t, nil
 }
 func (s *Service) Confirm(ctx context.Context, rgid, searchID string, resultIdx int, key string) (storage.AcquisitionTask, error) {
 	var zero storage.AcquisitionTask
@@ -242,7 +403,7 @@ func (s *Service) Confirm(ctx context.Context, rgid, searchID string, resultIdx 
 		return zero, failure("invalid_idempotency_key")
 	}
 	if old, e := s.store.AcquisitionTaskByIdempotencyKey(ctx, key); e == nil {
-		if old.RGID != rgid {
+		if old.TargetKind != "rg" || old.RGID != rgid {
 			return zero, failure("idempotency_conflict")
 		}
 		return old, nil
@@ -308,6 +469,9 @@ func (s *Service) Confirm(ctx context.Context, rgid, searchID string, resultIdx 
 	}
 	t, e := s.store.CreateAcquisitionTask(ctx, storage.AcquisitionTask{RGID: rgid, IdempotencyKey: key, Title: rg.Title, Artist: rg.ArtistCredit, Kind: rg.Kind, TorrentTitle: r.Title, TorrentSize: r.Size, InfoHash: m.InfoHash, DownloadRef: r.DownloadRef})
 	if e != nil {
+		if errors.Is(e, storage.ErrAcquisitionIdempotencyConflict) {
+			return zero, failure("idempotency_conflict")
+		}
 		if errors.Is(e, storage.ErrAcquisitionIgnored) {
 			return zero, failure("ignored")
 		}
@@ -319,13 +483,19 @@ func (s *Service) Confirm(ctx context.Context, rgid, searchID string, resultIdx 
 		}
 		return zero, e
 	}
-	s.pendingMu.Lock()
-	s.pending[t.ID] = b
-	s.pendingMu.Unlock()
-	s.Wake()
+	if t.InfoHash == m.InfoHash && t.State == "QB_SUBMITTING" {
+		s.pendingMu.Lock()
+		if _, exists := s.pending[t.ID]; !exists {
+			s.pending[t.ID] = b
+		}
+		s.pendingMu.Unlock()
+		s.Wake()
+	}
 	return t, nil
 }
-func active(t storage.AcquisitionTask) bool { return t.State != "IN_LIBRARY" && t.State != "CANCELLED" }
+func active(t storage.AcquisitionTask) bool {
+	return t.State != "IN_LIBRARY" && t.State != "DOWNLOADED" && t.State != "CANCELLED"
+}
 
 // userUpdate retries only stale active rows; terminal decisions are never undone.
 func (s *Service) userUpdate(ctx context.Context, id string, fn func(storage.AcquisitionTask) (storage.AcquisitionTask, error)) (storage.AcquisitionTask, error) {
@@ -387,6 +557,9 @@ func (s *Service) MarkOwned(ctx context.Context, id string, albumID int64, confi
 }
 func (s *Service) link(ctx context.Context, id string, albumID int64, confirmReplace bool, source string) (storage.AcquisitionTask, error) {
 	return s.userUpdate(ctx, id, func(t storage.AcquisitionTask) (storage.AcquisitionTask, error) {
+		if t.TargetKind != "rg" {
+			return t, failure("not_supported")
+		}
 		return s.store.LinkAcquisition(ctx, t, albumID, confirmReplace, source)
 	})
 }
@@ -408,7 +581,7 @@ func (s *Service) reconcile(ctx context.Context, restart, evidence bool) {
 		if !active(t) {
 			continue
 		}
-		checkEvidence := evidence || (t.State == "AWAITING_LIBRARY" && elapsed(s.now(), t.DownloadCompletedAt) >= LibraryTimeout) || (t.State == "DOWNLOADING" && elapsed(s.now(), t.QBMissingSince) >= LibraryTimeout)
+		checkEvidence := t.TargetKind != "daily" && (evidence || (t.State == "AWAITING_LIBRARY" && elapsed(s.now(), t.DownloadCompletedAt) >= LibraryTimeout) || (t.State == "DOWNLOADING" && elapsed(s.now(), t.QBMissingSince) >= LibraryTimeout))
 		if checkEvidence && t.State != "QB_SUBMITTING" {
 			files, e := s.store.AcquisitionFileEvidence(ctx, t)
 			if errors.Is(e, storage.ErrIdentityNotReady) {
@@ -516,7 +689,12 @@ func (s *Service) found(ctx context.Context, t storage.AcquisitionTask, q *qbit.
 	t.NextCheckAt = stamp(s.now().Add(time.Minute))
 	t.State = "DOWNLOADING"
 	if qbit.Complete(r) {
-		t.State = "AWAITING_LIBRARY"
+		if t.TargetKind == "daily" {
+			t.State = "DOWNLOADED"
+			t.NextCheckAt = ""
+		} else {
+			t.State = "AWAITING_LIBRARY"
+		}
 		t.DownloadCompletedAt = stamp(s.now())
 	}
 	t.DownloadRef = ""
@@ -581,6 +759,11 @@ func (s *Service) poll(ctx context.Context, t storage.AcquisitionTask) {
 	b := s.pending[t.ID]
 	delete(s.pending, t.ID)
 	s.pendingMu.Unlock()
+	if len(b) > 0 {
+		if m, parseErr := torrent.Parse(b); parseErr != nil || m.InfoHash != t.InfoHash {
+			b = nil
+		}
+	}
 	if len(b) == 0 {
 		b, e = j.Download(ctx, t.DownloadRef)
 		if e != nil {

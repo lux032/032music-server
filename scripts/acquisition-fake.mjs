@@ -41,7 +41,8 @@ http.createServer(async (req, res) => {
     if (!body.includes('name="torrents"')) return send('Fails.', 'text/plain', 400);
     adds++;
     const tags = /name="tags"\r\n\r\n([^\r]*)/.exec(body)?.[1] || '';
-    if (!torrents.length) torrents.push({ hash, infohash_v1: hash, tags, progress: 0.3, amount_left: 70, size: 100, state: 'downloading', completion_on: 0 });
+    const done = scenario === 'complete';
+    if (!torrents.length) torrents.push({ hash, infohash_v1: hash, tags, progress: done ? 1 : 0.3, amount_left: done ? 0 : 70, size: 100, state: done ? 'uploading' : 'downloading', completion_on: done ? Math.floor(Date.now() / 1000) : 0 });
     if (scenario === 'add-unknown') { req.socket.destroy(); return; }
     if (scenario === 'add-timeout') { setTimeout(() => { if (!res.destroyed) send('Ok.'); }, 35000); return; }
     return send(scenario === 'hash-conflict' ? 'Fails.' : 'Ok.');

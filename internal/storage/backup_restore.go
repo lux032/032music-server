@@ -370,6 +370,7 @@ func preserveCredentials(ctx context.Context, tx *sql.Tx) error {
 		{"artist_image_settings", "id", []string{"fanart_api_key"}},
 		{"artist_alias_settings", "id", []string{"deepseek_key"}},
 		{"web_search_settings", "id", []string{"tavily_keys_json", "deepseek_key"}},
+		{"daily_discovery_settings", "id", []string{"musicbutler_feed_url"}},
 	} {
 		source, e := tableColumns(ctx, tx, "prerestore", item.table)
 		if e != nil {

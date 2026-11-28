@@ -178,9 +178,13 @@ func browseOrderFilters(r *http.Request, f *storage.Filters) {
 const (
 	albumGridColsCookie       = "032_album_cols"
 	artistAlbumGridColsCookie = "032_artist_cols"
+	discoverGridColsCookie    = "032_discover_cols"
 	albumGridMinCols          = 2
 	albumGridMaxCols          = 10
 	albumGridDefaultCols      = 4
+	discoverGridMinCols       = 2
+	discoverGridMaxCols       = 8
+	discoverGridDefaultCols   = 3
 )
 
 func readGridColsCookie(r *http.Request, name string) int {
@@ -205,4 +209,18 @@ func albumGridCols(r *http.Request) int {
 // artist detail pages, or 0 when the user has not customised it.
 func artistAlbumGridCols(r *http.Request) int {
 	return readGridColsCookie(r, artistAlbumGridColsCookie)
+}
+
+// discoverGridCols returns the remembered per-row card count on /admin/discover
+// (2..8), or 0 when the user has not customised it (defaults to 3).
+func discoverGridCols(r *http.Request) int {
+	cookie, err := r.Cookie(discoverGridColsCookie)
+	if err != nil {
+		return 0
+	}
+	cols, err := strconv.Atoi(cookie.Value)
+	if err != nil || cols < discoverGridMinCols || cols > discoverGridMaxCols {
+		return 0
+	}
+	return cols
 }

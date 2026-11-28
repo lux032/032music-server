@@ -11,8 +11,8 @@ import (
 )
 
 type AcquisitionSearch struct {
-	ID, RGID, Indexer, Query, QueryKey, CreatedAt string
-	Results                                       []catalog.Result
+	ID, TargetKind, TargetKey, RGID, Indexer, Query, QueryKey, CreatedAt string
+	Results                                                              []catalog.Result
 }
 
 func AcquisitionQueryKey(query string) string {
@@ -30,11 +30,25 @@ func acquisitionRandomID() string {
 // SaveAcquisitionSearch accepts successful searches only, including real empty
 // results. Search errors must not call this method.
 func (s *Store) SaveAcquisitionSearch(ctx context.Context, v AcquisitionSearch) (AcquisitionSearch, error) {
-	id, e := normalizedDiscoveryID(v.RGID)
-	if e != nil {
-		return v, e
+	if v.TargetKind == "" {
+		v.TargetKind = "rg"
 	}
-	v.RGID = id
+	switch v.TargetKind {
+	case "rg":
+		id, e := normalizedDiscoveryID(v.RGID)
+		if e != nil {
+			return v, e
+		}
+		v.RGID = id
+		v.TargetKey = "rg:" + id
+	case "daily":
+		if !strings.HasPrefix(v.TargetKey, "daily:") || len(v.TargetKey) <= len("daily:") {
+			return v, errors.New("invalid daily target key")
+		}
+		v.RGID = ""
+	default:
+		return v, errors.New("invalid acquisition target kind")
+	}
 	v.ID = acquisitionRandomID()
 	v.QueryKey = AcquisitionQueryKey(v.Query)
 	tx, e := s.db.BeginTx(ctx, nil)
@@ -42,7 +56,7 @@ func (s *Store) SaveAcquisitionSearch(ctx context.Context, v AcquisitionSearch) 
 		return v, e
 	}
 	defer tx.Rollback()
-	if e = tx.QueryRowContext(ctx, `INSERT INTO acquisition_searches(id,rgid,indexer,query,query_key,result_count) VALUES(?,?,?,?,?,?) RETURNING created_at`, v.ID, v.RGID, v.Indexer, v.Query, v.QueryKey, len(v.Results)).Scan(&v.CreatedAt); e != nil {
+	if e = tx.QueryRowContext(ctx, `INSERT INTO acquisition_searches(id,target_kind,target_key,rgid,indexer,query,query_key,result_count) VALUES(?,?,?,?,?,?,?,?) RETURNING created_at`, v.ID, v.TargetKind, v.TargetKey, v.RGID, v.Indexer, v.Query, v.QueryKey, len(v.Results)).Scan(&v.CreatedAt); e != nil {
 		return v, e
 	}
 	for i, r := range v.Results {
@@ -68,7 +82,7 @@ func (s *Store) SaveAcquisitionSearch(ctx context.Context, v AcquisitionSearch) 
 }
 func (s *Store) AcquisitionSearch(ctx context.Context, id string) (AcquisitionSearch, error) {
 	var v AcquisitionSearch
-	e := s.db.QueryRowContext(ctx, `SELECT id,rgid,indexer,query,query_key,created_at FROM acquisition_searches WHERE id=? AND created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 minutes')`, id).Scan(&v.ID, &v.RGID, &v.Indexer, &v.Query, &v.QueryKey, &v.CreatedAt)
+	e := s.db.QueryRowContext(ctx, `SELECT id,target_kind,target_key,rgid,indexer,query,query_key,created_at FROM acquisition_searches WHERE id=? AND created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 minutes')`, id).Scan(&v.ID, &v.TargetKind, &v.TargetKey, &v.RGID, &v.Indexer, &v.Query, &v.QueryKey, &v.CreatedAt)
 	if e != nil {
 		return v, e
 	}
@@ -93,7 +107,18 @@ func (s *Store) CachedAcquisitionSearch(ctx context.Context, rgid, indexer, quer
 		return AcquisitionSearch{}, err
 	}
 	var id string
-	e := s.db.QueryRowContext(ctx, `SELECT id FROM acquisition_searches WHERE rgid=? AND indexer=? AND query_key=? AND created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 minutes') ORDER BY created_at DESC,rowid DESC LIMIT 1`, rgid, indexer, AcquisitionQueryKey(query)).Scan(&id)
+	e := s.db.QueryRowContext(ctx, `SELECT id FROM acquisition_searches WHERE (target_key=? OR rgid=?) AND indexer=? AND query_key=? AND created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 minutes') ORDER BY created_at DESC,rowid DESC LIMIT 1`, "rg:"+rgid, rgid, indexer, AcquisitionQueryKey(query)).Scan(&id)
+	if e != nil {
+		return AcquisitionSearch{}, e
+	}
+	return s.AcquisitionSearch(ctx, id)
+}
+func (s *Store) CachedAcquisitionSearchByTarget(ctx context.Context, targetKey, indexer, query string) (AcquisitionSearch, error) {
+	if strings.TrimSpace(targetKey) == "" {
+		return AcquisitionSearch{}, errors.New("missing target key")
+	}
+	var id string
+	e := s.db.QueryRowContext(ctx, `SELECT id FROM acquisition_searches WHERE target_key=? AND indexer=? AND query_key=? AND created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-15 minutes') ORDER BY created_at DESC,rowid DESC LIMIT 1`, targetKey, indexer, AcquisitionQueryKey(query)).Scan(&id)
 	if e != nil {
 		return AcquisitionSearch{}, e
 	}

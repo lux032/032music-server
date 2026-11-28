@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -22,7 +23,9 @@ import (
 // acquisitionTaskDTO is an allowlist: never serialize storage tasks or diagnostics.
 type acquisitionTaskDTO struct {
 	PublicID            string `json:"publicId"`
+	TargetKind          string `json:"targetKind"`
 	RGID                string `json:"rgid"`
+	DailyItemID         int64  `json:"dailyItemId"`
 	Title               string `json:"title"`
 	Artist              string `json:"artist"`
 	Kind                string `json:"kind"`
@@ -44,7 +47,11 @@ type acquisitionTaskDTO struct {
 }
 
 func (a *App) acquisitionTaskView(ctx context.Context, t storage.AcquisitionTask) (acquisitionTaskDTO, error) {
-	v := acquisitionTaskDTO{PublicID: t.PublicID, RGID: t.RGID, Title: t.Title, Artist: t.Artist, Kind: t.Kind, TorrentTitle: t.TorrentTitle, TorrentSize: t.TorrentSize, State: t.State, AttentionReason: t.AttentionReason, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, FinishedAt: t.FinishedAt, DownloadCompletedAt: t.DownloadCompletedAt}
+	kind := t.TargetKind
+	if kind == "" {
+		kind = "rg"
+	}
+	v := acquisitionTaskDTO{PublicID: t.PublicID, TargetKind: kind, RGID: t.RGID, DailyItemID: t.DailyItemID, Title: t.Title, Artist: t.Artist, Kind: t.Kind, TorrentTitle: t.TorrentTitle, TorrentSize: t.TorrentSize, State: t.State, AttentionReason: t.AttentionReason, CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, FinishedAt: t.FinishedAt, DownloadCompletedAt: t.DownloadCompletedAt}
 	if t.State == "IN_LIBRARY" {
 		e, err := a.store.AcquisitionEvidence(ctx, t.ID)
 		if err != nil {
@@ -62,7 +69,12 @@ func (a *App) acquisitionTaskView(ctx context.Context, t storage.AcquisitionTask
 			}
 		}
 	}
-	if v.CoverURL == "" && a.discovery != nil {
+	if v.CoverURL == "" && kind == "daily" && t.DailyItemID > 0 {
+		if item, err := a.store.DailyDiscoveryItemByID(ctx, t.DailyItemID); err == nil && (item.CoverExt != "" || item.CoverURL != "") {
+			v.CoverURL = fmt.Sprintf("/admin/discover/daily/covers/%d", t.DailyItemID)
+		}
+	}
+	if v.CoverURL == "" && kind == "rg" && t.RGID != "" && a.discovery != nil {
 		if _, _, err := a.discovery.CachedCover(t.RGID); err == nil {
 			v.CoverURL = "/admin/discover/covers/" + t.RGID
 		}
@@ -81,7 +93,7 @@ func (a *App) acquisitionError(w http.ResponseWriter, err error) {
 		code, message, status = "mapping_unconfirmed", "请先确认 Bangumi 对应关系", 409
 	case errors.Is(err, storage.ErrIdentityNotReady):
 		code, message, status = "identity_not_ready", "请先重建发行组身份", 409
-	case errors.Is(err, storage.ErrAcquisitionRGActive):
+	case errors.Is(err, storage.ErrAcquisitionRGActive), errors.Is(err, storage.ErrAcquisitionTargetActive):
 		code, message, status = "acquisition_active", "该发行正在获取中，请先取消任务", 409
 	case errors.Is(err, storage.ErrAcquisitionHashBound):
 		code, message, status = "hash_bound", "该种子已绑定其他获取任务", 409
@@ -91,10 +103,10 @@ func (a *App) acquisitionError(w http.ResponseWriter, err error) {
 		writeJSON(w, 409, map[string]any{"error": map[string]string{"code": "replaces_rg", "message": "该专辑已关联其他发行组，请确认替换"}, "currentRg": replace.RGID})
 		return
 	case errors.As(err, &ae):
-		messages := map[string]string{"disabled": "获取功能未启用", "invalid_settings": "请检查获取设置", "invalid_rgid": "无效发行组 ID", "invalid_idempotency_key": "缺少幂等键", "idempotency_conflict": "幂等键已用于其他发行", "already_owned": "该发行已在曲库中", "ignored": "该发行已忽略，请先恢复推荐", "invalid_result": "请选择有效的搜索结果", "not_retryable": "该任务不能重试，请手动关联专辑", "category_missing": "qBittorrent 分类不存在"}
+		messages := map[string]string{"disabled": "获取功能未启用", "invalid_settings": "请检查获取设置", "invalid_rgid": "无效发行组 ID", "invalid_item": "无效发掘条目 ID", "invalid_idempotency_key": "缺少幂等键", "idempotency_conflict": "幂等键已用于其他发行", "already_owned": "该发行已在曲库中", "ignored": "该发行已忽略，请先恢复推荐", "invalid_result": "请选择有效的搜索结果", "not_retryable": "该任务不能重试，请手动关联专辑", "not_supported": "每日发掘下载任务不支持关联发行组", "category_missing": "qBittorrent 分类不存在"}
 		if m, ok := messages[ae.Code]; ok {
 			code, message, status = ae.Code, m, 409
-			if strings.HasPrefix(code, "invalid_") || code == "category_missing" {
+			if strings.HasPrefix(code, "invalid_") || code == "category_missing" || code == "not_supported" {
 				status = 400
 			}
 		}
@@ -235,6 +247,27 @@ func (a *App) handleAcquisitionJSON(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		task, err = a.acquisition.Confirm(ctx, id, body.SearchID, *body.ResultIdx, body.IdempotencyKey)
+		status = 202
+	} else if raw := r.PathValue("itemId"); raw != "" {
+		itemID, parseErr := strconv.ParseInt(raw, 10, 64)
+		if parseErr != nil || itemID <= 0 {
+			writeAPIError(w, 400, "invalid_item", "无效发掘条目 ID")
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/search") {
+			result, e := a.acquisition.SearchDaily(ctx, itemID, body.Q, body.Force)
+			if e != nil {
+				a.acquisitionError(w, e)
+				return
+			}
+			writeJSON(w, 200, result)
+			return
+		}
+		if body.ResultIdx == nil {
+			writeAPIError(w, 400, "invalid_result", "请选择搜索结果")
+			return
+		}
+		task, err = a.acquisition.ConfirmDaily(ctx, itemID, body.SearchID, *body.ResultIdx, body.IdempotencyKey)
 		status = 202
 	} else {
 		id := r.PathValue("publicId")

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lux032/032music-server/internal/metadata"
+	"github.com/lux032/032music-server/internal/sourcegate"
 	"github.com/lux032/032music-server/internal/storage"
 )
 
@@ -257,4 +258,224 @@ func TestCustomServerUnsupportedDegradation(t *testing.T) {
 	if submitted != 1 || settings.PendingCount != 0 {
 		t.Fatalf("expected scrobble to succeed despite feedback 404: submitted=%d pending=%d", submitted, settings.PendingCount)
 	}
+}
+
+func TestPublicReadAPIsPagination429AndTokenless(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var gotAuth []string
+	listensCalls := 0
+	statsCalls := 0
+	rateLimitedOnce := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/1/stats/user/alice/artists":
+			statsCalls++
+			if !rateLimitedOnce {
+				rateLimitedOnce = true
+				w.Header().Set("Retry-After", "2")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"error":"rate limited"}`)
+				return
+			}
+			offset := r.URL.Query().Get("offset")
+			if offset == "0" {
+				// Return 100 items on page 0 so pagination continues to page 1.
+				arr := make([]ArtistStat, 100)
+				for i := range arr {
+					arr[i] = ArtistStat{ArtistName: "Artist", ListenCount: 200 - i}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"payload": map[string]any{"artists": arr, "total_artist_count": 105},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"payload": map[string]any{
+					"artists": []ArtistStat{
+						{ArtistName: "星街すいせい", ArtistMBIDs: []string{"11111111-1111-4111-8111-111111111111"}, ListenCount: 50},
+					},
+					"total_artist_count": 105,
+				},
+			})
+		case "/1/user/alice/listens":
+			listensCalls++
+			maxTS := r.URL.Query().Get("max_ts")
+			if maxTS == "" {
+				// Page 1: 100 items down to ts=2000.
+				items := make([]map[string]any, 100)
+				for i := range items {
+					items[i] = map[string]any{
+						"listened_at": 2099 - i,
+						"track_metadata": map[string]any{
+							"artist_name":  "Reol",
+							"track_name":   "Track",
+							"release_name": "Album",
+						},
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"payload": map[string]any{"listens": items}})
+				return
+			}
+			// Page 2: 1 item at ts=1500.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"payload": map[string]any{
+					"listens": []map[string]any{
+						{
+							"listened_at": 1500,
+							"track_metadata": map[string]any{
+								"artist_name":  "Reol",
+								"track_name":   "Final",
+								"release_name": "Single",
+							},
+						},
+					},
+				},
+			})
+		case "/similar-artists/json":
+			_, _ = io.WriteString(w, `[{"artist_mbid":"22222222-2222-4222-8222-222222222222","name":"Ado","score":88.5}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	gate := sourcegate.New(sourcegate.Options{
+		Intervals: map[string]time.Duration{"listenbrainz": 0},
+		Now:       func() time.Time { return now },
+	})
+	client := NewClient(srv.URL)
+	client.LabsBaseURL = srv.URL
+	client.Gate = gate
+
+	// First call hits 429 -> APIError with RetryAfter and gate blocked.
+	if _, err := client.UserArtistStats(ctx, "alice", "all_time", 105); err == nil {
+		t.Fatalf("expected 429 error on first stats call")
+	} else {
+		var apiErr *APIError
+		if !isAPIError(err, &apiErr) || apiErr.StatusCode != 429 || apiErr.RetryAfter != 2*time.Second {
+			t.Fatalf("unexpected 429 error: %v", err)
+		}
+	}
+	if !gate.BlockedUntil("listenbrainz").After(now) {
+		t.Fatalf("expected sourcegate cooldown after 429")
+	}
+
+	// Advance clock past cooldown; paginated stats fetch returns 101 artists across 2 pages.
+	now = time.Now().Add(10 * time.Second)
+	stats, err := client.UserArtistStats(ctx, "alice", "all_time", 105)
+	if err != nil || len(stats) != 101 {
+		t.Fatalf("UserArtistStats = len(%d) err=%v", len(stats), err)
+	}
+
+	// Paginated listens window returns 101 listens across 2 pages.
+	listens, err := client.UserListensWindow(ctx, "alice", 1000, 0, 5)
+	if err != nil || len(listens) != 101 || listens[100].TrackName != "Final" {
+		t.Fatalf("UserListensWindow = len(%d) err=%v", len(listens), err)
+	}
+
+	// SimilarArtists via Labs API.
+	sim, err := client.SimilarArtists(ctx, "11111111-1111-4111-8111-111111111111", "")
+	if err != nil || len(sim) != 1 || sim[0].Name != "Ado" {
+		t.Fatalf("SimilarArtists = %+v err=%v", sim, err)
+	}
+
+	// Verify NO Authorization header was sent on any public read call.
+	for i, auth := range gotAuth {
+		if auth != "" {
+			t.Fatalf("public read call %d unexpectedly sent Authorization=%q", i, auth)
+		}
+	}
+}
+
+func TestPublicReadUpstreamSemanticsSingularMBIDAnd503Cooldown(t *testing.T) {
+	ctx := context.Background()
+	var sawMinTS bool
+	listensPage := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/1/stats/user/bob/artists":
+			// Literal upstream JSON using singular artist_mbid.
+			_, _ = io.WriteString(w, `{"payload":{"artists":[{"artist_name":"Yorushika","artist_mbid":"33333333-3333-4333-8333-333333333333","listen_count":414}],"total_artist_count":1}}`)
+		case "/1/user/bob/listens":
+			if r.URL.Query().Get("min_ts") != "" {
+				sawMinTS = true
+			}
+			listensPage++
+			if listensPage == 1 {
+				// Return 100 listens all with identical timestamp 5000 plus one older at 4900 (tests equal-ts boundary + local min_ts cutoff).
+				items := make([]map[string]any, 100)
+				for i := range items {
+					items[i] = map[string]any{
+						"listened_at": 5000,
+						"track_metadata": map[string]any{
+							"artist_name": "Yorushika", "track_name": "Newest", "release_name": "Album",
+						},
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"payload": map[string]any{"listens": items}})
+				return
+			}
+			// Page 2 receives max_ts=5000; returns listens straddling minTS=4500.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"payload": map[string]any{
+					"listens": []map[string]any{
+						{"listened_at": 4600, "track_metadata": map[string]any{"artist_name": "Yorushika", "track_name": "InWindow", "release_name": "Album"}},
+						{"listened_at": 4200, "track_metadata": map[string]any{"artist_name": "Yorushika", "track_name": "TooOld", "release_name": "Album"}},
+					},
+				},
+			})
+		case "/1/stats/user/down/artists":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	gate := sourcegate.New(sourcegate.Options{
+		Intervals: map[string]time.Duration{"listenbrainz": 0},
+		Now:       func() time.Time { return now },
+	})
+	client := NewClient(srv.URL)
+	client.Gate = gate
+
+	stats, err := client.UserArtistStats(ctx, "bob", "all_time", 50)
+	if err != nil || len(stats) != 1 || len(stats[0].ArtistMBIDs) != 1 || stats[0].ArtistMBIDs[0] != "33333333-3333-4333-8333-333333333333" {
+		t.Fatalf("expected singular artist_mbid decoded, got %+v err=%v", stats, err)
+	}
+
+	win, err := client.UserListensWindowDetailed(ctx, "bob", 4500, 0, 5)
+	if err != nil {
+		t.Fatalf("UserListensWindowDetailed: %v", err)
+	}
+	if sawMinTS {
+		t.Fatalf("UserListensWindowDetailed must NOT send min_ts to ListenBrainz (upstream returns oldest-first when min_ts is set)")
+	}
+	if !win.Complete || len(win.Listens) != 101 || win.Listens[100].TrackName != "InWindow" {
+		t.Fatalf("expected Complete=true with 101 listens ending at InWindow (excluding TooOld), got complete=%v len=%d", win.Complete, len(win.Listens))
+	}
+
+	// 503 without Retry-After must still cool down sourcegate.
+	if _, err := client.UserArtistStats(ctx, "down", "all_time", 10); err == nil {
+		t.Fatalf("expected error on 503")
+	}
+	if !gate.BlockedUntil("listenbrainz").After(now) {
+		t.Fatalf("expected sourcegate cooldown after 503")
+	}
+}
+
+func isAPIError(err error, target **APIError) bool {
+	if ae, ok := err.(*APIError); ok {
+		*target = ae
+		return true
+	}
+	return false
 }

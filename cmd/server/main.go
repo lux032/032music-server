@@ -19,6 +19,7 @@ import (
 	"github.com/lux032/032music-server/internal/analysis"
 	"github.com/lux032/032music-server/internal/artistaliases"
 	"github.com/lux032/032music-server/internal/config"
+	"github.com/lux032/032music-server/internal/dailydiscovery"
 	"github.com/lux032/032music-server/internal/dailymix"
 	"github.com/lux032/032music-server/internal/discovery"
 	"github.com/lux032/032music-server/internal/enrichment"
@@ -93,7 +94,16 @@ func run() error {
 	scannerManager := scanner.New(rootCtx, db, logger, library, cfg.DataDirectory)
 	scannerManager.ProtectRestoreScan(backups.ScanProtectionPath())
 	enrichmentManager := enrichment.New(rootCtx, db, logger, cfg.DataDirectory)
-	gate := sourcegate.New(sourcegate.Options{Intervals: map[string]time.Duration{"bangumi": enrichment.BangumiIntervalFromEnv(logger), "musicbrainz": enrichment.MBIntervalFromEnv(logger), "deezer": 150 * time.Millisecond, "coverartarchive": time.Second, "jackett": 3 * time.Second}})
+	gate := sourcegate.New(sourcegate.Options{Intervals: map[string]time.Duration{
+		"bangumi":         enrichment.BangumiIntervalFromEnv(logger),
+		"musicbrainz":     enrichment.MBIntervalFromEnv(logger),
+		"deezer":          150 * time.Millisecond,
+		"coverartarchive": time.Second,
+		"jackett":         3 * time.Second,
+		"listenbrainz":    time.Second,
+		"musicbutler":     2 * time.Second,
+		"itunes":          3 * time.Second,
+	}})
 	enrichmentManager.SetSourceGate(gate)
 	discoveryService := discovery.New(db, logger, discovery.Options{Bangumi: enrichmentManager, BaseContext: rootCtx, CoverBackfill: true, Scheduler: true, Gate: gate, DataDir: cfg.DataDirectory, UserAgent: enrichmentManager.MetadataUserAgent})
 	if err := discoveryService.Start(rootCtx); err != nil {
@@ -232,6 +242,44 @@ func run() error {
 	dailyMixService := dailymix.New(db, logger, dailymix.Options{})
 	app.SetDailyMixes(dailyMixService)
 	dailyMixService.Start(rootCtx)
+	allowLocalDaily := os.Getenv("MUSIC_SERVER_DAILY_DISCOVERY_ALLOW_LOCAL") == "1"
+	mbClient := dailydiscovery.NewMusicButlerClient(gate)
+	itClient := dailydiscovery.NewITunesClient(gate)
+	var lbFactory func(string) *listenbrainz.Client
+	var dailyImgHTTP *http.Client
+	if allowLocalDaily {
+		mbClient.AllowPrivateURL = true
+		mbClient.HTTP = &http.Client{Timeout: 20 * time.Second}
+		itClient.HTTP = &http.Client{Timeout: 20 * time.Second}
+		dailyImgHTTP = &http.Client{Timeout: 20 * time.Second}
+	}
+	if customITunes := os.Getenv("MUSIC_SERVER_ITUNES_BASE_URL"); customITunes != "" {
+		itClient.BaseURL = customITunes
+	}
+	if customLabs := os.Getenv("MUSIC_SERVER_LB_LABS_URL"); customLabs != "" {
+		lbFactory = func(serverURL string) *listenbrainz.Client {
+			c := listenbrainz.NewClient(serverURL)
+			c.LabsBaseURL = customLabs
+			c.Gate = gate
+			return c
+		}
+	}
+	dailyDiscoveryService := dailydiscovery.New(db, logger, dailydiscovery.Options{
+		Gate:              gate,
+		DataDir:           cfg.DataDirectory,
+		AILimiter:         sharedAILimiter,
+		WebRegistry:       sharedWebSearch,
+		LBClientFactory:   lbFactory,
+		MusicButler:       mbClient,
+		ITunes:            itClient,
+		ImageHTTP:         dailyImgHTTP,
+		AllowPrivateCover: allowLocalDaily,
+		Scheduler:         true,
+		UserAgent:         func() string { return enrichmentManager.MetadataUserAgent(rootCtx) },
+	})
+	app.SetDailyDiscovery(dailyDiscoveryService)
+	app.SetDailyDiscoveryAllowLocal(allowLocalDaily)
+	dailyDiscoveryService.Start(rootCtx)
 	analysisService.Start(rootCtx)
 	loudnessService.Start(rootCtx)
 	// First-run setup wizard scan controller: defers initial startup scan and
@@ -346,6 +394,7 @@ func run() error {
 		scannerManager.Wait()
 		enrichmentManager.Wait()
 		discoveryService.Wait()
+		dailyDiscoveryService.Wait()
 		acquisitionService.Wait()
 		lastFMService.Wait()
 		listenBrainzService.Wait()

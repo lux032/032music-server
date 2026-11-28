@@ -86,11 +86,16 @@ type discoveryStatusDTO struct {
 }
 type discoveryPageData struct {
 	Chrome
-	Blocked string
-	Rebuild storage.ReleaseGroupRebuild
-	Items   []discoveryItemDTO
-	Counts  discoveryCountsDTO
-	Status  discoveryStatusDTO
+	Blocked         string
+	Rebuild         storage.ReleaseGroupRebuild
+	Items           []discoveryItemDTO
+	Counts          discoveryCountsDTO
+	Status          discoveryStatusDTO
+	DiscoverCols    int
+	DailyCounts     storage.DailyDiscoveryCounts
+	DailyConfigured bool
+	DailyRunning    bool
+	AcquiringCount  int
 }
 
 func discoveryReason(r storage.DiscoveryReason) string {
@@ -158,13 +163,30 @@ func (a *App) discoveryItems(r *http.Request, tab, source string, limit, offset 
 }
 func (a *App) handleDiscover(w http.ResponseWriter, r *http.Request) {
 	session, _ := a.sessions.get(r)
-	d := discoveryPageData{Chrome: a.chromeFor(r.Context(), session, "discover")}
+	cols := discoverGridCols(r)
+	if cols == 0 {
+		cols = discoverGridDefaultCols
+	}
+	d := discoveryPageData{
+		Chrome:       a.chromeFor(r.Context(), session, "discover"),
+		DiscoverCols: cols,
+		DailyRunning: a.dailyDiscoveryRunning(),
+	}
+	if dailyCounts, err := a.store.DailyDiscoveryCounts(r.Context()); err == nil {
+		d.DailyCounts = dailyCounts
+	}
+	if dailySettings, err := a.store.DailyDiscoverySettings(r.Context()); err == nil {
+		d.DailyConfigured = dailySettings.LBUsername != "" || dailySettings.FeedSet
+	}
+	if tasks, err := a.store.ListAcquisitionTasks(r.Context()); err == nil {
+		d.AcquiringCount = len(tasks)
+	}
 	if e := a.store.IdentityReady(r.Context()); e != nil {
 		if !errors.Is(e, storage.ErrIdentityNotReady) {
 			a.discoveryError(w, e)
 			return
 		}
-		d.Blocked = "发行组身份尚未就绪，请先重建身份后使用发现功能。"
+		d.Blocked = "发行组身份尚未就绪，请先重建身份后使用曲库补漏功能。"
 		var err error
 		d.Rebuild, err = a.store.ReleaseGroupRebuildState(r.Context())
 		if err != nil {
