@@ -137,7 +137,7 @@ func TestHomePageRendering(t *testing.T) {
 		t.Error("resume label missing")
 	}
 	// Chronicle bar for 2024 and footer review entry.
-	if !strings.Contains(body, `data-year="2024"`) || !strings.Contains(body, "作品关联待审核") {
+	if !strings.Contains(body, `data-year="2024"`) || !strings.Contains(body, "待审核事项") || !strings.Contains(body, `href="/admin/review"`) {
 		t.Error("chronicle/footer missing")
 	}
 	// Work card links and role badge.

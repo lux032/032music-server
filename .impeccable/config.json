@@ -25,7 +25,7 @@
           "internal/http/templates/dashboard.html"
         ],
         "createdAt": "2026-11-25T08:05:12.367Z",
-        "reason": "agent triage: external CSS tokens.css/base.css sets h1=--fs-title (1.75-2.15rem) vs body=--fs-md (0.9375rem), 1.87-2.29x ratio"
+        "reason": "Go html/template loads external tokens.css/base.css/pages.css via {{template \"head\" .}}; rendered .browser-header h1 is clamp(2rem,3vw,2.6rem) vs body 0.9375rem (ratio >=2.1x)"
       },
       {
         "rule": "flat-type-hierarchy",
@@ -44,6 +44,69 @@
         ],
         "createdAt": "2026-11-28T14:39:26.937Z",
         "reason": "Go html/template loads base.css/tokens.css via {{template \"head\" .}} so h1 uses --fs-title (clamp 1.75rem..2.15rem) at runtime"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "internal/http/templates/home.html"
+        ],
+        "createdAt": "2026-11-28T17:06:15.875Z",
+        "reason": "Go html/template loads external tokens.css/base.css/pages.css via {{template \"head\" .}}; rendered .browser-header h1 is clamp(2rem,3vw,2.6rem) vs body 0.9375rem (ratio >=2.1x)"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "internal/http/templates/review-center.html"
+        ],
+        "createdAt": "2026-11-28T17:06:15.897Z",
+        "reason": "Go html/template loads external tokens.css/base.css/pages.css via {{template \"head\" .}}; rendered .browser-header h1 is clamp(2rem,3vw,2.6rem) vs body 0.9375rem (ratio >=2.1x)"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "internal/http/templates/enrichment-jobs.html"
+        ],
+        "createdAt": "2026-11-28T17:06:15.903Z",
+        "reason": "Go html/template loads external tokens.css/base.css/pages.css via {{template \"head\" .}}; rendered .browser-header h1 is clamp(2rem,3vw,2.6rem) vs body 0.9375rem (ratio >=2.1x)"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "internal/http/templates/works.html"
+        ],
+        "createdAt": "2026-11-28T17:06:15.911Z",
+        "reason": "Go html/template loads external tokens.css/base.css/pages.css via {{template \"head\" .}}; rendered .browser-header h1 is clamp(2rem,3vw,2.6rem) vs body 0.9375rem (ratio >=2.1x)"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "internal/http/templates/match-review.html"
+        ],
+        "createdAt": "2026-11-28T17:06:15.916Z",
+        "reason": "Go html/template loads external tokens.css/base.css/pages.css via {{template \"head\" .}}; rendered .browser-header h1 is clamp(2rem,3vw,2.6rem) vs body 0.9375rem (ratio >=2.1x)"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "internal/http/templates/work-review.html"
+        ],
+        "createdAt": "2026-11-28T17:06:15.925Z",
+        "reason": "Go html/template loads external tokens.css/base.css/pages.css via {{template \"head\" .}}; rendered .browser-header h1 is clamp(2rem,3vw,2.6rem) vs body 0.9375rem (ratio >=2.1x)"
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "internal/http/templates/artist-aliases.html"
+        ],
+        "createdAt": "2026-11-28T17:06:15.937Z",
+        "reason": "Go html/template loads external tokens.css/base.css/pages.css via {{template \"head\" .}}; rendered .browser-header h1 is clamp(2rem,3vw,2.6rem) vs body 0.9375rem (ratio >=2.1x)"
       }
     ]
   }

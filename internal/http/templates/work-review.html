@@ -182,7 +182,7 @@
       </article>
       {{end}}
       {{if and (not .SeriesGroups) (not .SeriesCards)}}
-      <div class="zero-state"><strong>暂无系列建议</strong><span>当 Bangumi 登记了跨媒体或续作关系、但自动归组不处理时，将在此等待人工确认。</span></div>
+      <div class="zero-state"><strong>暂无系列建议</strong><span>当 Bangumi 登记了跨媒体或续作关系、但自动归组不处理时，将在此等待人工确认。</span>{{if eq .SeriesSuggestionCount 0}}{{template "review-relay-actions" (.ReviewRelayFor "work-review:series" .SeriesSuggestionCount)}}{{end}}</div>
       {{end}}
     </section>
     {{else if eq .ActiveTab "albums"}}
@@ -203,7 +203,7 @@
         {{range .AlbumCards}}{{template "wrAlbumCandCard" .}}{{end}}
       </article>
       {{else}}
-      <div class="zero-state"><strong>暂无待审专辑候选</strong><span>当自动增强发现需要人工确认的专辑时，将在此列出。</span></div>
+      <div class="zero-state"><strong>暂无待审专辑候选</strong><span>当自动增强发现需要人工确认的专辑时，将在此列出。</span>{{if and (eq .AlbumID 0) (eq .AlbumSubjectCount 0)}}{{template "review-relay-actions" (.ReviewRelayFor "work-review:albums" .AlbumSubjectCount)}}{{end}}</div>
       {{end}}
       {{else}}
       {{range .WorkGroups}}
@@ -219,7 +219,7 @@
         {{range .AlbumCards}}{{template "wrAlbumCandCard" .}}{{end}}
       </article>
       {{else}}
-      <div class="zero-state"><strong>暂无待审专辑候选</strong><span>当自动增强发现需要人工确认的专辑时，将在此列出。</span></div>
+      <div class="zero-state"><strong>暂无待审专辑候选</strong><span>当自动增强发现需要人工确认的专辑时，将在此列出。</span>{{if and (eq .AlbumID 0) (eq .AlbumSubjectCount 0)}}{{template "review-relay-actions" (.ReviewRelayFor "work-review:albums" .AlbumSubjectCount)}}{{end}}</div>
       {{end}}
       {{end}}
     </section>
@@ -241,7 +241,7 @@
         {{range .TrackCards}}{{template "wrTrackCandCard" .}}{{end}}
       </article>
       {{else}}
-      <div class="zero-state"><strong>暂无待审曲目候选</strong><span>当多曲名条目或需要核对角色的单曲反查结果产生时，将在此列出。</span></div>
+      <div class="zero-state"><strong>暂无待审曲目候选</strong><span>当多曲名条目或需要核对角色的单曲反查结果产生时，将在此列出。</span>{{if and (eq .AlbumID 0) (eq .TrackSubjectCount 0)}}{{template "review-relay-actions" (.ReviewRelayFor "work-review:tracks" .TrackSubjectCount)}}{{end}}</div>
       {{end}}
       {{else}}
       {{range .WorkGroups}}
@@ -257,7 +257,7 @@
         {{range .TrackCards}}{{template "wrTrackCandCard" .}}{{end}}
       </article>
       {{else}}
-      <div class="zero-state"><strong>暂无待审曲目候选</strong><span>当多曲名条目或需要核对角色的单曲反查结果产生时，将在此列出。</span></div>
+      <div class="zero-state"><strong>暂无待审曲目候选</strong><span>当多曲名条目或需要核对角色的单曲反查结果产生时，将在此列出。</span>{{if and (eq .AlbumID 0) (eq .TrackSubjectCount 0)}}{{template "review-relay-actions" (.ReviewRelayFor "work-review:tracks" .TrackSubjectCount)}}{{end}}</div>
       {{end}}
       {{end}}
     </section>
@@ -342,7 +342,7 @@
         </div>
       </article>
       {{else}}
-      <div class="zero-state"><strong>没有待审核作品</strong><span>未绑定的作品查到具有标题匹配依据的 Bangumi 候选时，将在此等待确认；不会要求审核仅类型一致的搜索结果。</span></div>
+      <div class="zero-state"><strong>没有待审核作品</strong><span>未绑定的作品查到具有标题匹配依据的 Bangumi 候选时，将在此等待确认；不会要求审核仅类型一致的搜索结果。</span>{{if eq .WorkCandidateCount 0}}{{template "review-relay-actions" (.ReviewRelayFor "work-review:works" .WorkCandidateCount)}}{{end}}</div>
       {{end}}
     </section>
     {{end}}

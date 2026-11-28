@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  {{template "head" .}}
+  <title>审核中心总览 · 032</title>
+</head>
+<body class="roon-shell" data-nav="{{.Nav}}">
+  {{template "sidebar" .}}
+  {{template "nowplaying" .}}
+  <main id="app-main" class="admin-wrap browser-main identity-main review-hub-main">
+    <header class="admin-header browser-header review-hub-header">
+      <div class="review-hub-title-wrap">
+        <div class="review-hub-title-row">
+          <h1>审核中心总览</h1>
+          <span class="review-hub-count-pill {{if gt .Summary.Core.Total 0}}has-items{{else}}is-clear{{end}}">
+            {{if gt .Summary.Core.Total 0}}核心待审 {{.Summary.Core.Total}} 项{{else}}核心审核已清零{{end}}
+          </span>
+        </div>
+        <p class="result-count">
+          {{if gt .Summary.Core.Total 0}}汇总全站需人工拍板的元数据候选；先用高置信批处理与 AI 预审减负，再逐队列清零。{{else}}全部核心元数据队列均已清空，无积压待审候选。{{end}}
+        </p>
+      </div>
+      <div class="header-actions review-hub-header-actions">
+        <a href="/admin/review" class="button-link secondary-button">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-refresh"></use></svg>
+          <span>刷新统计</span>
+        </a>
+        {{with .NextQueue}}
+        <a href="{{.URL}}" class="button-link primary-button" data-review-hub-start-relay>
+          <span>开始连续清零 · {{.Label}} ({{.Count}})</span>
+          <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+        </a>
+        {{end}}
+      </div>
+    </header>
+
+    {{if .Notice}}<div class="toast" role="status">{{.Notice}}</div>{{end}}
+
+    {{if .HasQuickWinsPanel}}
+    <section class="review-hub-panel review-hub-quick-wins" aria-labelledby="review-hub-qw-heading">
+      <div class="review-hub-panel-head">
+        <div>
+          <h2 id="review-hub-qw-heading">快捷减负与 AI 预审</h2>
+          <p>先一次性消化高置信与确定性积压，全部自动处理均记录快照并支持一键撤销。</p>
+        </div>
+        {{if gt .QuickWinSavings 0}}
+        <span class="review-hub-sig is-accent">可一键直清 {{.QuickWinSavings}} 项</span>
+        {{end}}
+      </div>
+
+      {{with .ActiveWorksAIRun}}
+      <div class="review-hub-ai-run-slot" data-run-tasks data-active-url="/admin/ai-review/runs/active.json?group=works" data-run-type="aiReview">
+        <article class="review-hub-ai-run{{if eq .Status "paused"}} is-paused{{end}}" data-run-card data-run-id="{{.ID}}" data-run-status="{{.Status}}">
+          <header class="review-hub-ai-run-top">
+            <div class="review-hub-ai-run-title">
+              <span class="match-pulse-dot" aria-hidden="true"></span>
+              <strong>作品 AI 预审 #{{.ID}} · {{aiReviewScopeLabel .Scope}}</strong>
+              <span class="run-status status-{{.Status}}" data-run-field="status" aria-live="polite">{{runStatusLabel .Status}}</span>
+            </div>
+            <div class="run-actions">
+              <form method="post" action="/admin/ai-review/runs/{{.ID}}/pause" data-run-action="pause"{{if ne .Status "running"}} hidden{{end}}>
+                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="secondary-button compact-button" data-pending-text="暂停中…">暂停</button>
+              </form>
+              <form method="post" action="/admin/ai-review/runs/{{.ID}}/resume" data-run-action="resume"{{if ne .Status "paused"}} hidden{{end}}>
+                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="compact-button" data-pending-text="继续中…">继续</button>
+              </form>
+              <form method="post" action="/admin/ai-review/runs/{{.ID}}/cancel" data-run-action="cancel">
+                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="secondary-button compact-button" data-pending-text="停止中…">停止</button>
+              </form>
+            </div>
+          </header>
+          <div class="progress match-progress" role="progressbar" aria-label="作品 AI 预审进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{percentDone .Processed .Total}}"><span data-run-field="progressBar" style="width:{{percentDone .Processed .Total}}%"></span></div>
+          <div class="review-hub-ai-run-meta">
+            <p class="run-counts" data-run-field="counts">处理 {{.Processed}} / {{.Total}} · AI 自动处理 {{.AutoApplied}} · 给建议 {{.Recommended}} · 不确定 {{.Uncertain}} · 跳过 {{.Skipped}} · 失败 {{.Failed}}</p>
+            <small class="muted" data-run-field="current">{{if .CurrentLabel}}当前：{{.CurrentLabel}}{{end}}</small>
+          </div>
+          <small class="run-error" data-run-field="error">{{.ErrorMessage}}</small>
+        </article>
+      </div>
+      {{end}}
+
+      {{with .ActiveArtistAIRun}}
+      <div class="review-hub-ai-run-slot" data-run-tasks data-active-url="/admin/ai-review/runs/active.json?group=artists" data-run-type="aiReview">
+        <article class="review-hub-ai-run{{if eq .Status "paused"}} is-paused{{end}}" data-run-card data-run-id="{{.ID}}" data-run-status="{{.Status}}">
+          <header class="review-hub-ai-run-top">
+            <div class="review-hub-ai-run-title">
+              <span class="match-pulse-dot" aria-hidden="true"></span>
+              <strong>艺人 AI 预审 #{{.ID}} · {{aiReviewScopeLabel .Scope}}</strong>
+              <span class="run-status status-{{.Status}}" data-run-field="status" aria-live="polite">{{runStatusLabel .Status}}</span>
+            </div>
+            <div class="run-actions">
+              <form method="post" action="/admin/ai-review/runs/{{.ID}}/pause" data-run-action="pause"{{if ne .Status "running"}} hidden{{end}}>
+                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="secondary-button compact-button" data-pending-text="暂停中…">暂停</button>
+              </form>
+              <form method="post" action="/admin/ai-review/runs/{{.ID}}/resume" data-run-action="resume"{{if ne .Status "paused"}} hidden{{end}}>
+                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="compact-button" data-pending-text="继续中…">继续</button>
+              </form>
+              <form method="post" action="/admin/ai-review/runs/{{.ID}}/cancel" data-run-action="cancel">
+                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="secondary-button compact-button" data-pending-text="停止中…">停止</button>
+              </form>
+            </div>
+          </header>
+          <div class="progress match-progress" role="progressbar" aria-label="艺人 AI 预审进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{percentDone .Processed .Total}}"><span data-run-field="progressBar" style="width:{{percentDone .Processed .Total}}%"></span></div>
+          <div class="review-hub-ai-run-meta">
+            <p class="run-counts" data-run-field="counts">处理 {{.Processed}} / {{.Total}} · AI 自动处理 {{.AutoApplied}} · 给建议 {{.Recommended}} · 不确定 {{.Uncertain}} · 跳过 {{.Skipped}} · 失败 {{.Failed}}</p>
+            <small class="muted" data-run-field="current">{{if .CurrentLabel}}当前：{{.CurrentLabel}}{{end}}</small>
+          </div>
+          <small class="run-error" data-run-field="error">{{.ErrorMessage}}</small>
+        </article>
+      </div>
+      {{end}}
+
+      <div class="review-hub-qw-list">
+        {{if gt .Summary.ConvergeableConflictCount 0}}
+        <div class="review-hub-qw-row">
+          <div class="review-hub-qw-copy">
+            <span class="review-hub-qw-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-merges"></use></svg></span>
+            <div class="review-hub-qw-text">
+              <strong>一键收敛同 MBID 重复艺人（{{.Summary.ConvergeableConflictCount}} 位）</strong>
+              <span>经名称核验且无撤销记录的安全重复艺人直接并入规范条目，写入「合并历史」可随时回退。</span>
+            </div>
+          </div>
+          <div class="review-hub-qw-actions">
+            <form method="post" action="/admin/matches/converge-conflicts" class="match-inline-confirm-form">
+              <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
+              <input type="hidden" name="returnTo" value="/admin/review">
+              <button type="submit" class="secondary-button compact-button" data-inline-confirm="确认合并 {{.Summary.ConvergeableConflictCount}} 位" data-pending-text="收敛中…">一键收敛 ({{.Summary.ConvergeableConflictCount}})</button>
+            </form>
+          </div>
+        </div>
+        {{end}}
+
+        {{if gt .Summary.CreditHighConfidenceCount 0}}
+        <div class="review-hub-qw-row">
+          <div class="review-hub-qw-copy">
+            <span class="review-hub-qw-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-credits"></use></svg></span>
+            <div class="review-hub-qw-text">
+              <strong>批量应用高置信复合署名拆分（{{.Summary.CreditHighConfidenceCount}} 位 ≥92%）</strong>
+              <span>同步更新演唱、幕后角色及专辑艺人关联并跨重扫持久保留，每笔记录快照支持一键撤销。</span>
+            </div>
+          </div>
+          <div class="review-hub-qw-actions">
+            <form method="post" action="/admin/matches/credits/apply-high-confidence" class="match-inline-confirm-form">
+              <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
+              <input type="hidden" name="returnTo" value="/admin/review">
+              <button type="submit" class="secondary-button compact-button" data-inline-confirm="确认批量拆分 {{.Summary.CreditHighConfidenceCount}} 位" data-pending-text="拆分中…">批量应用拆分 ({{.Summary.CreditHighConfidenceCount}})</button>
+            </form>
+          </div>
+        </div>
+        {{end}}
+
+        {{if or (gt .Summary.Core.WorkTotal 0) (gt .ArtistAIScopePending 0) (gt .Summary.Core.Total 0)}}
+        <div class="review-hub-qw-row">
+          <div class="review-hub-qw-copy">
+            <span class="review-hub-qw-ic is-ai"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-ai"></use></svg></span>
+            <div class="review-hub-qw-text">
+              <strong>AI 存量预审助手</strong>
+              {{if not .AIConfigured}}
+              <span>尚未配置模型服务，请先前往 <a href="/admin/settings/ai">AI 设置</a> 配置接口与密钥。</span>
+              {{else if not .AIReviewEnabled}}
+              <span>AI 初审总开关未开启，可在 <a href="/admin/settings/ai">AI 设置</a> 启用后一键清理积压待审项。</span>
+              {{else if or (gt .Summary.Core.WorkTotal 0) (gt .ArtistAIScopePending 0)}}
+              <span>高置信项自动确认落库，中低置信保留在待审列表并附理由；当前待评：作品 {{.Summary.Core.WorkTotal}} 条 · 艺人及署名 {{.ArtistAIScopePending}} 位。</span>
+              {{else}}
+              <span>当前作品关联与艺人身份队列已清空，剩余头像与中文别名请直接进入对应工作台核对。</span>
+              {{end}}
+            </div>
+          </div>
+          <div class="review-hub-qw-actions">
+            {{if and .AIConfigured .AIReviewEnabled}}
+              {{if and (gt .Summary.Core.WorkTotal 0) (not .ActiveWorksAIRun)}}
+              <form method="post" action="/admin/ai-review/run">
+                <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
+                <input type="hidden" name="scope" value="works_all">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="secondary-button compact-button" data-pending-text="启动中…">启动作品 AI 预审</button>
+              </form>
+              {{end}}
+              {{if and (gt .ArtistAIScopePending 0) (not .ActiveArtistAIRun)}}
+              <form method="post" action="/admin/ai-review/run">
+                <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
+                <input type="hidden" name="scope" value="artists_all">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="secondary-button compact-button" data-pending-text="启动中…">启动艺人 AI 预审</button>
+              </form>
+              {{end}}
+              {{if and (eq .Summary.Core.WorkTotal 0) (eq .ArtistAIScopePending 0)}}
+              <a href="/admin/settings/ai" class="button-link secondary-button compact-button">AI 设置</a>
+              {{end}}
+            {{else}}
+            <a href="/admin/settings/ai" class="button-link secondary-button compact-button">前往 AI 设置</a>
+            {{end}}
+          </div>
+        </div>
+        {{end}}
+      </div>
+
+      {{if .UndoItems}}
+      <details class="review-hub-undo">
+        <summary>
+          <span class="review-hub-undo-left">
+            <span>AI 与批处理最近自动记录</span>
+            <span class="review-hub-sig">{{len .UndoItems}} 条可撤销</span>
+          </span>
+          <svg class="icon icon-sm review-hub-undo-chevron" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-chevron-down"></use></svg>
+        </summary>
+        <div class="review-hub-undo-list">
+          {{range .UndoItems}}
+          <div class="review-hub-undo-row">
+            <span class="review-hub-sig is-ok">{{.KindLabel}}</span>
+            {{if .TargetURL}}<a href="{{.TargetURL}}" class="review-hub-undo-title"><strong>{{.Title}}</strong></a>{{else}}<strong class="review-hub-undo-title">{{.Title}}</strong>{{end}}
+            <span class="review-hub-undo-reason">{{.Detail}}</span>
+            <form method="post" action="{{.RevertAction}}" class="review-hub-undo-form">
+              <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+              <input type="hidden" name="returnTo" value="/admin/review">
+              <button type="submit" class="secondary-button compact-button" data-pending-text="撤销中…">撤销退回待审</button>
+            </form>
+          </div>
+          {{end}}
+        </div>
+      </details>
+      {{end}}
+    </section>
+    {{end}}
+
+    <!-- Ring 1: 核心内容审核 -->
+    <section class="review-hub-section" aria-labelledby="review-hub-ring1-heading">
+      <div class="review-hub-section-head">
+        <div class="review-hub-section-left">
+          <h2 id="review-hub-ring1-heading">核心内容审核</h2>
+          <span class="review-hub-section-count">{{.Summary.Core.Total}} 项</span>
+        </div>
+        <span class="review-hub-section-note">计入侧边栏「管理后台」与主页底部待审角标</span>
+      </div>
+
+      {{if eq .Summary.Core.Total 0}}
+      <div class="zero-state review-hub-zero">
+        <span class="review-hub-zero-ic" aria-hidden="true"><svg class="icon"><use href="{{assetIconsSVG}}#icon-check"></use></svg></span>
+        <strong>核心内容审核已全部清零</strong>
+        <span>作品关联、艺术家身份、复合署名、待审头像与中文别名均无积压。曲库新增音乐并触发自动增强后，新的待审项会再次汇总于此。</span>
+      </div>
+      {{else}}
+      <div class="review-hub-core-grid">
+        <!-- Lead Queue: 作品关联审核 -->
+        <article class="review-hub-card is-lead{{if eq .Summary.Core.WorkTotal 0}} is-empty{{end}}">
+          <div class="review-hub-card-top">
+            <div class="review-hub-card-title-group">
+              <span class="review-hub-card-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-works"></use></svg></span>
+              <div>
+                <h3>作品关联审核</h3>
+                <p class="review-hub-card-desc">来自 Bangumi 的专辑、曲目、作品对齐与系列归组建议，支持按专辑或作品分组批审。</p>
+              </div>
+            </div>
+            <span class="review-hub-num{{if eq .Summary.Core.WorkTotal 0}} is-zero{{end}}">{{.Summary.Core.WorkTotal}}</span>
+          </div>
+
+          <div class="review-hub-subqueue-strip">
+            <a class="review-hub-subqueue-link{{if eq .Summary.Core.AlbumSubjects 0}} is-zero{{end}}" href="/admin/work-review?tab=albums">
+              <span>专辑候选</span><strong>{{.Summary.Core.AlbumSubjects}}</strong>
+            </a>
+            <a class="review-hub-subqueue-link{{if eq .Summary.Core.TrackSubjects 0}} is-zero{{end}}" href="/admin/work-review?tab=tracks">
+              <span>曲目候选</span><strong>{{.Summary.Core.TrackSubjects}}</strong>
+            </a>
+            <a class="review-hub-subqueue-link{{if eq .Summary.Core.WorkMatches 0}} is-zero{{end}}" href="/admin/work-review?tab=works">
+              <span>作品对齐</span><strong>{{.Summary.Core.WorkMatches}}</strong>
+            </a>
+            <a class="review-hub-subqueue-link{{if eq .Summary.Core.SeriesSuggestions 0}} is-zero{{end}}" href="/admin/work-review?tab=series">
+              <span>系列建议</span><strong>{{.Summary.Core.SeriesSuggestions}}</strong>
+            </a>
+          </div>
+
+          <div class="review-hub-card-foot">
+            <div class="review-hub-shortcut-row">
+              {{if gt .Summary.WorkAIRecommended 0}}
+              <a class="review-hub-shortcut-chip" href="/admin/work-review?tab={{.WorkAIRecommendedTab}}&amp;ai=recommended">{{.WorkAIRecommendedLabel}}</a>
+              {{end}}
+              {{if gt .Summary.WorkAIReject 0}}
+              <a class="review-hub-shortcut-chip" href="/admin/work-review?tab={{.WorkAIRejectTab}}&amp;ai=reject">{{.WorkAIRejectLabel}}</a>
+              {{end}}
+              {{if eq .Summary.Core.WorkTotal 0}}
+              <span class="review-hub-sig is-ok">当前无待审作品关联</span>
+              {{end}}
+            </div>
+            <a href="/admin/work-review?tab={{.WorkReviewDefaultTab}}" class="button-link {{if gt .Summary.Core.WorkTotal 0}}secondary-button{{else}}match-ghost-btn{{end}} compact-button">
+              <span>{{if gt .Summary.Core.WorkTotal 0}}进入作品关联工作台{{else}}查看工作台{{end}}</span>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+            </a>
+          </div>
+        </article>
+
+        <!-- Queue 2: 艺术家身份与冲突 -->
+        <article class="review-hub-card{{if eq .Summary.Core.ArtistIdentity 0}} is-empty{{end}}">
+          <div class="review-hub-card-top">
+            <div class="review-hub-card-title-group">
+              <span class="review-hub-card-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-matches"></use></svg></span>
+              <div>
+                <h3>艺术家身份与冲突</h3>
+                <p class="review-hub-card-desc">MusicBrainz / Last.fm 候选消歧与同 MBID 重复艺人合并。</p>
+              </div>
+            </div>
+            <span class="review-hub-num{{if eq .Summary.Core.ArtistIdentity 0}} is-zero{{end}}">{{.Summary.Core.ArtistIdentity}}</span>
+          </div>
+
+          <div class="review-hub-signal-row">
+            {{if gt .Summary.IdentityConflictCount 0}}<span class="review-hub-sig is-warn">存在身份冲突 {{.Summary.IdentityConflictCount}}</span>{{end}}
+            {{if gt .Summary.IdentityAIAcceptCount 0}}<span class="review-hub-sig is-accent">AI 推荐采纳 {{.Summary.IdentityAIAcceptCount}}</span>{{end}}
+            {{if gt .Summary.IdentityAIRejectCount 0}}<span class="review-hub-sig">AI 建议拒绝 {{.Summary.IdentityAIRejectCount}}</span>{{end}}
+            {{if gt .IdentityUncertainCount 0}}<span class="review-hub-sig">不确定 / 未评估 {{.IdentityUncertainCount}}</span>{{end}}
+            {{if eq .Summary.Core.ArtistIdentity 0}}<span class="review-hub-sig is-ok">已清空</span>{{end}}
+          </div>
+
+          <div class="review-hub-card-foot">
+            <div class="review-hub-shortcut-row">
+              {{if gt .Summary.IdentityConflictCount 0}}
+              <a class="review-hub-shortcut-chip" href="/admin/matches?tab=identity&amp;ai=conflict">仅看冲突 ({{.Summary.IdentityConflictCount}})</a>
+              {{end}}
+              {{if gt .Summary.IdentityAIAcceptCount 0}}
+              <a class="review-hub-shortcut-chip" href="/admin/matches?tab=identity&amp;ai=accept">仅看 AI 推荐 ({{.Summary.IdentityAIAcceptCount}})</a>
+              {{end}}
+            </div>
+            <a href="/admin/matches?tab=identity" class="button-link {{if gt .Summary.Core.ArtistIdentity 0}}secondary-button{{else}}match-ghost-btn{{end}} compact-button">
+              <span>进入待审身份</span>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+            </a>
+          </div>
+        </article>
+
+        <!-- Queue 3: 复合署名拆分 -->
+        <article class="review-hub-card{{if eq .Summary.Core.CreditSplits 0}} is-empty{{end}}">
+          <div class="review-hub-card-top">
+            <div class="review-hub-card-title-group">
+              <span class="review-hub-card-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-credits"></use></svg></span>
+              <div>
+                <h3>复合署名拆分</h3>
+                <p class="review-hub-card-desc">疑似合作署名需拆分为独立艺人，或确认为单一组合放行匹配。</p>
+              </div>
+            </div>
+            <span class="review-hub-num{{if eq .Summary.Core.CreditSplits 0}} is-zero{{end}}">{{.Summary.Core.CreditSplits}}</span>
+          </div>
+
+          <div class="review-hub-signal-row">
+            {{if gt .Summary.CreditHighConfidenceCount 0}}<span class="review-hub-sig is-accent">≥92% 高置信可批拆 {{.Summary.CreditHighConfidenceCount}}</span>{{end}}
+            {{if gt .CreditManualCount 0}}<span class="review-hub-sig">待微调 / 待评估 {{.CreditManualCount}}</span>{{end}}
+            {{if gt .Summary.CreditSingleUnitCount 0}}<span class="review-hub-sig">AI 判定单一组合 {{.Summary.CreditSingleUnitCount}}</span>{{end}}
+            {{if eq .Summary.Core.CreditSplits 0}}<span class="review-hub-sig is-ok">已清空</span>{{end}}
+          </div>
+
+          <div class="review-hub-card-foot">
+            <span class="review-hub-foot-hint">拆分跨重扫持久保留，可随时在歌手页调整</span>
+            <a href="/admin/matches?tab=credits" class="button-link {{if gt .Summary.Core.CreditSplits 0}}secondary-button{{else}}match-ghost-btn{{end}} compact-button">
+              <span>进入复合署名</span>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+            </a>
+          </div>
+        </article>
+
+        <!-- Queue 4: 待审头像 -->
+        <article class="review-hub-card{{if eq .Summary.Core.ArtistAvatars 0}} is-empty{{end}}">
+          <div class="review-hub-card-top">
+            <div class="review-hub-card-title-group">
+              <span class="review-hub-card-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-image"></use></svg></span>
+              <div>
+                <h3>待审头像</h3>
+                <p class="review-hub-card-desc">视觉质检疑点与联网搜得新图对比，支持多选批量找图、保留或清空。</p>
+              </div>
+            </div>
+            <span class="review-hub-num{{if eq .Summary.Core.ArtistAvatars 0}} is-zero{{end}}">{{.Summary.Core.ArtistAvatars}}</span>
+          </div>
+
+          {{if .Summary.AvatarPreviewCandidates}}
+          <div class="review-hub-avatar-strip" aria-label="待审头像预览">
+            {{range .Summary.AvatarPreviewCandidates}}
+            <a class="review-hub-avatar-pair" href="/admin/matches?tab=avatars{{if ne .Kind "audit_review"}}&amp;filter=replacement{{end}}" title="{{.ArtistName}}{{if .Reason}}：{{.Reason}}{{end}}">
+              {{if and (ne .Kind "audit_review") .CurrentImageURL}}
+              <img class="review-hub-avatar-thumb" src="{{thumb .CurrentImageURL 64}}" alt="" width="28" height="28" loading="lazy" decoding="async">
+              <span class="review-hub-avatar-arrow" aria-hidden="true">→</span>
+              <img class="review-hub-avatar-thumb" src="/admin/matches/images/candidates/{{.ID}}/preview" alt="" width="28" height="28" loading="lazy" decoding="async">
+              {{else if .CurrentImageURL}}
+              <img class="review-hub-avatar-thumb" src="{{thumb .CurrentImageURL 64}}" alt="" width="28" height="28" loading="lazy" decoding="async">
+              {{else}}
+              <img class="review-hub-avatar-thumb" src="/admin/matches/images/candidates/{{.ID}}/preview" alt="" width="28" height="28" loading="lazy" decoding="async">
+              {{end}}
+              <span class="review-hub-avatar-name">{{.ArtistName}}</span>
+            </a>
+            {{end}}
+          </div>
+          {{end}}
+
+          <div class="review-hub-signal-row">
+            {{if gt .Summary.AvatarReplacementCount 0}}<span class="review-hub-sig is-accent">新图待对比 {{.Summary.AvatarReplacementCount}}</span>{{end}}
+            {{if gt .Summary.AvatarAuditReviewCount 0}}<span class="review-hub-sig">AI 审查疑点 {{.Summary.AvatarAuditReviewCount}}</span>{{end}}
+            {{if gt .Summary.AvatarFailedSearchCount 0}}<span class="review-hub-sig is-danger">搜图失败 {{.Summary.AvatarFailedSearchCount}}</span>{{end}}
+            {{if eq .Summary.Core.ArtistAvatars 0}}<span class="review-hub-sig is-ok">已清空</span>{{end}}
+          </div>
+
+          <div class="review-hub-card-foot">
+            <div class="review-hub-shortcut-row">
+              {{if gt .Summary.AvatarReplacementCount 0}}
+              <a class="review-hub-shortcut-chip" href="/admin/matches?tab=avatars&amp;filter=replacement">仅看新图对比 ({{.Summary.AvatarReplacementCount}})</a>
+              {{end}}
+              {{if gt .Summary.AvatarFailedSearchCount 0}}
+              <a class="review-hub-shortcut-chip" href="/admin/matches?tab=avatars&amp;filter=failed">搜图失败 ({{.Summary.AvatarFailedSearchCount}})</a>
+              {{end}}
+            </div>
+            <a href="/admin/matches?tab=avatars" class="button-link {{if gt .Summary.Core.ArtistAvatars 0}}secondary-button{{else}}match-ghost-btn{{end}} compact-button">
+              <span>进入待审头像</span>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+            </a>
+          </div>
+        </article>
+
+        <!-- Queue 5: 中文别名补全 -->
+        <article class="review-hub-card{{if eq .Summary.Core.ArtistAliases 0}} is-empty{{end}}">
+          <div class="review-hub-card-top">
+            <div class="review-hub-card-title-group">
+              <span class="review-hub-card-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-lang"></use></svg></span>
+              <div>
+                <h3>中文别名补全</h3>
+                <p class="review-hub-card-desc">联网补全过程中依据不足或存在译名来源冲突的候选别名。</p>
+              </div>
+            </div>
+            <span class="review-hub-num{{if eq .Summary.Core.ArtistAliases 0}} is-zero{{end}}">{{.Summary.Core.ArtistAliases}}</span>
+          </div>
+
+          <div class="review-hub-signal-row">
+            {{if gt .Summary.Core.ArtistAliases 0}}
+            <span class="review-hub-sig">来源冲突 / 依据不足 {{.Summary.Core.ArtistAliases}}</span>
+            {{else}}
+            <span class="review-hub-sig is-ok">已清空</span>
+            {{end}}
+          </div>
+
+          <div class="review-hub-card-foot">
+            <span class="review-hub-foot-hint">接受后仅影响搜索别名，不改动歌手展示名</span>
+            <a href="/admin/artist-aliases" class="button-link {{if gt .Summary.Core.ArtistAliases 0}}secondary-button{{else}}match-ghost-btn{{end}} compact-button">
+              <span>进入中文别名</span>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+            </a>
+          </div>
+        </article>
+      </div>
+      {{end}}
+    </section>
+
+    <!-- Ring 2: 发现与入库确认 -->
+    <section class="review-hub-section" aria-labelledby="review-hub-ring2-heading">
+      <div class="review-hub-section-head">
+        <div class="review-hub-section-left">
+          <h2 id="review-hub-ring2-heading">发现与入库确认</h2>
+          <span class="review-hub-section-count">{{.Ring2Total}} 项</span>
+        </div>
+        <span class="review-hub-section-note">按需逛「发现新音乐」或跟踪下载时处理，不计入核心审核角标</span>
+      </div>
+
+      <div class="review-hub-tier2-grid">
+        <div class="review-hub-tier2-cell">
+          <div>
+            <div class="review-hub-tier2-top">
+              <h3>发现 · 待确认对应</h3>
+              {{if .Summary.DiscoveryRGReady}}
+              <span class="review-hub-tier2-count{{if eq .Summary.DiscoveryMappingCount 0}} is-zero{{end}}">{{.Summary.DiscoveryMappingCount}}</span>
+              {{else}}
+              <span class="review-hub-tier2-count is-zero">—</span>
+              {{end}}
+            </div>
+            <p class="review-hub-tier2-desc">
+              {{if .Summary.DiscoveryRGReady}}Bangumi 关联音乐条目需确认 MusicBrainz 发行组后方可搜种获取。{{else}}发行组身份尚未就绪，重建后可核对 Bangumi 与 MusicBrainz 对应。{{end}}
+            </p>
+          </div>
+          {{if .Summary.DiscoveryRGReady}}
+          <a class="review-hub-tier2-link" href="/admin/discover?mode=gapfill&amp;filter=mapping">
+            <span>前往发现页筛选</span>
+            <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+          </a>
+          {{else}}
+          <a class="review-hub-tier2-link" href="/admin">
+            <span>前往控制台重建身份</span>
+            <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+          </a>
+          {{end}}
+        </div>
+
+        <div class="review-hub-tier2-cell">
+          <div>
+            <div class="review-hub-tier2-top">
+              <h3>发现 · 可能已有</h3>
+              {{if .Summary.DiscoveryRGReady}}
+              <span class="review-hub-tier2-count{{if eq .Summary.DiscoveryPossibleCount 0}} is-zero{{end}}">{{.Summary.DiscoveryPossibleCount}}</span>
+              {{else}}
+              <span class="review-hub-tier2-count is-zero">—</span>
+              {{end}}
+            </div>
+            <p class="review-hub-tier2-desc">
+              {{if .Summary.DiscoveryRGReady}}推荐发行与本地专辑高度相似，人工对比确认「是同一发行」或「不是」。{{else}}依赖发行组身份重建，未就绪期间不影响每日发掘与获取异常跟踪。{{end}}
+            </p>
+          </div>
+          {{if .Summary.DiscoveryRGReady}}
+          <a class="review-hub-tier2-link" href="/admin/discover?mode=gapfill&amp;filter=possible">
+            <span>前往本地对比</span>
+            <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+          </a>
+          {{else}}
+          <a class="review-hub-tier2-link" href="/admin">
+            <span>查看重建进度</span>
+            <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+          </a>
+          {{end}}
+        </div>
+
+        <div class="review-hub-tier2-cell">
+          <div>
+            <div class="review-hub-tier2-top">
+              <h3>获取任务异常</h3>
+              <span class="review-hub-tier2-count{{if gt .Summary.AcquisitionAttentionCount 0}} is-warn{{else}} is-zero{{end}}">{{.Summary.AcquisitionAttentionCount}}</span>
+            </div>
+            <p class="review-hub-tier2-desc">
+              {{if gt .Summary.AcquisitionAttentionCount 0}}{{if .Summary.AcquisitionAttentionSample}}{{.Summary.AcquisitionAttentionSample}}：{{end}}下载完成或执行过程中需人工介入关联本地专辑或检查状态。{{else}}当前所有获取与做种跟踪任务均无异常。{{end}}
+            </p>
+          </div>
+          <a class="review-hub-tier2-link" href="/admin/discover?mode=acquiring">
+            <span>查看获取中任务</span>
+            <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Ring 3: 曲库整理与运维提醒（全部健康时自动隐藏） -->
+    {{if .OpsItems}}
+    <section class="review-hub-section" id="review-hub-ops" aria-labelledby="review-hub-ring3-heading">
+      <div class="review-hub-section-head">
+        <div class="review-hub-section-left">
+          <h2 id="review-hub-ring3-heading">曲库整理与运维提醒</h2>
+          <span class="review-hub-section-count">{{len .OpsItems}} 类提醒</span>
+        </div>
+        <span class="review-hub-section-note">仅在存在异常或无引用作品时展示，全部健康时自动隐藏</span>
+      </div>
+      <div class="review-hub-panel">
+        <div class="review-hub-ops-list">
+          {{range .OpsItems}}
+          <div class="review-hub-ops-row">
+            <div class="review-hub-ops-left">
+              <span class="review-hub-ops-dot{{if eq .Tone "danger"}} is-danger{{end}}" aria-hidden="true"></span>
+              <div class="review-hub-ops-copy">
+                <span class="review-hub-ops-title">{{.Title}}</span>
+                <span class="review-hub-ops-sub">{{.Subtitle}}</span>
+              </div>
+            </div>
+            <a href="{{.URL}}" class="button-link secondary-button compact-button">{{.ActionLabel}}</a>
+          </div>
+          {{end}}
+        </div>
+      </div>
+    </section>
+    {{end}}
+  </main>
+</body>
+</html>

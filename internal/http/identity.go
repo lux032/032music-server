@@ -129,8 +129,9 @@ type identityPageData struct {
 	TracksArePopular                       bool
 	Review                                                   []matchReviewItem
 	CreditCorrectionReview                                   []matchReviewItem
-	ReviewTotal, ReviewLimit, ReviewOffset                   int
+	ReviewTotal, ReviewTabTotal, ReviewLimit, ReviewOffset   int
 	ReviewPage                                               int
+	ReviewBuckets                                            storage.ArtistReviewBucketCounts
 	CreditReviewTotal, CreditReviewLimit, CreditReviewOffset int
 	CreditReviewPage                                         int
 	CreditHighConfidenceCount                                int
@@ -147,8 +148,10 @@ type identityPageData struct {
 	AIReviewEnabled bool
 	ActiveAIRun     *storage.AIReviewRun
 	LastAIRun       *storage.AIReviewRun
-	AIApplied       []storage.AIReviewAppliedItem
-	MatchTab        string
+	AIApplied           []storage.AIReviewAppliedItem
+	MatchTab            string
+	InitialAIFilter     string
+	InitialAvatarFilter string
 
 	ProfileCreditRoles  []storage.CreditRoleCount
 	ProfileCreditTracks []storage.Track
@@ -168,6 +171,12 @@ func (d identityPageData) TabReturnTo(tab string) string {
 	}
 	q := u.Query()
 	q.Del("notice")
+	if tab != "identity" {
+		q.Del("ai")
+	}
+	if tab != "avatars" {
+		q.Del("filter")
+	}
 	if tab == "identity" && q.Get("runsPage") == "" && q.Get("creditsPage") == "" {
 		q.Del("tab")
 	} else if tab != "" {
@@ -215,43 +224,19 @@ func (d identityPageData) BioCoveragePercent() int {
 }
 
 func (d identityPageData) ReviewAcceptCount() int {
-	n := 0
-	for _, item := range d.Review {
-		if item.AIFilterBucket() == "accept" {
-			n++
-		}
-	}
-	return n
+	return d.ReviewBuckets.Accept
 }
 
 func (d identityPageData) ReviewRejectCount() int {
-	n := 0
-	for _, item := range d.Review {
-		if item.AIFilterBucket() == "reject" {
-			n++
-		}
-	}
-	return n
+	return d.ReviewBuckets.Reject
 }
 
 func (d identityPageData) ReviewUncertainCount() int {
-	n := 0
-	for _, item := range d.Review {
-		if item.AIFilterBucket() == "uncertain" {
-			n++
-		}
-	}
-	return n
+	return d.ReviewBuckets.Uncertain
 }
 
 func (d identityPageData) ReviewConflictCount() int {
-	n := 0
-	for _, item := range d.Review {
-		if item.HasConflict() {
-			n++
-		}
-	}
-	return n
+	return d.ReviewBuckets.Conflict
 }
 
 func (a *App) identityBase(r *http.Request, section string) identityPageData {
@@ -978,6 +963,18 @@ func (a *App) handleMatchReview(w http.ResponseWriter, r *http.Request) {
 			data.MatchTab = "identity"
 		}
 	}
+	switch aiFilter := strings.TrimSpace(r.URL.Query().Get("ai")); aiFilter {
+	case "accept", "reject", "uncertain", "conflict":
+		data.InitialAIFilter = aiFilter
+	default:
+		data.InitialAIFilter = "all"
+	}
+	switch avatarFilter := strings.TrimSpace(r.URL.Query().Get("filter")); avatarFilter {
+	case "unsearched", "queued", "not_found", "replacement", "failed":
+		data.InitialAvatarFilter = avatarFilter
+	default:
+		data.InitialAvatarFilter = "all"
+	}
 	runsOffset := (data.ArtistRunsPage - 1) * data.ArtistRunsLimit
 	if runs, count, err := a.store.ListDurableArtistRuns(r.Context(), data.ArtistRunsLimit, runsOffset); err == nil {
 		data.ArtistRunsTotal = count
@@ -1015,7 +1012,8 @@ func (a *App) handleMatchReview(w http.ResponseWriter, r *http.Request) {
 	}
 	const reviewPageSize = 50
 	reviewQuery := r.URL.Query().Get("q")
-	identityPage, creditsPageData, err := a.store.PendingArtistReviewSplitPages(r.Context(), storage.ArtistReviewFilter{Query: reviewQuery, Source: source, Limit: reviewPageSize, Offset: (pageNumber - 1) * reviewPageSize}, reviewPageSize, (creditsPage-1)*reviewPageSize)
+	reviewFilter := storage.ArtistReviewFilter{Query: reviewQuery, Source: source, AIFilter: data.InitialAIFilter, Limit: reviewPageSize, Offset: (pageNumber - 1) * reviewPageSize}
+	identityPage, creditsPageData, err := a.store.PendingArtistReviewSplitPages(r.Context(), reviewFilter, reviewPageSize, (creditsPage-1)*reviewPageSize)
 	if err != nil {
 		http.Error(w, "加载艺术家审核失败", 500)
 		return
@@ -1032,13 +1030,15 @@ func (a *App) handleMatchReview(w http.ResponseWriter, r *http.Request) {
 		needRefetch = true
 	}
 	if needRefetch {
-		identityPage, creditsPageData, err = a.store.PendingArtistReviewSplitPages(r.Context(), storage.ArtistReviewFilter{Query: reviewQuery, Source: source, Limit: reviewPageSize, Offset: (pageNumber - 1) * reviewPageSize}, reviewPageSize, (creditsPage-1)*reviewPageSize)
+		reviewFilter.Offset = (pageNumber - 1) * reviewPageSize
+		identityPage, creditsPageData, err = a.store.PendingArtistReviewSplitPages(r.Context(), reviewFilter, reviewPageSize, (creditsPage-1)*reviewPageSize)
 		if err != nil {
 			http.Error(w, "加载艺术家审核失败", 500)
 			return
 		}
 	}
-	data.ReviewTotal, data.ReviewLimit, data.ReviewOffset = identityPage.Total, identityPage.Limit, identityPage.Offset
+	data.ReviewTotal, data.ReviewTabTotal, data.ReviewLimit, data.ReviewOffset = identityPage.Total, identityPage.UnfilteredTotal, identityPage.Limit, identityPage.Offset
+	data.ReviewBuckets = identityPage.Buckets
 	data.ReviewPage = pageNumber
 	data.CreditReviewTotal, data.CreditReviewLimit, data.CreditReviewOffset = creditsPageData.Total, creditsPageData.Limit, creditsPageData.Offset
 	data.CreditReviewPage = creditsPage
@@ -1112,24 +1112,48 @@ func (a *App) handleMatchReview(w http.ResponseWriter, r *http.Request) {
 	} else {
 		a.logger.Error("matches artist image audit actions", "error", actErr)
 	}
-	const artistImageCandidateLimit = 30
-	if cands, candErr := a.store.PendingArtistImageCandidates(r.Context(), artistImageCandidateLimit); candErr == nil {
-		data.ImageBackfill.PendingCandidates = cands
-		data.ImageBackfill.PendingCount = len(cands)
-		if len(cands) == artistImageCandidateLimit {
-			if count, err := a.store.PendingArtistImageCandidateCount(r.Context()); err == nil {
-				data.ImageBackfill.PendingCount = max(count, len(cands))
-			} else {
-				a.logger.Error("matches pending artist image count", "error", err)
-			}
-		}
-	} else {
-		a.logger.Error("matches pending artist image candidates", "error", candErr)
-	}
 	if a.enrichment != nil {
 		data.ImageBackfill.SearchQueue = a.enrichment.ArtistImageSearchQueueSnapshot()
 	} else {
 		data.ImageBackfill.SearchQueue = enrichment.ArtistImageSearchQueueSnapshot{Status: "idle"}
+	}
+	const artistImageCandidateLimit = 30
+	if count, err := a.store.PendingArtistImageCandidateCount(r.Context()); err == nil {
+		data.ImageBackfill.PendingCount = count
+	} else {
+		a.logger.Error("matches pending artist image count", "error", err)
+	}
+	var cands []storage.ArtistImageCandidate
+	var candErr error
+	if data.ImageBackfill.PendingCount > artistImageCandidateLimit && data.InitialAvatarFilter != "all" {
+		var queuedIDs []int64
+		if data.InitialAvatarFilter == "queued" && data.ImageBackfill.SearchQueue.Status == "running" {
+			seen := map[int64]bool{}
+			if cid := data.ImageBackfill.SearchQueue.CurrentID; cid > 0 {
+				queuedIDs = append(queuedIDs, cid)
+				seen[cid] = true
+			}
+			for cid := range data.ImageBackfill.SearchQueue.QueuedPositions {
+				if cid > 0 && !seen[cid] {
+					queuedIDs = append(queuedIDs, cid)
+					seen[cid] = true
+				}
+			}
+		}
+		cands, candErr = a.store.PendingArtistImageCandidatesFiltered(r.Context(), data.InitialAvatarFilter, queuedIDs, artistImageCandidateLimit)
+		if candErr == nil {
+			data.ImageBackfill.ServerFiltered = true
+		}
+	} else {
+		cands, candErr = a.store.PendingArtistImageCandidates(r.Context(), artistImageCandidateLimit)
+	}
+	if candErr == nil {
+		data.ImageBackfill.PendingCandidates = cands
+		if len(cands) > data.ImageBackfill.PendingCount {
+			data.ImageBackfill.PendingCount = len(cands)
+		}
+	} else {
+		a.logger.Error("matches pending artist image candidates", "error", candErr)
 	}
 	// 歌手简介补全区块：统计只读 DB；失败只记日志，页面其余部分照常渲染。
 	if a.enrichment != nil {

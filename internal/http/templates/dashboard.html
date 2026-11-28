@@ -155,13 +155,17 @@
             <span class="section-rule" aria-hidden="true"></span>
           </div>
           <div class="hub-grid">
+            <a class="hub-tile" href="/admin/review">
+              <span class="hub-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-inbox"></use></svg></span>
+              <div><strong>待审总览</strong><span>{{if not .ReviewCountsLoaded}}待审统计暂时不可用 · 点击进入待审总览{{else if .PendingReviewCount}}共 {{.PendingReviewCount}} 项核心待审 · 快捷批处理与分流清零{{else}}核心内容审核已全部清零 · 查看发现与运维提醒{{end}}</span></div>
+            </a>
             <a class="hub-tile" href="/admin/work-review">
               <span class="hub-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-works"></use></svg></span>
-              <div><strong>作品关联审核</strong><span>{{if .PendingReviewCount}}有 {{.PendingReviewCount}} 条待审候选（Bangumi 专辑/曲目/系列）{{else}}当前无待审候选 · 查看历史与系列建议{{end}}</span></div>
+              <div><strong>作品关联审核</strong><span>{{if not .ReviewCountsLoaded}}集中审核来自 Bangumi 的专辑、曲目、作品对齐与系列建议{{else if .ReviewCounts.WorkTotal}}有 {{.ReviewCounts.WorkTotal}} 条待审候选（专辑/曲目/作品/系列）{{else}}当前无待审候选 · 查看历史与系列建议{{end}}</span></div>
             </a>
             <a class="hub-tile" href="/admin/matches">
               <span class="hub-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-matches"></use></svg></span>
-              <div><strong>艺术家与身份审核</strong><span>MusicBrainz 身份匹配、复合署名拆分与待审头像</span></div>
+              <div><strong>艺术家与身份审核</strong><span>{{if .ReviewCounts.ArtistMatchesTotal}}有 {{.ReviewCounts.ArtistMatchesTotal}} 项待审（身份 {{.ReviewCounts.ArtistIdentity}} · 署名 {{.ReviewCounts.CreditSplits}} · 头像 {{.ReviewCounts.ArtistAvatars}}）{{else}}MusicBrainz 身份匹配、复合署名拆分与待审头像{{end}}</span></div>
             </a>
             <a class="hub-tile" href="/admin/enrichment">
               <span class="hub-ic"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-enrichment"></use></svg></span>
@@ -182,7 +186,7 @@
           </div>
           <nav class="chip-row hub-shortcuts" aria-label="更多后台任务">
             <a class="chip" href="/admin/artist-aliases">
-              <strong>中文别名补全</strong><span>存量手动匹配，新歌手自动补全与来源审核</span>
+              <strong>中文别名补全</strong><span>{{if .ReviewCounts.ArtistAliases}}有 {{.ReviewCounts.ArtistAliases}} 条待审名称 · 来源核对与补全{{else}}存量手动匹配，新歌手自动补全与来源审核{{end}}</span>
             </a>
             <a class="chip" href="/admin/ai-tagging" id="ai-tagging-card">
               <strong>AI 打标</strong><span id="at-summary">{{.AITagging.SummaryText}}</span>

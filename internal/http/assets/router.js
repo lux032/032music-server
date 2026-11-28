@@ -325,17 +325,29 @@ import { updateTrackRowsUI } from './player-bar.js';
     if (incomingCsrfField) {
       document.querySelectorAll('.sidebar input[name="csrfToken"]').forEach((field) => { field.value = incomingCsrfField.value; });
     }
-    const incomingBadge = doc.querySelector('.sidebar a[data-nav="work-review"] .nav-badge');
-    document.querySelectorAll('.sidebar a[data-nav="work-review"], .sidebar-more-sheet a[data-nav="work-review"], #sidebar-admin-entry').forEach((link) => {
-      const existing = link.querySelector('.nav-badge');
-      if (incomingBadge && incomingBadge.textContent.trim()) {
+    const incomingBadges = new Map();
+    doc.querySelectorAll('[data-badge-key]').forEach((badge) => {
+      const key = badge.getAttribute('data-badge-key');
+      const text = badge.textContent ? badge.textContent.trim() : '';
+      if (key && text && !incomingBadges.has(key)) {
+        incomingBadges.set(key, text);
+      }
+    });
+    document.querySelectorAll('[data-badge-slot]').forEach((slot) => {
+      const key = slot.getAttribute('data-badge-slot');
+      if (!key) return;
+      const nextText = incomingBadges.get(key) || '';
+      const existing = slot.querySelector('.nav-badge');
+      if (nextText) {
         if (existing) {
-          existing.textContent = incomingBadge.textContent;
+          existing.textContent = nextText;
+          existing.setAttribute('data-badge-key', key);
         } else {
           const span = document.createElement('span');
+          span.setAttribute('data-badge-key', key);
           span.className = 'nav-badge';
-          span.textContent = incomingBadge.textContent;
-          link.appendChild(span);
+          span.textContent = nextText;
+          slot.appendChild(span);
         }
       } else if (existing) {
         existing.remove();

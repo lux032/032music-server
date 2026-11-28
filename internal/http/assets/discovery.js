@@ -11,10 +11,12 @@
     const { signal } = controller;
 
     const rgBlocked = root.dataset.rgBlocked === '1';
-    const urlMode = new URLSearchParams(window.location.search).get('mode');
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlMode = urlParams.get('mode');
+    const urlFilter = urlParams.get('filter');
     let topMode = ['daily', 'gapfill', 'acquiring'].includes(urlMode) ? urlMode : (root.dataset.defaultMode || 'gapfill');
     let tab = topMode === 'acquiring' ? 'acquiring' : 'recommended';
-    let filter = 'all';
+    let filter = topMode === 'gapfill' && ['all', 'artist', 'work', 'possible', 'mapping'].includes(urlFilter) ? urlFilter : 'all';
     let dailyView = 'briefing';
     let dailyLane = 'all';
 
@@ -1344,7 +1346,7 @@
     syncTopModeUI();
     if (topMode === 'daily') {
       loadDailyStatus().then(() => loadDailyView()).catch(e => announce(e.message));
-    } else if (topMode === 'acquiring') {
+    } else if (topMode === 'acquiring' || (topMode === 'gapfill' && filter !== 'all' && !rgBlocked)) {
       load().catch(e => announce(e.message));
     }
     if (!rgBlocked) poll();

@@ -34,7 +34,7 @@
       <form method="post" action="/admin/artist-aliases/candidates/{{.ID}}/reject"><input type="hidden" name="csrfToken" value="{{$.CSRFToken}}"><button class="secondary-button" type="submit" aria-label="拒绝 {{.Name}} 的别名 {{.Value}}">拒绝此名称</button></form>
      {{end}}
     </article>
-   {{else}}<p class="result-count">{{if eq .Filter "pending"}}暂无待审核名称。任务运行后，依据不足或来源冲突的结果会显示在这里。{{else}}暂无此状态的名称。{{end}}</p>{{end}}
+   {{else}}{{if eq .Filter "pending"}}<div class="zero-state"><strong>暂无待审核名称</strong><span>任务运行后，依据不足或来源冲突的结果会显示在这里。</span>{{if eq .Stats.Pending 0}}{{template "review-relay-actions" (.ReviewRelayFor "artist-aliases" .Stats.Pending)}}{{end}}</div>{{else}}<p class="result-count">暂无此状态的名称。</p>{{end}}{{end}}
    <p class="field-hint">最多显示最近 100 个结果。人工拒绝或删除的名称不会被自动加回；歌手的展示名和外部身份保持不变。</p>
   </section>
   <section class="card feature-card" aria-labelledby="alias-history-heading"><h2 id="alias-history-heading">任务记录与用量</h2>

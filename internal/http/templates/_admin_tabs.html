@@ -1,13 +1,13 @@
 {{define "artist-review-cross-tabs"}}
-<a href="/admin/artist-aliases" class="admin-tab{{if eq .Nav "artist-aliases"}} active{{end}}"{{if eq .Nav "artist-aliases"}} aria-current="page"{{end}}>中文别名补全</a>
+<a href="/admin/artist-aliases" class="admin-tab{{if eq .Nav "artist-aliases"}} active{{end}}"{{if eq .Nav "artist-aliases"}} aria-current="page"{{end}}><span>中文别名补全</span><span class="match-tab-count">{{.ReviewCounts.ArtistAliases}}</span></a>
 <a href="/admin/merges" class="admin-tab{{if eq .Nav "merges"}} active{{end}}"{{if eq .Nav "merges"}} aria-current="page"{{end}}>合并历史与回退</a>
 {{end}}
 
 {{define "artist-review-route-tabs"}}
 <nav class="admin-tabs" aria-label="艺术家与身份审核">
-  <a class="admin-tab" href="/admin/matches?tab=identity">待审身份</a>
-  <a class="admin-tab" href="/admin/matches?tab=credits">复合署名</a>
-  <a class="admin-tab" href="/admin/matches?tab=avatars">待审头像</a>
+  <a class="admin-tab" href="/admin/matches?tab=identity"><span>待审身份</span><span class="match-tab-count">{{.ReviewCounts.ArtistIdentity}}</span></a>
+  <a class="admin-tab" href="/admin/matches?tab=credits"><span>复合署名</span><span class="match-tab-count">{{.ReviewCounts.CreditSplits}}</span></a>
+  <a class="admin-tab" href="/admin/matches?tab=avatars"><span>待审头像</span><span class="match-tab-count">{{.ReviewCounts.ArtistAvatars}}</span></a>
   {{template "artist-review-cross-tabs" .}}
   <a class="admin-tab" href="/admin/matches?tab=tasks">任务与补全</a>
 </nav>
@@ -29,4 +29,22 @@
   </div>
   <ul class="chip-row" data-artist-task-list></ul>
 </section>
+{{end}}
+
+{{define "review-relay-actions"}}
+{{if .Next}}
+<p class="review-relay-hint" data-review-relay-hint>当前队列已清空，还有 {{.OtherRemaining}} 项核心待审</p>
+<div class="review-relay-actions" data-review-relay>
+  <a href="{{.Next.URL}}" class="button-link primary-button compact-button" data-review-next-queue="{{.Next.Key}}">下一待审队列：{{.Next.Label}} ({{.Next.Count}}) →</a>
+  <a href="/admin/review" class="button-link secondary-button compact-button">返回待审总览</a>
+</div>
+{{else if .AllClear}}
+<div class="review-relay-actions" data-review-relay>
+  <a href="/admin/review" class="button-link secondary-button compact-button">已全部清零 · 返回待审总览</a>
+</div>
+{{else}}
+<div class="review-relay-actions" data-review-relay>
+  <a href="/admin/review" class="button-link secondary-button compact-button">返回待审总览</a>
+</div>
+{{end}}
 {{end}}

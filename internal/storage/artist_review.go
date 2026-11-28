@@ -10,8 +10,14 @@ import (
 )
 
 type ArtistReviewFilter struct {
-	Query, Source string
-	Limit, Offset int
+	Query, Source, AIFilter string
+	Limit, Offset           int
+}
+type ArtistReviewBucketCounts struct {
+	Accept    int
+	Reject    int
+	Uncertain int
+	Conflict  int
 }
 type ArtistReviewItem struct {
 	Artist                Artist
@@ -45,6 +51,8 @@ func candidateExternalURL(source, externalID, mbid, displayName, rawPageURL stri
 type ArtistReviewPage struct {
 	Items                []ArtistReviewItem
 	Total, Limit, Offset int
+	UnfilteredTotal      int
+	Buckets              ArtistReviewBucketCounts
 }
 
 const artistInheritedProfilesCTE = `WITH RECURSIVE
@@ -147,6 +155,278 @@ func (s *Store) PendingArtistReviewPage(ctx context.Context, f ArtistReviewFilte
 	return page, nil
 }
 
+// pendingArtistReviewSplitIDs classifies all pending artist-review IDs into
+// regular identity-review artists and composite-credit artists using the exact
+// rules shared by the matches workbench and the review hub summary.
+func (s *Store) pendingArtistReviewSplitIDs(ctx context.Context, source, query string, ordered bool) (identityIDs, creditIDs []int64, err error) {
+	// Load exemptions before opening the candidate cursor so single-connection
+	// SQLite pools never deadlock waiting on a second connection.
+	exempt, err := compositeExemptArtistIDs(ctx, s.db)
+	if err != nil {
+		return nil, nil, err
+	}
+	q := strings.TrimSpace(query)
+	orderClause := ""
+	if ordered {
+		orderClause = ` ORDER BY COALESCE(ar.user_display_name,ar.display_name),ar.id`
+	}
+	// Drive from indexed artist_match_candidates(status, artist_id, source)
+	// instead of scanning the entire artists table when few candidates exist.
+	rows, err := s.db.QueryContext(ctx, artistInheritedProfilesCTE+`SELECT DISTINCT ar.id,COALESCE(ar.user_display_name,ar.display_name)
+		FROM artist_match_candidates c
+		JOIN artists ar ON ar.id=c.artist_id
+		WHERE c.status='candidate'
+		  AND (?='' OR c.source=?)
+		  AND ar.merged_into_artist_id IS NULL
+		  AND NOT EXISTS(SELECT 1 FROM ai_review_decisions d WHERE d.target_kind='artist_match' AND d.target_id=ar.id AND d.applied=1 AND d.reverted=0)
+		  AND (?='' OR instr(lower(COALESCE(ar.user_display_name,ar.display_name)),lower(?))>0)
+		  AND `+artistCandidateUnmatchedSQL+orderClause, source, source, q, q)
+	if err != nil {
+		return nil, nil, err
+	}
+	type namedID struct {
+		id   int64
+		name string
+	}
+	var creditEntries []namedID
+	creditSeen := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		var name string
+		if err = rows.Scan(&id, &name); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		if isCompositeWithExemptions(exempt, id, name) {
+			creditEntries = append(creditEntries, namedID{id: id, name: name})
+			creditSeen[id] = true
+		} else {
+			identityIDs = append(identityIDs, id)
+		}
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, err
+	}
+	rows.Close()
+
+	// Automatic scans skip MusicBrainz/Last.fm for composite credits and record
+	// skipped_composite (or an AI credit_split decision) without creating
+	// artist_match_candidates rows. Include those still-referenced composite
+	// artists on Tab 2 when no candidate-source filter is active.
+	if source == "" {
+		compRows, compErr := s.db.QueryContext(ctx, `WITH flagged_composites(id) AS (
+				SELECT artist_id FROM artist_source_match_state WHERE source='_composite' AND outcome='skipped_composite'
+				UNION
+				SELECT target_id FROM ai_review_decisions WHERE target_kind='credit_split' AND reverted=0
+			)
+			SELECT ar.id,COALESCE(ar.user_display_name,ar.display_name)
+			FROM flagged_composites fc
+			JOIN artists ar ON ar.id=fc.id
+			WHERE ar.merged_into_artist_id IS NULL
+			  AND (?='' OR instr(lower(COALESCE(ar.user_display_name,ar.display_name)),lower(?))>0)
+			  AND NOT EXISTS(SELECT 1 FROM artist_external_profiles p WHERE p.artist_id=ar.id)
+			  AND (EXISTS(SELECT 1 FROM track_artists ta WHERE ta.artist_id=ar.id) OR EXISTS(SELECT 1 FROM album_artists aa WHERE aa.artist_id=ar.id))`, q, q)
+		if compErr != nil {
+			return nil, nil, compErr
+		}
+		addedFlagged := false
+		for compRows.Next() {
+			var id int64
+			var name string
+			if err = compRows.Scan(&id, &name); err != nil {
+				compRows.Close()
+				return nil, nil, err
+			}
+			if !creditSeen[id] && isCompositeWithExemptions(exempt, id, name) {
+				creditEntries = append(creditEntries, namedID{id: id, name: name})
+				creditSeen[id] = true
+				addedFlagged = true
+			}
+		}
+		if err = compRows.Err(); err != nil {
+			compRows.Close()
+			return nil, nil, err
+		}
+		compRows.Close()
+		if ordered && addedFlagged {
+			sort.Slice(creditEntries, func(i, j int) bool {
+				if creditEntries[i].name != creditEntries[j].name {
+					return creditEntries[i].name < creditEntries[j].name
+				}
+				return creditEntries[i].id < creditEntries[j].id
+			})
+		}
+	}
+
+	creditIDs = make([]int64, len(creditEntries))
+	for i, e := range creditEntries {
+		creditIDs[i] = e.id
+	}
+	return identityIDs, creditIDs, nil
+}
+
+// pendingArtistReviewSplitCounts counts pending identity and composite-credit
+// artists without allocating full identity ID slices or name entries.
+func (s *Store) pendingArtistReviewSplitCounts(ctx context.Context) (identityCount, creditCount int, err error) {
+	exempt, err := compositeExemptArtistIDs(ctx, s.db)
+	if err != nil {
+		return 0, 0, err
+	}
+	rows, err := s.db.QueryContext(ctx, artistInheritedProfilesCTE+`SELECT DISTINCT ar.id,COALESCE(ar.user_display_name,ar.display_name)
+		FROM artist_match_candidates c
+		JOIN artists ar ON ar.id=c.artist_id
+		WHERE c.status='candidate'
+		  AND ar.merged_into_artist_id IS NULL
+		  AND NOT EXISTS(SELECT 1 FROM ai_review_decisions d WHERE d.target_kind='artist_match' AND d.target_id=ar.id AND d.applied=1 AND d.reverted=0)
+		  AND `+artistCandidateUnmatchedSQL)
+	if err != nil {
+		return 0, 0, err
+	}
+	creditSeen := map[int64]struct{}{}
+	for rows.Next() {
+		var id int64
+		var name string
+		if err = rows.Scan(&id, &name); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		if isCompositeWithExemptions(exempt, id, name) {
+			creditSeen[id] = struct{}{}
+			creditCount++
+		} else {
+			identityCount++
+		}
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return 0, 0, err
+	}
+	rows.Close()
+
+	compRows, compErr := s.db.QueryContext(ctx, `WITH flagged_composites(id) AS (
+			SELECT artist_id FROM artist_source_match_state WHERE source='_composite' AND outcome='skipped_composite'
+			UNION
+			SELECT target_id FROM ai_review_decisions WHERE target_kind='credit_split' AND reverted=0
+		)
+		SELECT ar.id,COALESCE(ar.user_display_name,ar.display_name)
+		FROM flagged_composites fc
+		JOIN artists ar ON ar.id=fc.id
+		WHERE ar.merged_into_artist_id IS NULL
+		  AND NOT EXISTS(SELECT 1 FROM artist_external_profiles p WHERE p.artist_id=ar.id)
+		  AND (EXISTS(SELECT 1 FROM track_artists ta WHERE ta.artist_id=ar.id) OR EXISTS(SELECT 1 FROM album_artists aa WHERE aa.artist_id=ar.id))`)
+	if compErr != nil {
+		return 0, 0, compErr
+	}
+	for compRows.Next() {
+		var id int64
+		var name string
+		if err = compRows.Scan(&id, &name); err != nil {
+			compRows.Close()
+			return 0, 0, err
+		}
+		if _, exists := creditSeen[id]; !exists && isCompositeWithExemptions(exempt, id, name) {
+			creditSeen[id] = struct{}{}
+			creditCount++
+		}
+	}
+	if err = compRows.Err(); err != nil {
+		compRows.Close()
+		return 0, 0, err
+	}
+	compRows.Close()
+	return identityCount, creditCount, nil
+}
+
+func (s *Store) filterIdentityReviewIDs(ctx context.Context, identityIDs []int64, source, aiFilter string) (filtered []int64, buckets ArtistReviewBucketCounts, err error) {
+	if len(identityIDs) == 0 {
+		return nil, buckets, nil
+	}
+	encoded, err := json.Marshal(identityIDs)
+	if err != nil {
+		return nil, buckets, err
+	}
+	conflictSet := map[int64]bool{}
+	conflictRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT c.artist_id
+		FROM artist_match_candidates c
+		JOIN artist_external_profiles p ON p.source=c.source AND p.external_id=c.external_id
+		WHERE c.status='candidate'
+		  AND (?='' OR c.source=?)
+		  AND c.artist_id IN (SELECT value FROM json_each(?))
+		  AND p.artist_id<>c.artist_id`, source, source, string(encoded))
+	if err != nil {
+		return nil, buckets, err
+	}
+	for conflictRows.Next() {
+		var id int64
+		if err = conflictRows.Scan(&id); err != nil {
+			conflictRows.Close()
+			return nil, buckets, err
+		}
+		conflictSet[id] = true
+	}
+	if err = conflictRows.Err(); err != nil {
+		conflictRows.Close()
+		return nil, buckets, err
+	}
+	conflictRows.Close()
+
+	actionByID := map[int64]string{}
+	decRows, err := s.db.QueryContext(ctx, `SELECT d.target_id, d.action
+		FROM ai_review_decisions d
+		WHERE d.target_kind='artist_match'
+		  AND d.applied=0 AND d.reverted=0
+		  AND d.target_id IN (SELECT value FROM json_each(?))`, string(encoded))
+	if err != nil {
+		return nil, buckets, err
+	}
+	for decRows.Next() {
+		var id int64
+		var action string
+		if err = decRows.Scan(&id, &action); err != nil {
+			decRows.Close()
+			return nil, buckets, err
+		}
+		actionByID[id] = action
+	}
+	if err = decRows.Err(); err != nil {
+		decRows.Close()
+		return nil, buckets, err
+	}
+	decRows.Close()
+
+	for _, id := range identityIDs {
+		hasConflict := conflictSet[id]
+		if hasConflict {
+			buckets.Conflict++
+		}
+		bucket := "uncertain"
+		switch actionByID[id] {
+		case AIActionRecommendAccept:
+			bucket = "accept"
+			buckets.Accept++
+		case AIActionRecommendReject:
+			bucket = "reject"
+			buckets.Reject++
+		default:
+			buckets.Uncertain++
+		}
+		switch aiFilter {
+		case "conflict":
+			if hasConflict {
+				filtered = append(filtered, id)
+			}
+		case "accept", "reject", "uncertain":
+			if bucket == aiFilter {
+				filtered = append(filtered, id)
+			}
+		default:
+			filtered = append(filtered, id)
+		}
+	}
+	return filtered, buckets, nil
+}
+
 // PendingArtistReviewSplitPages splits regular identity-review artists and
 // composite-credit artists prior to pagination so each workbench tab gets an
 // accurate total and independent page slice.
@@ -172,108 +452,19 @@ func (s *Store) PendingArtistReviewSplitPages(ctx context.Context, f ArtistRevie
 	identityPage = ArtistReviewPage{Limit: f.Limit, Offset: f.Offset}
 	creditsPage = ArtistReviewPage{Limit: creditsLimit, Offset: creditsOffset}
 
-	q := strings.TrimSpace(f.Query)
-	// Drive from indexed artist_match_candidates(status, artist_id, source)
-	// instead of scanning the entire artists table when few candidates exist.
-	rows, err := s.db.QueryContext(ctx, artistInheritedProfilesCTE+`SELECT DISTINCT ar.id,COALESCE(ar.user_display_name,ar.display_name)
-		FROM artist_match_candidates c
-		JOIN artists ar ON ar.id=c.artist_id
-		WHERE c.status='candidate'
-		  AND (?='' OR c.source=?)
-		  AND ar.merged_into_artist_id IS NULL
-		  AND NOT EXISTS(SELECT 1 FROM ai_review_decisions d WHERE d.target_kind='artist_match' AND d.target_id=ar.id AND d.applied=1 AND d.reverted=0)
-		  AND (?='' OR instr(lower(COALESCE(ar.user_display_name,ar.display_name)),lower(?))>0)
-		  AND `+artistCandidateUnmatchedSQL+`
-		ORDER BY COALESCE(ar.user_display_name,ar.display_name),ar.id`, f.Source, f.Source, q, q)
+	identityIDs, creditIDs, err := s.pendingArtistReviewSplitIDs(ctx, f.Source, f.Query, true)
 	if err != nil {
 		return identityPage, creditsPage, err
 	}
-	exempt, err := compositeExemptArtistIDs(ctx, s.db)
+
+	identityPage.UnfilteredTotal = len(identityIDs)
+	filteredIdentityIDs, buckets, err := s.filterIdentityReviewIDs(ctx, identityIDs, f.Source, f.AIFilter)
 	if err != nil {
 		return identityPage, creditsPage, err
 	}
-	type namedID struct {
-		id   int64
-		name string
-	}
-	var identityIDs []int64
-	var creditEntries []namedID
-	creditSeen := map[int64]bool{}
-	for rows.Next() {
-		var id int64
-		var name string
-		if err = rows.Scan(&id, &name); err != nil {
-			rows.Close()
-			return identityPage, creditsPage, err
-		}
-		if isCompositeWithExemptions(exempt, id, name) {
-			creditEntries = append(creditEntries, namedID{id: id, name: name})
-			creditSeen[id] = true
-		} else {
-			identityIDs = append(identityIDs, id)
-		}
-	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
-		return identityPage, creditsPage, err
-	}
-	rows.Close()
-
-	// Automatic scans skip MusicBrainz/Last.fm for composite credits and record
-	// skipped_composite (or an AI credit_split decision) without creating
-	// artist_match_candidates rows. Include those still-referenced composite
-	// artists on Tab 2 when no candidate-source filter is active.
-	if f.Source == "" {
-		compRows, compErr := s.db.QueryContext(ctx, `WITH flagged_composites(id) AS (
-				SELECT artist_id FROM artist_source_match_state WHERE source='_composite' AND outcome='skipped_composite'
-				UNION
-				SELECT target_id FROM ai_review_decisions WHERE target_kind='credit_split' AND reverted=0
-			)
-			SELECT ar.id,COALESCE(ar.user_display_name,ar.display_name)
-			FROM flagged_composites fc
-			JOIN artists ar ON ar.id=fc.id
-			WHERE ar.merged_into_artist_id IS NULL
-			  AND (?='' OR instr(lower(COALESCE(ar.user_display_name,ar.display_name)),lower(?))>0)
-			  AND NOT EXISTS(SELECT 1 FROM artist_external_profiles p WHERE p.artist_id=ar.id)
-			  AND (EXISTS(SELECT 1 FROM track_artists ta WHERE ta.artist_id=ar.id) OR EXISTS(SELECT 1 FROM album_artists aa WHERE aa.artist_id=ar.id))`, q, q)
-		if compErr != nil {
-			return identityPage, creditsPage, compErr
-		}
-		addedFlagged := false
-		for compRows.Next() {
-			var id int64
-			var name string
-			if err = compRows.Scan(&id, &name); err != nil {
-				compRows.Close()
-				return identityPage, creditsPage, err
-			}
-			if !creditSeen[id] && isCompositeWithExemptions(exempt, id, name) {
-				creditEntries = append(creditEntries, namedID{id: id, name: name})
-				creditSeen[id] = true
-				addedFlagged = true
-			}
-		}
-		if err = compRows.Err(); err != nil {
-			compRows.Close()
-			return identityPage, creditsPage, err
-		}
-		compRows.Close()
-		if addedFlagged {
-			sort.Slice(creditEntries, func(i, j int) bool {
-				if creditEntries[i].name != creditEntries[j].name {
-					return creditEntries[i].name < creditEntries[j].name
-				}
-				return creditEntries[i].id < creditEntries[j].id
-			})
-		}
-	}
-
-	creditIDs := make([]int64, len(creditEntries))
-	for i, e := range creditEntries {
-		creditIDs[i] = e.id
-	}
-
-	identityPage.Total = len(identityIDs)
+	identityPage.Buckets = buckets
+	identityPage.Total = len(filteredIdentityIDs)
+	creditsPage.UnfilteredTotal = len(creditIDs)
 	creditsPage.Total = len(creditIDs)
 
 	sliceIDs := func(all []int64, offset, limit int) []int64 {
@@ -287,7 +478,7 @@ func (s *Store) PendingArtistReviewSplitPages(ctx context.Context, f ArtistRevie
 		return all[offset:end]
 	}
 
-	if identityPage.Items, err = s.hydrateArtistReviewItems(ctx, sliceIDs(identityIDs, f.Offset, f.Limit), f.Source, false); err != nil {
+	if identityPage.Items, err = s.hydrateArtistReviewItems(ctx, sliceIDs(filteredIdentityIDs, f.Offset, f.Limit), f.Source, false); err != nil {
 		return identityPage, creditsPage, err
 	}
 	if creditsPage.Items, err = s.hydrateArtistReviewItems(ctx, sliceIDs(creditIDs, creditsOffset, creditsLimit), f.Source, true); err != nil {

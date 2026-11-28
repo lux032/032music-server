@@ -528,6 +528,9 @@
     if (bar) {
       const percent = run.total > 0 ? Math.min(100, Math.round((run.processed * 100) / run.total)) : 0;
       bar.style.width = `${percent}%`;
+      if (bar.parentElement && bar.parentElement.getAttribute('role') === 'progressbar') {
+        bar.parentElement.setAttribute('aria-valuenow', String(percent));
+      }
     }
     setRunText(card, 'counts', runCountsText(kind, run));
     const currentText = run.current || run.currentLabel || '';
@@ -1058,8 +1061,49 @@ document.addEventListener('submit', async (event) => {
   if (window.__032_match_workbench_initialized) return;
   window.__032_match_workbench_initialized = true;
 
+  const VALID_MATCH_FILTERS = new Set(['all', 'accept', 'reject', 'uncertain', 'conflict']);
+
+  function syncMatchReturnInputs(root, tab) {
+    const baseUrl = new URL(window.location.href);
+    baseUrl.searchParams.delete('notice');
+    root.querySelectorAll('[data-match-return-to]').forEach((input) => {
+      const fixedTab = input.getAttribute('data-match-return-to') || tab;
+      const retUrl = new URL(baseUrl.href);
+      if (fixedTab !== 'identity') retUrl.searchParams.delete('ai');
+      if (fixedTab !== 'avatars') retUrl.searchParams.delete('filter');
+      if (fixedTab === 'identity' && !retUrl.searchParams.has('runsPage') && !retUrl.searchParams.has('creditsPage')) {
+        retUrl.searchParams.delete('tab');
+      } else {
+        retUrl.searchParams.set('tab', fixedTab);
+      }
+      input.value = retUrl.pathname + retUrl.search;
+    });
+  }
+
   function setMatchTab(root, tab, syncUrl) {
     if (!root || !tab) return;
+    const prevTab = root.dataset.activeTab || 'identity';
+    const avatarRoot = root.querySelector('[data-avatar-workbench]');
+    // If returning to a tab whose current DOM only contains a server-filtered
+    // subset (e.g. >30 avatars or server-filtered identity) after clearing the
+    // URL filter on tab switch, reload the unfiltered tab cleanly via PJAX.
+    if (syncUrl && prevTab !== tab && (
+      (tab === 'identity' && root.dataset.serverFiltered === '1') ||
+      (tab === 'avatars' && avatarRoot && avatarRoot.dataset.avatarServerFiltered === '1')
+    )) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('notice');
+      url.searchParams.delete('ai');
+      url.searchParams.delete('filter');
+      url.searchParams.delete('page');
+      url.searchParams.set('tab', tab);
+      if (typeof window.__032BrowseNavigate === 'function') {
+        window.__032BrowseNavigate(url.href, false);
+      } else {
+        window.location.assign(url.href);
+      }
+      return;
+    }
     root.dataset.activeTab = tab;
     root.querySelectorAll('.match-tabs [data-match-tab]').forEach((btn) => {
       const on = btn.getAttribute('data-match-tab') === tab;
@@ -1069,21 +1113,11 @@ document.addEventListener('submit', async (event) => {
     root.querySelectorAll('[data-match-panel]').forEach((panel) => {
       panel.hidden = panel.getAttribute('data-match-panel') !== tab;
     });
-    const baseUrl = new URL(window.location.href);
-    baseUrl.searchParams.delete('notice');
-    root.querySelectorAll('[data-match-return-to]').forEach((input) => {
-      const fixedTab = input.getAttribute('data-match-return-to') || tab;
-      const retUrl = new URL(baseUrl.href);
-      if (fixedTab === 'identity' && !retUrl.searchParams.has('runsPage') && !retUrl.searchParams.has('creditsPage')) {
-        retUrl.searchParams.delete('tab');
-      } else {
-        retUrl.searchParams.set('tab', fixedTab);
-      }
-      input.value = retUrl.pathname + retUrl.search;
-    });
     if (syncUrl && window.history && window.history.replaceState) {
       const url = new URL(window.location.href);
       url.searchParams.delete('notice');
+      if (tab !== 'identity') url.searchParams.delete('ai');
+      if (tab !== 'avatars') url.searchParams.delete('filter');
       if (tab === 'identity' && !url.searchParams.has('runsPage') && !url.searchParams.has('creditsPage')) {
         url.searchParams.delete('tab');
       } else {
@@ -1091,11 +1125,35 @@ document.addEventListener('submit', async (event) => {
       }
       window.history.replaceState(window.history.state, '', url.href);
     }
+    if (syncUrl && prevTab === 'identity' && tab !== 'identity' && root.dataset.serverFiltered !== '1') {
+      applyMatchFilter(root, 'all', false);
+    }
+    if (syncUrl && prevTab === 'avatars' && tab !== 'avatars' && (!avatarRoot || avatarRoot.dataset.avatarServerFiltered !== '1')) {
+      document.dispatchEvent(new CustomEvent('032:avatar-filter-reset'));
+    }
+    syncMatchReturnInputs(root, tab);
   }
 
-  function applyMatchFilter(root, filter) {
+  function applyMatchFilter(root, rawFilter, syncUrl) {
     if (!root) return;
+    const filter = VALID_MATCH_FILTERS.has(rawFilter) ? rawFilter : 'all';
     const cards = Array.from(root.querySelectorAll('[data-match-card]'));
+    const serverFiltered = root.dataset.serverFiltered === '1';
+    const totalUnfiltered = Number(root.dataset.totalUnfiltered || cards.length);
+    if (syncUrl && (serverFiltered || totalUnfiltered > cards.length)) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('notice');
+      url.searchParams.set('tab', 'identity');
+      url.searchParams.delete('page');
+      if (filter === 'all') url.searchParams.delete('ai');
+      else url.searchParams.set('ai', filter);
+      if (typeof window.__032BrowseNavigate === 'function') {
+        window.__032BrowseNavigate(url.href, false);
+      } else {
+        window.location.assign(url.href);
+      }
+      return;
+    }
     let visible = 0;
     cards.forEach((card) => {
       const bucket = card.getAttribute('data-ai-bucket') || 'uncertain';
@@ -1105,19 +1163,39 @@ document.addEventListener('submit', async (event) => {
       if (match) visible += 1;
     });
     root.querySelectorAll('[data-match-ai-filter]').forEach((chip) => {
-      chip.classList.toggle('active', chip.getAttribute('data-match-ai-filter') === filter);
+      const on = chip.getAttribute('data-match-ai-filter') === filter;
+      chip.classList.toggle('active', on);
+      chip.setAttribute('aria-pressed', String(on));
     });
     const clearBtn = root.querySelector('[data-match-filter-clear]');
     if (clearBtn) clearBtn.hidden = filter === 'all';
     const empty = root.querySelector('[data-match-filter-empty]');
     if (empty) empty.hidden = cards.length === 0 || visible > 0;
     const summary = root.querySelector('[data-match-filter-summary]');
-    if (summary) {
+    if (summary && !serverFiltered) {
       if (!summary.dataset.defaultText) summary.dataset.defaultText = summary.textContent;
       summary.textContent = filter === 'all'
         ? summary.dataset.defaultText
         : `当前筛选显示 ${visible} / 本页 ${cards.length} 位`;
     }
+    if (syncUrl && window.history && window.history.replaceState) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('notice');
+      if (filter === 'all') url.searchParams.delete('ai');
+      else url.searchParams.set('ai', filter);
+      window.history.replaceState(window.history.state, '', url.href);
+      syncMatchReturnInputs(root, root.dataset.activeTab || 'identity');
+    }
+  }
+
+  function initMatchWorkbench() {
+    const root = document.querySelector('[data-match-workbench]');
+    if (!root) return;
+    const urlAi = (new URLSearchParams(window.location.search).get('ai') || '').trim();
+    const initial = VALID_MATCH_FILTERS.has(urlAi)
+      ? urlAi
+      : (VALID_MATCH_FILTERS.has(root.dataset.initialAiFilter || '') ? root.dataset.initialAiFilter : 'all');
+    applyMatchFilter(root, initial, false);
   }
 
   function disarmInlineConfirm(form) {
@@ -1145,11 +1223,11 @@ document.addEventListener('submit', async (event) => {
     // AI / conflict filter chips
     const chip = e.target.closest('[data-match-ai-filter]');
     if (chip && root && root.contains(chip)) {
-      applyMatchFilter(root, chip.getAttribute('data-match-ai-filter') || 'all');
+      applyMatchFilter(root, chip.getAttribute('data-match-ai-filter') || 'all', true);
       return;
     }
     if (e.target.closest('[data-match-filter-clear]') && root) {
-      applyMatchFilter(root, 'all');
+      applyMatchFilter(root, 'all', true);
       return;
     }
 
@@ -1212,6 +1290,8 @@ document.addEventListener('submit', async (event) => {
       document.querySelectorAll('.match-inline-confirm-form').forEach(disarmInlineConfirm);
     }
   });
+  document.addEventListener('032:pjax-applied', initMatchWorkbench);
+  initMatchWorkbench();
 })();
 
 // ----------------------------------------- Pending Avatars Multi-Select & Async Search Queue
@@ -1715,6 +1795,21 @@ document.addEventListener('submit', async (event) => {
     return resp.json();
   }
 
+  const VALID_AVATAR_FILTERS = new Set(['all', 'unsearched', 'queued', 'not_found', 'replacement', 'failed']);
+
+  function syncAvatarFilterUrl(root) {
+    if (!window.history || !window.history.replaceState) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('notice');
+    if (activeFilter === 'all') url.searchParams.delete('filter');
+    else url.searchParams.set('filter', activeFilter);
+    window.history.replaceState(window.history.state, '', url.href);
+    const retVal = url.pathname + url.search;
+    root.querySelectorAll('[data-match-return-to="avatars"]').forEach((input) => {
+      input.value = retVal;
+    });
+  }
+
   function initAvatarWorkbench() {
     stopQueuePoll();
     selectedIds.clear();
@@ -1724,6 +1819,12 @@ document.addEventListener('submit', async (event) => {
     lastSelectionKey = '';
     const root = workbench();
     if (!root) return;
+    const urlFilter = (new URLSearchParams(window.location.search).get('filter') || '').trim();
+    if (VALID_AVATAR_FILTERS.has(urlFilter)) {
+      activeFilter = urlFilter;
+    } else if (VALID_AVATAR_FILTERS.has(root.dataset.initialAvatarFilter || '')) {
+      activeFilter = root.dataset.initialAvatarFilter;
+    }
     const strip = root.querySelector('[data-avatar-queue-strip]');
     const initialStatus = strip?.dataset.queueStatus || 'idle';
     updateFilterAndToolbar(root);
@@ -1739,8 +1840,26 @@ document.addEventListener('submit', async (event) => {
 
     const filterBtn = e.target.closest('[data-avatar-filter]');
     if (filterBtn) {
-      activeFilter = filterBtn.dataset.avatarFilter || 'all';
+      const next = filterBtn.dataset.avatarFilter || 'all';
+      const normalized = VALID_AVATAR_FILTERS.has(next) ? next : 'all';
+      const serverFiltered = root.dataset.avatarServerFiltered === '1';
+      const pendingTotal = Number(root.dataset.avatarPendingTotal || allCards(root).length);
+      if (serverFiltered || pendingTotal > allCards(root).length) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('notice');
+        url.searchParams.set('tab', 'avatars');
+        if (normalized === 'all') url.searchParams.delete('filter');
+        else url.searchParams.set('filter', normalized);
+        if (typeof window.__032BrowseNavigate === 'function') {
+          window.__032BrowseNavigate(url.href, false);
+        } else {
+          window.location.assign(url.href);
+        }
+        return;
+      }
+      activeFilter = normalized;
       updateFilterAndToolbar(root);
+      syncAvatarFilterUrl(root);
       return;
     }
 
@@ -1905,6 +2024,12 @@ document.addEventListener('submit', async (event) => {
     } else if (workbench() && (lastQueueSnapshot?.status === 'running' || workbench().querySelector('[data-avatar-queue-strip]')?.dataset.queueStatus === 'running')) {
       pollQueueNow();
     }
+  });
+  document.addEventListener('032:avatar-filter-reset', () => {
+    const root = workbench();
+    if (!root) return;
+    activeFilter = 'all';
+    updateFilterAndToolbar(root);
   });
   document.addEventListener('032:pjax-applied', initAvatarWorkbench);
   initAvatarWorkbench();

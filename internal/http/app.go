@@ -187,16 +187,95 @@ type Chrome struct {
 	Username  string
 	CSRFToken string
 	Nav       string
-	// PendingReviewCount 是“作品关联审核”导航角标，每个请求在 chromeFor
-	// 里用请求 context 查询一次（不在模板函数里用 context.Background() 查）。
+	// PendingReviewCount 是全站核心内容审核总角标（作品关联 + 艺术家身份/署名/头像 + 中文别名），
+	// 每个请求在 chromeFor 里用请求 context 查询一次。
 	PendingReviewCount int
+	ReviewCounts       storage.CoreReviewCounts
+	ReviewCountsLoaded bool
+}
+
+// NextReviewQueue describes the next non-empty core review queue used to guide
+// continuous zero-state triage across review workbenches.
+type NextReviewQueue struct {
+	Key   string
+	Label string
+	Count int
+	URL   string
+}
+
+// ReviewRelayView carries the zero-state relay context for a review workbench.
+// AllClear is only true when counts loaded successfully and no core queue has
+// remaining items, preventing transient DB errors or active filters from falsely
+// claiming all queues are cleared.
+type ReviewRelayView struct {
+	Next           *NextReviewQueue
+	OtherRemaining int
+	CountsLoaded   bool
+	AllClear       bool
+}
+
+// NextReviewQueueFor returns the highest-priority non-empty core review queue
+// other than currentKey, or nil when no other core review items remain.
+func (c Chrome) NextReviewQueueFor(currentKey string) *NextReviewQueue {
+	queues := []NextReviewQueue{
+		{Key: "work-review:albums", Label: "作品关联 · 专辑候选", Count: c.ReviewCounts.AlbumSubjects, URL: "/admin/work-review?tab=albums"},
+		{Key: "work-review:tracks", Label: "作品关联 · 曲目候选", Count: c.ReviewCounts.TrackSubjects, URL: "/admin/work-review?tab=tracks"},
+		{Key: "work-review:works", Label: "作品关联 · 作品对齐", Count: c.ReviewCounts.WorkMatches, URL: "/admin/work-review?tab=works"},
+		{Key: "work-review:series", Label: "作品关联 · 系列建议", Count: c.ReviewCounts.SeriesSuggestions, URL: "/admin/work-review?tab=series"},
+		{Key: "matches:identity", Label: "艺术家待审身份", Count: c.ReviewCounts.ArtistIdentity, URL: "/admin/matches?tab=identity"},
+		{Key: "matches:credits", Label: "复合署名拆分", Count: c.ReviewCounts.CreditSplits, URL: "/admin/matches?tab=credits"},
+		{Key: "matches:avatars", Label: "待审头像", Count: c.ReviewCounts.ArtistAvatars, URL: "/admin/matches?tab=avatars"},
+		{Key: "artist-aliases", Label: "中文别名补全", Count: c.ReviewCounts.ArtistAliases, URL: "/admin/artist-aliases"},
+	}
+	for i := range queues {
+		if queues[i].Key != currentKey && queues[i].Count > 0 {
+			q := queues[i]
+			return &q
+		}
+	}
+	return nil
+}
+
+// ReviewRelayFor builds a zero-state relay prompt from verified queue totals.
+func (c Chrome) ReviewRelayFor(currentKey string, currentQueueCount int) ReviewRelayView {
+	view := ReviewRelayView{CountsLoaded: c.ReviewCountsLoaded}
+	if !c.ReviewCountsLoaded {
+		return view
+	}
+	var selfCount int
+	switch currentKey {
+	case "work-review:albums":
+		selfCount = c.ReviewCounts.AlbumSubjects
+	case "work-review:tracks":
+		selfCount = c.ReviewCounts.TrackSubjects
+	case "work-review:works":
+		selfCount = c.ReviewCounts.WorkMatches
+	case "work-review:series":
+		selfCount = c.ReviewCounts.SeriesSuggestions
+	case "matches:identity":
+		selfCount = c.ReviewCounts.ArtistIdentity
+	case "matches:credits":
+		selfCount = c.ReviewCounts.CreditSplits
+	case "matches:avatars":
+		selfCount = c.ReviewCounts.ArtistAvatars
+	case "artist-aliases":
+		selfCount = c.ReviewCounts.ArtistAliases
+	}
+	other := c.ReviewCounts.Total() - selfCount
+	if other < 0 {
+		other = 0
+	}
+	view.OtherRemaining = other
+	view.Next = c.NextReviewQueueFor(currentKey)
+	view.AllClear = currentQueueCount == 0 && other == 0 && selfCount == 0
+	return view
 }
 
 // IsAdminNav reports whether the active page belongs to the dedicated admin
 // workspace (rather than the music-library player experience).
 func (c Chrome) IsAdminNav() bool {
 	switch c.Nav {
-	case "console", "missing", "rules", "work-review", "matches", "artist-aliases",
+	case "console", "missing", "rules", "review-hub", "work-review", "matches", "artist-aliases",
 		"merges", "series", "enrichment", "audio-analysis", "ai-tagging", "loudness",
 		"online-lyrics", "lyrics-translations", "daily-mixes", "settings",
 		"acquisition-settings", "ai-settings", "backups", "security":
@@ -208,11 +287,14 @@ func (c Chrome) IsAdminNav() bool {
 
 func (a *App) chromeFor(ctx context.Context, session adminSession, nav string) Chrome {
 	chrome := Chrome{Username: session.Username, CSRFToken: session.CSRFToken, Nav: nav}
-	total, err := a.store.PendingWorkReviewTotal(ctx)
+	counts, err := a.store.PendingCoreReviewCounts(ctx)
 	if err != nil {
-		a.logger.Warn("pending work review count", "error", err)
+		a.logger.Warn("pending core review counts", "error", err)
+		return chrome
 	}
-	chrome.PendingReviewCount = total
+	chrome.ReviewCounts = counts
+	chrome.PendingReviewCount = counts.Total()
+	chrome.ReviewCountsLoaded = true
 	return chrome
 }
 
@@ -794,6 +876,7 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("POST /admin/matches/biographies/runs/{id}/cancel", a.requireAdmin(http.HandlerFunc(a.handleCancelArtistBiographyBackfill)))
 	mux.Handle("GET /admin/matches/biographies/runs/active.json", a.requireAdmin(http.HandlerFunc(a.handleActiveArtistBiographyBackfill)))
 
+	mux.Handle("GET /admin/review", a.requireAdmin(http.HandlerFunc(a.handleReviewHub)))
 	mux.Handle("GET /admin/matches", a.requireAdmin(http.HandlerFunc(a.handleMatchReview)))
 	mux.Handle("GET /admin/work-review", a.requireAdmin(http.HandlerFunc(a.handleAdminWorkReview)))
 	mux.Handle("POST /admin/work-review/batch", a.requireAdmin(http.HandlerFunc(a.handleAdminWorkReviewBatch)))

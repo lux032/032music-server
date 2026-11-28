@@ -7,7 +7,7 @@
 <body class="roon-shell" data-nav="{{.Nav}}">
   {{template "sidebar" .}}
   {{template "nowplaying" .}}
-  <main id="app-main" class="admin-wrap browser-main identity-main matches-main" data-match-workbench data-active-tab="{{.MatchTab}}">
+  <main id="app-main" class="admin-wrap browser-main identity-main matches-main" data-match-workbench data-active-tab="{{.MatchTab}}" data-initial-ai-filter="{{.InitialAIFilter}}" data-server-filtered="{{if ne .InitialAIFilter "all"}}1{{else}}0{{end}}" data-total-unfiltered="{{.ReviewTabTotal}}">
     <header class="admin-header browser-header matches-header">
       <div class="matches-title-block">
         <h1>艺术家与身份审核</h1>
@@ -245,7 +245,7 @@
     <nav class="admin-tabs match-tabs" role="tablist" aria-label="艺术家匹配工作区">
       <button type="button" class="admin-tab match-tab{{if eq .MatchTab "identity"}} active{{end}}" role="tab" aria-selected="{{if eq .MatchTab "identity"}}true{{else}}false{{end}}" aria-controls="match-panel-identity" data-match-tab="identity">
         <span>待审身份</span>
-        <span class="match-tab-count">{{.ReviewTotal}}</span>
+        <span class="match-tab-count">{{.ReviewTabTotal}}</span>
       </button>
       <button type="button" class="admin-tab match-tab{{if eq .MatchTab "credits"}} active{{end}}" role="tab" aria-selected="{{if eq .MatchTab "credits"}}true{{else}}false{{end}}" aria-controls="match-panel-credits" data-match-tab="credits">
         <span>复合署名</span>
@@ -274,18 +274,19 @@
             <option value="lastfm"{{if eq .ReviewSource "lastfm"}} selected{{end}}>Last.fm</option>
           </select>
           <input type="hidden" name="tab" value="identity">
+          {{if ne .InitialAIFilter "all"}}<input type="hidden" name="ai" value="{{.InitialAIFilter}}">{{end}}
           <input type="hidden" name="runsPage" value="{{.ArtistRunsPage}}">
           <button class="secondary-button">筛选</button>
-          <span class="match-filter-summary muted" data-match-filter-summary>共 {{.ReviewTotal}} 位待审核艺术家</span>
+          <span class="match-filter-summary muted" data-match-filter-summary>{{if ne .InitialAIFilter "all"}}当前筛选共 {{.ReviewTotal}} / {{.ReviewTabTotal}} 位待审核艺术家{{else}}共 {{.ReviewTabTotal}} 位待审核艺术家{{end}}</span>
         </form>
-        {{if .Review}}
+        {{if gt .ReviewTabTotal 0}}
         <div class="match-filter-chips" role="group" aria-label="按 AI 结论与状态筛选">
-          <button type="button" class="match-chip active" data-match-ai-filter="all">全部 <span class="match-chip-num">{{len .Review}}</span></button>
-          <button type="button" class="match-chip" data-match-ai-filter="accept">AI 推荐采纳 <span class="match-chip-num">{{.ReviewAcceptCount}}</span></button>
-          <button type="button" class="match-chip" data-match-ai-filter="reject">AI 建议拒绝 <span class="match-chip-num">{{.ReviewRejectCount}}</span></button>
-          <button type="button" class="match-chip" data-match-ai-filter="uncertain">不确定 / 未评估 <span class="match-chip-num">{{.ReviewUncertainCount}}</span></button>
-          <button type="button" class="match-chip" data-match-ai-filter="conflict">存在身份冲突 <span class="match-chip-num">{{.ReviewConflictCount}}</span></button>
-          <button type="button" class="match-clear-filter" data-match-filter-clear hidden>清除筛选</button>
+          <button type="button" class="match-chip{{if eq .InitialAIFilter "all"}} active{{end}}" aria-pressed="{{if eq .InitialAIFilter "all"}}true{{else}}false{{end}}" data-match-ai-filter="all">全部 <span class="match-chip-num">{{.ReviewTabTotal}}</span></button>
+          <button type="button" class="match-chip{{if eq .InitialAIFilter "accept"}} active{{end}}" aria-pressed="{{if eq .InitialAIFilter "accept"}}true{{else}}false{{end}}" data-match-ai-filter="accept">AI 推荐采纳 <span class="match-chip-num">{{.ReviewAcceptCount}}</span></button>
+          <button type="button" class="match-chip{{if eq .InitialAIFilter "reject"}} active{{end}}" aria-pressed="{{if eq .InitialAIFilter "reject"}}true{{else}}false{{end}}" data-match-ai-filter="reject">AI 建议拒绝 <span class="match-chip-num">{{.ReviewRejectCount}}</span></button>
+          <button type="button" class="match-chip{{if eq .InitialAIFilter "uncertain"}} active{{end}}" aria-pressed="{{if eq .InitialAIFilter "uncertain"}}true{{else}}false{{end}}" data-match-ai-filter="uncertain">不确定 / 未评估 <span class="match-chip-num">{{.ReviewUncertainCount}}</span></button>
+          <button type="button" class="match-chip{{if eq .InitialAIFilter "conflict"}} active{{end}}" aria-pressed="{{if eq .InitialAIFilter "conflict"}}true{{else}}false{{end}}" data-match-ai-filter="conflict">存在身份冲突 <span class="match-chip-num">{{.ReviewConflictCount}}</span></button>
+          <button type="button" class="match-clear-filter" data-match-filter-clear{{if eq .InitialAIFilter "all"}} hidden{{end}}>清除筛选</button>
         </div>
         {{end}}
       </div>
@@ -378,8 +379,14 @@
         </article>
         {{else}}
         <div class="zero-state">
+          {{if and (ne .InitialAIFilter "all") (gt .ReviewTabTotal 0)}}
+          <strong>当前筛选条件下没有匹配项</strong>
+          <span>可切换上方状态胶囊或清除筛选查看其余待审身份。</span>
+          {{else}}
           <strong>没有等待审核的候选</strong>
           <span>{{if gt .CreditReviewTotal 0}}还有 {{.CreditReviewTotal}} 位待处理复合署名，可切换到「复合署名」页签查看。{{else}}可以启动一次艺术家匹配扫描。{{end}}</span>
+          {{if and (eq .ReviewQuery "") (eq .ReviewSource "") (eq .ReviewTabTotal 0)}}{{template "review-relay-actions" (.ReviewRelayFor "matches:identity" .ReviewTabTotal)}}{{end}}
+          {{end}}
         </div>
         {{end}}
         <div class="zero-state" data-match-filter-empty hidden>
@@ -390,9 +397,9 @@
 
       {{if or (gt $.ReviewOffset 0) (gt $.ReviewTotal (add $.ReviewOffset $.ReviewLimit))}}
       <nav class="page-nav review-pages" aria-label="待审核分页">
-        {{if gt $.ReviewOffset 0}}<a href="/admin/matches?q={{urlquery $.ReviewQuery}}&source={{$.ReviewSource}}&page={{subtract $.ReviewPage 1}}&runsPage={{$.ArtistRunsPage}}{{if gt $.CreditReviewPage 1}}&creditsPage={{$.CreditReviewPage}}{{end}}&tab=identity">上一页</a>{{end}}
+        {{if gt $.ReviewOffset 0}}<a href="/admin/matches?q={{urlquery $.ReviewQuery}}&source={{$.ReviewSource}}{{if ne $.InitialAIFilter "all"}}&ai={{$.InitialAIFilter}}{{end}}&page={{subtract $.ReviewPage 1}}&runsPage={{$.ArtistRunsPage}}{{if gt $.CreditReviewPage 1}}&creditsPage={{$.CreditReviewPage}}{{end}}&tab=identity">上一页</a>{{end}}
         <span>第 {{$.ReviewPage}} 页 · 共 {{$.ReviewTotal}} 位</span>
-        {{if gt $.ReviewTotal (add $.ReviewOffset $.ReviewLimit)}}<a href="/admin/matches?q={{urlquery $.ReviewQuery}}&source={{$.ReviewSource}}&page={{add $.ReviewPage 1}}&runsPage={{$.ArtistRunsPage}}{{if gt $.CreditReviewPage 1}}&creditsPage={{$.CreditReviewPage}}{{end}}&tab=identity">下一页</a>{{end}}
+        {{if gt $.ReviewTotal (add $.ReviewOffset $.ReviewLimit)}}<a href="/admin/matches?q={{urlquery $.ReviewQuery}}&source={{$.ReviewSource}}{{if ne $.InitialAIFilter "all"}}&ai={{$.InitialAIFilter}}{{end}}&page={{add $.ReviewPage 1}}&runsPage={{$.ArtistRunsPage}}{{if gt $.CreditReviewPage 1}}&creditsPage={{$.CreditReviewPage}}{{end}}&tab=identity">下一页</a>{{end}}
       </nav>
       {{end}}
     </section>
@@ -535,6 +542,7 @@
         <div class="zero-state">
           <strong>没有需要修正署名的艺术家</strong>
           <span>当匹配扫描识别出合作署名时，将集中列在此处。</span>
+          {{if and (eq .ReviewQuery "") (eq .ReviewSource "") (eq .CreditReviewTotal 0)}}{{template "review-relay-actions" (.ReviewRelayFor "matches:credits" .CreditReviewTotal)}}{{end}}
         </div>
         {{end}}
       </div>
@@ -548,7 +556,7 @@
     </section>
 
     <!-- Tab 3: 待审头像 -->
-    <section class="match-panel" id="match-panel-avatars" role="tabpanel" data-match-panel="avatars" data-avatar-workbench data-icons-href="{{assetIconsSVG}}" data-csrf-token="{{.CSRFToken}}"{{if ne .MatchTab "avatars"}} hidden{{end}}>
+    <section class="match-panel" id="match-panel-avatars" role="tabpanel" data-match-panel="avatars" data-avatar-workbench data-initial-avatar-filter="{{.InitialAvatarFilter}}" data-avatar-server-filtered="{{if .ImageBackfill.ServerFiltered}}1{{else}}0{{end}}" data-avatar-pending-total="{{.ImageBackfill.PendingCount}}" data-icons-href="{{assetIconsSVG}}" data-csrf-token="{{.CSRFToken}}"{{if ne .MatchTab "avatars"}} hidden{{end}}>
       <div class="match-section-hint">
         <div>
           <h2>待审核候选头像（{{.ImageBackfill.PendingCount}}）</h2>
@@ -594,12 +602,12 @@
       <div class="avatar-workbench-bar" data-avatar-toolbar>
         <div class="avatar-filter-row">
           <div class="match-filter-chips" role="tablist" aria-label="按搜索状态筛选">
-            <button type="button" class="match-chip active" data-avatar-filter="all" role="tab" aria-selected="true">全部 <span class="match-chip-num" data-avatar-count="all">{{len .ImageBackfill.PendingCandidates}}</span></button>
-            <button type="button" class="match-chip" data-avatar-filter="unsearched" role="tab" aria-selected="false">未搜过 <span class="match-chip-num" data-avatar-count="unsearched">{{.ImageBackfill.UnsearchedCount}}</span></button>
-            <button type="button" class="match-chip" data-avatar-filter="queued" role="tab" aria-selected="false">排队 / 搜图中 <span class="match-chip-num" data-avatar-count="queued">{{.ImageBackfill.QueuedCount}}</span></button>
-            <button type="button" class="match-chip" data-avatar-filter="not_found" role="tab" aria-selected="false">已搜无果 <span class="match-chip-num" data-avatar-count="not_found">{{.ImageBackfill.NotFoundCount}}</span></button>
-            <button type="button" class="match-chip" data-avatar-filter="replacement" role="tab" aria-selected="false">新图待对比 <span class="match-chip-num" data-avatar-count="replacement">{{.ImageBackfill.ReplacementCount}}</span></button>
-            <button type="button" class="match-chip" data-avatar-filter="failed" role="tab" aria-selected="false">搜图失败 <span class="match-chip-num" data-avatar-count="failed">{{.ImageBackfill.FailedCount}}</span></button>
+            <button type="button" class="match-chip{{if eq .InitialAvatarFilter "all"}} active{{end}}" data-avatar-filter="all" role="tab" aria-selected="{{if eq .InitialAvatarFilter "all"}}true{{else}}false{{end}}">全部 <span class="match-chip-num" data-avatar-count="all">{{len .ImageBackfill.PendingCandidates}}</span></button>
+            <button type="button" class="match-chip{{if eq .InitialAvatarFilter "unsearched"}} active{{end}}" data-avatar-filter="unsearched" role="tab" aria-selected="{{if eq .InitialAvatarFilter "unsearched"}}true{{else}}false{{end}}">未搜过 <span class="match-chip-num" data-avatar-count="unsearched">{{.ImageBackfill.UnsearchedCount}}</span></button>
+            <button type="button" class="match-chip{{if eq .InitialAvatarFilter "queued"}} active{{end}}" data-avatar-filter="queued" role="tab" aria-selected="{{if eq .InitialAvatarFilter "queued"}}true{{else}}false{{end}}">排队 / 搜图中 <span class="match-chip-num" data-avatar-count="queued">{{.ImageBackfill.QueuedCount}}</span></button>
+            <button type="button" class="match-chip{{if eq .InitialAvatarFilter "not_found"}} active{{end}}" data-avatar-filter="not_found" role="tab" aria-selected="{{if eq .InitialAvatarFilter "not_found"}}true{{else}}false{{end}}">已搜无果 <span class="match-chip-num" data-avatar-count="not_found">{{.ImageBackfill.NotFoundCount}}</span></button>
+            <button type="button" class="match-chip{{if eq .InitialAvatarFilter "replacement"}} active{{end}}" data-avatar-filter="replacement" role="tab" aria-selected="{{if eq .InitialAvatarFilter "replacement"}}true{{else}}false{{end}}">新图待对比 <span class="match-chip-num" data-avatar-count="replacement">{{.ImageBackfill.ReplacementCount}}</span></button>
+            <button type="button" class="match-chip{{if eq .InitialAvatarFilter "failed"}} active{{end}}" data-avatar-filter="failed" role="tab" aria-selected="{{if eq .InitialAvatarFilter "failed"}}true{{else}}false{{end}}">搜图失败 <span class="match-chip-num" data-avatar-count="failed">{{.ImageBackfill.FailedCount}}</span></button>
           </div>
           <div class="avatar-search-wrap">
             <svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-search"></use></svg>
@@ -643,7 +651,7 @@
         {{$qPos := $.ImageBackfill.QueuePos .ID}}
         {{$baseState := .WebSearchState}}
         {{if eq $baseState ""}}{{$baseState = "idle"}}{{end}}
-        <article class="match-avatar-card{{if eq $effState "queued"}} is-queued{{else if eq $effState "running"}} is-running{{else if eq .Kind "replacement"}} is-replacement{{end}}" data-avatar-card data-candidate-id="{{.ID}}" data-artist-name="{{.ArtistName}}" data-candidate-kind="{{.Kind}}" data-search-state="{{$effState}}" data-base-search-state="{{$baseState}}" data-base-search-note="{{.WebSearchNote}}">
+        <article class="match-avatar-card{{if eq $effState "queued"}} is-queued{{else if eq $effState "running"}} is-running{{else if eq .Kind "replacement"}} is-replacement{{end}}" data-avatar-card data-candidate-id="{{.ID}}" data-artist-name="{{.ArtistName}}" data-candidate-kind="{{.Kind}}" data-search-state="{{$effState}}" data-base-search-state="{{$baseState}}" data-base-search-note="{{.WebSearchNote}}"{{if not ($.ImageBackfill.CandidateMatchesFilter . $.InitialAvatarFilter)}} hidden{{end}}>
           {{if eq .Kind "audit_review"}}
           <div class="avatar-card-top">
             <label class="avatar-card-check{{if or (eq $effState "queued") (eq $effState "running")}} is-disabled{{end}}" data-avatar-check-wrap>
@@ -772,6 +780,7 @@
       <div class="zero-state">
         <strong>没有待审核的候选头像</strong>
         <span>可在「任务与补全」页签启动艺术家头像补全任务。</span>
+        {{if eq .ImageBackfill.PendingCount 0}}{{template "review-relay-actions" (.ReviewRelayFor "matches:avatars" .ImageBackfill.PendingCount)}}{{end}}
       </div>
       {{end}}
     </section>

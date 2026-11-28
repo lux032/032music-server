@@ -59,7 +59,7 @@ test('渲染：页头、聚焦卡、各模块与页脚', async ({ page }) => {
   await expect(page.locator('#s-works')).toHaveText('按作品漫游');
   await expect(page.locator('#s-songs')).toHaveText('主题曲与插曲');
   await expect(page.locator('#s-era')).toHaveText('编年');
-  await expect(page.locator('.h-foot a.h-foot-review')).toContainText('作品关联待审核');
+  await expect(page.locator('.h-foot a.h-foot-review')).toContainText('待审核事项');
   // 侧栏导航：主页选中，wordmark 指向主页。
   await expect(page.locator('.sidebar a[data-nav="home"]')).toHaveClass(/active/);
   await expect(page.locator('.sidebar a[data-nav="home"]')).toHaveAttribute('aria-current', 'page');

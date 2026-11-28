@@ -54,7 +54,10 @@
     <section class="card">
       <div class="card-head enrichment-review-entry">
         <span>作品关联待审 {{.TotalPendingCount}} 条（专辑 {{.AlbumCount}} · 曲目 {{.TrackCount}} · 作品 {{.WorkCount}}）</span>
-        <a href="/admin/work-review">去审核 →</a>
+        <div class="inline">
+          <a href="/admin/review">待审总览</a>
+          <a href="/admin/work-review">去审核 →</a>
+        </div>
       </div>
     </section>
 

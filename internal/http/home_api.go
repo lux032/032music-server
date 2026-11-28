@@ -329,10 +329,10 @@ func (a *App) homeAPIFrom(ctx context.Context, data homePageData) homeAPIRespons
 		Playlists:    []storage.Playlist{},
 		Stats:        homeAPIStats{Albums: data.Stats.Albums, Tracks: data.Stats.Tracks, Works: data.WorksCount, LastScanAt: data.LastScan},
 	}
-	if total, err := a.store.PendingWorkReviewTotal(ctx); err == nil {
-		out.Stats.PendingReviewCount = total
+	if counts, err := a.store.PendingCoreReviewCounts(ctx); err == nil {
+		out.Stats.PendingReviewCount = counts.Total()
 	} else {
-		a.logger.Warn("home api pending review count", "error", err)
+		a.logger.Warn("home api pending core review counts", "error", err)
 	}
 	if data.Empty {
 		return out

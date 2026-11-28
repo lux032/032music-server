@@ -77,9 +77,10 @@
       <a href="/admin/library/rules" data-nav="rules" class="{{if eq .Nav "rules"}}active{{end}}"{{if eq .Nav "rules"}} aria-current="page"{{end}} title="专辑屏蔽与合并规则" aria-label="专辑屏蔽与合并规则"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-rules"></use></svg> 专辑规则</a>
 
       <p class="admin-nav-section">审核中心</p>
-      <a href="/admin/work-review" data-nav="work-review" class="{{if eq .Nav "work-review"}}active{{end}}"{{if eq .Nav "work-review"}} aria-current="page"{{end}} title="作品关联审核" aria-label="作品关联审核"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-works"></use></svg> 作品关联审核{{with .PendingReviewCount}}<span class="nav-badge">{{.}}</span>{{end}}</a>
-      <a href="/admin/matches" data-nav="matches" class="{{if or (eq .Nav "matches") (eq .Nav "artist-aliases") (eq .Nav "merges")}}active{{end}}"{{if or (eq .Nav "matches") (eq .Nav "artist-aliases") (eq .Nav "merges")}} aria-current="page"{{end}} title="艺术家与身份审核" aria-label="艺术家与身份审核"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-matches"></use></svg> 艺术家与身份审核</a>
-      <a href="/admin/artist-aliases" data-nav="artist-aliases" data-domain-shortcut class="{{if eq .Nav "artist-aliases"}}active{{end}}"{{if eq .Nav "artist-aliases"}} aria-current="page"{{end}} title="中文别名补全" aria-label="中文别名补全"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-lang"></use></svg> 中文别名补全</a>
+      <a href="/admin/review" data-nav="review-hub" data-badge-slot="core" class="{{if eq .Nav "review-hub"}}active{{end}}"{{if eq .Nav "review-hub"}} aria-current="page"{{end}} title="待审总览"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-inbox"></use></svg> 待审总览{{with .PendingReviewCount}}<span data-badge-key="core" class="nav-badge">{{.}}</span>{{end}}</a>
+      <a href="/admin/work-review" data-nav="work-review" data-badge-slot="work-review" class="{{if eq .Nav "work-review"}}active{{end}}"{{if eq .Nav "work-review"}} aria-current="page"{{end}} title="作品关联审核"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-works"></use></svg> 作品关联审核{{with .ReviewCounts.WorkTotal}}<span data-badge-key="work-review" class="nav-badge">{{.}}</span>{{end}}</a>
+      <a href="/admin/matches" data-nav="matches" data-badge-slot="matches" class="{{if or (eq .Nav "matches") (eq .Nav "artist-aliases") (eq .Nav "merges")}}active{{end}}"{{if or (eq .Nav "matches") (eq .Nav "artist-aliases") (eq .Nav "merges")}} aria-current="page"{{end}} title="艺术家与身份审核"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-matches"></use></svg> 艺术家与身份审核{{with .ReviewCounts.ArtistMatchesTotal}}<span data-badge-key="matches" class="nav-badge">{{.}}</span>{{end}}</a>
+      <a href="/admin/artist-aliases" data-nav="artist-aliases" data-domain-shortcut data-badge-slot="artist-aliases" class="{{if eq .Nav "artist-aliases"}}active{{end}}"{{if eq .Nav "artist-aliases"}} aria-current="page"{{end}} title="中文别名补全"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-lang"></use></svg> 中文别名补全{{with .ReviewCounts.ArtistAliases}}<span data-badge-key="artist-aliases" class="nav-badge">{{.}}</span>{{end}}</a>
       <a href="/admin/merges" data-nav="merges" data-domain-shortcut class="{{if eq .Nav "merges"}}active{{end}}"{{if eq .Nav "merges"}} aria-current="page"{{end}} title="合并历史" aria-label="合并历史"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-merges"></use></svg> 合并历史</a>
       <a href="/admin/series" data-nav="series" class="{{if eq .Nav "series"}}active{{end}}"{{if eq .Nav "series"}} aria-current="page"{{end}} title="系列管理" aria-label="系列管理"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-series"></use></svg> 系列管理</a>
 
@@ -104,10 +105,10 @@
   </div>
 
   </div>
-  <a class="sidebar-admin-entry" href="/admin" id="sidebar-admin-entry" title="进入管理后台">
+  <a class="sidebar-admin-entry" href="/admin" id="sidebar-admin-entry" data-badge-slot="core" title="进入管理后台">
     <svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-gear"></use></svg>
     <span>管理后台</span>
-    {{with .PendingReviewCount}}<span class="nav-badge">{{.}}</span>{{end}}
+    {{with .PendingReviewCount}}<span data-badge-key="core" class="nav-badge">{{.}}</span>{{end}}
   </a>
 
   <button type="button" class="sidebar-more" id="sidebar-more" aria-expanded="false" aria-controls="sidebar-more-sheet" aria-label="更多导航">
@@ -142,9 +143,10 @@
       <a href="/admin/library/missing" data-nav="missing" class="{{if eq .Nav "missing"}}active{{end}}"{{if eq .Nav "missing"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-folder-x"></use></svg> 缺失文件与清理</a>
       <a href="/admin/library/rules" data-nav="rules" class="{{if eq .Nav "rules"}}active{{end}}"{{if eq .Nav "rules"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-rules"></use></svg> 专辑规则</a>
       <p>审核中心</p>
-      <a href="/admin/work-review" data-nav="work-review" class="{{if eq .Nav "work-review"}}active{{end}}"{{if eq .Nav "work-review"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-works"></use></svg> 作品关联审核{{with .PendingReviewCount}}<span class="nav-badge">{{.}}</span>{{end}}</a>
-      <a href="/admin/matches" data-nav="matches" class="{{if eq .Nav "matches"}}active{{end}}"{{if eq .Nav "matches"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-matches"></use></svg> 艺术家与身份审核</a>
-      <a href="/admin/artist-aliases" data-nav="artist-aliases" class="{{if eq .Nav "artist-aliases"}}active{{end}}"{{if eq .Nav "artist-aliases"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-lang"></use></svg> 中文别名补全</a>
+      <a href="/admin/review" data-nav="review-hub" data-badge-slot="core" class="{{if eq .Nav "review-hub"}}active{{end}}"{{if eq .Nav "review-hub"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-inbox"></use></svg> 待审总览{{with .PendingReviewCount}}<span data-badge-key="core" class="nav-badge">{{.}}</span>{{end}}</a>
+      <a href="/admin/work-review" data-nav="work-review" data-badge-slot="work-review" class="{{if eq .Nav "work-review"}}active{{end}}"{{if eq .Nav "work-review"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-works"></use></svg> 作品关联审核{{with .ReviewCounts.WorkTotal}}<span data-badge-key="work-review" class="nav-badge">{{.}}</span>{{end}}</a>
+      <a href="/admin/matches" data-nav="matches" data-badge-slot="matches" class="{{if eq .Nav "matches"}}active{{end}}"{{if eq .Nav "matches"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-matches"></use></svg> 艺术家与身份审核{{with .ReviewCounts.ArtistMatchesTotal}}<span data-badge-key="matches" class="nav-badge">{{.}}</span>{{end}}</a>
+      <a href="/admin/artist-aliases" data-nav="artist-aliases" data-badge-slot="artist-aliases" class="{{if eq .Nav "artist-aliases"}}active{{end}}"{{if eq .Nav "artist-aliases"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-lang"></use></svg> 中文别名补全{{with .ReviewCounts.ArtistAliases}}<span data-badge-key="artist-aliases" class="nav-badge">{{.}}</span>{{end}}</a>
       <a href="/admin/merges" data-nav="merges" class="{{if eq .Nav "merges"}}active{{end}}"{{if eq .Nav "merges"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-merges"></use></svg> 合并历史</a>
       <a href="/admin/series" data-nav="series" class="{{if eq .Nav "series"}}active{{end}}"{{if eq .Nav "series"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-series"></use></svg> 系列管理</a>
       <p>内容与后台任务</p>

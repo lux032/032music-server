@@ -58,6 +58,7 @@ type artistImageBackfillView struct {
 	Cached, Total      int
 	Missing            int
 	PendingCount       int
+	ServerFiltered     bool
 	PendingCandidates  []storage.ArtistImageCandidate
 	RecentAuditActions []storage.ArtistImageAuditAction
 	SearchQueue        enrichment.ArtistImageSearchQueueSnapshot
@@ -149,6 +150,24 @@ func (v artistImageBackfillView) FailedCount() int {
 		}
 	}
 	return n
+}
+
+func (v artistImageBackfillView) CandidateMatchesFilter(c storage.ArtistImageCandidate, filter string) bool {
+	st := v.CandidateEffectiveState(c)
+	switch filter {
+	case "unsearched":
+		return c.Kind == "audit_review" && st == "idle"
+	case "queued":
+		return c.Kind == "audit_review" && (st == "queued" || st == "running")
+	case "not_found":
+		return c.Kind == "audit_review" && (st == "not_found_auto" || st == "not_found_manual")
+	case "replacement":
+		return c.Kind != "audit_review" || st == "found"
+	case "failed":
+		return c.Kind == "audit_review" && st == "failed"
+	default:
+		return true
+	}
 }
 
 func (v artistImageBackfillView) QueueProgressPercent() int {

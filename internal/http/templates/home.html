@@ -207,7 +207,7 @@
       <span><strong>{{.Stats.Tracks}}</strong> 首歌曲</span>
       <span><strong>{{.WorksCount}}</strong> 部作品</span>
       {{if .LastScan}}<span>上次扫描 {{formatAdminTime .LastScan}}</span>{{end}}
-      <a class="h-foot-review" href="/admin/work-review">作品关联待审核{{with .PendingReviewCount}} <span class="nav-badge">{{.}}</span>{{end}}</a>
+      <a class="h-foot-review" href="/admin/review" data-badge-slot="core">待审核事项{{with .PendingReviewCount}} <span data-badge-key="core" class="nav-badge">{{.}}</span>{{end}}</a>
     </footer>
     </div>
     {{end}}

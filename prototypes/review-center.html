@@ -1,0 +1,2517 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="032 Music Server 审核中心总览与全站审核聚合交互原型">
+  <title>审核中心总览（交互原型） · 032 Music Server</title>
+  <style>
+    @font-face {
+      font-family: "Inter";
+      font-style: normal;
+      font-weight: 400 800;
+      font-display: swap;
+      src: url("../internal/http/assets/inter-latin.woff2") format("woff2");
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    @font-face {
+      font-family: "Inter";
+      font-style: normal;
+      font-weight: 400 800;
+      font-display: swap;
+      src: url("../internal/http/assets/inter-latin-ext.woff2") format("woff2");
+      unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+    }
+
+    :root {
+      color-scheme: light;
+      --bg: #fafafa;
+      --bg-chrome: #f4f4f5;
+      --bg-soft: #f4f4f5;
+      --bg-panel: #ffffff;
+      --surface: #ffffff;
+      --surface-hover: #f0f0f2;
+      --surface-sunken: #ededf0;
+      --fill: #efeff2;
+      --fill-hover: #e4e4e9;
+      --line: #e6e6ea;
+      --line-strong: #d4d4da;
+
+      --text: #111113;
+      --text-secondary: #4f4f59;
+      --muted: #64646e;
+      --text-on-accent: #ffffff;
+      --text-on-danger: #ffffff;
+
+      --accent: #5b47e0;
+      --accent-hover: #4a37c9;
+      --accent-active: #3d2db0;
+      --accent-soft: rgba(91, 71, 224, 0.09);
+      --accent-soft-strong: rgba(91, 71, 224, 0.16);
+      --accent-line: rgba(91, 71, 224, 0.35);
+      --accent-strong-text: #4a37c9;
+
+      --danger: #c42b44;
+      --danger-soft: rgba(196, 43, 68, 0.08);
+      --danger-line: rgba(196, 43, 68, 0.35);
+      --success: #0e7651;
+      --success-soft: rgba(14, 118, 81, 0.09);
+      --success-line: rgba(14, 118, 81, 0.36);
+      --warning: #9a5b00;
+      --warning-soft: rgba(154, 91, 0, 0.09);
+      --warning-line: rgba(154, 91, 0, 0.36);
+
+      --radius-sm: 6px;
+      --radius-row: 8px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-cover: 6px;
+      --radius-pill: 999px;
+
+      --shadow-xs: 0 1px 2px rgba(17, 17, 19, 0.06);
+      --shadow-cover: 0 2px 6px rgba(17, 17, 19, 0.10);
+      --shadow-pop: 0 14px 40px rgba(17, 17, 19, 0.16);
+
+      --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --fs-xs: 0.74rem;
+      --fs-sm: 0.84rem;
+      --fs-md: 0.92rem;
+      --fs-lg: 1.05rem;
+      --fs-head: 1.15rem;
+      --fs-h1: 1.9rem;
+
+      --dur-fast: 140ms;
+      --dur: 200ms;
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+      --sidebar-w: 248px;
+      --player-h: 80px;
+      --content-gutter: clamp(22px, 3vw, 44px);
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #111113;
+      --bg-chrome: #161619;
+      --bg-soft: #161619;
+      --bg-panel: #18181b;
+      --surface: #19191c;
+      --surface-hover: #242428;
+      --surface-sunken: #222226;
+      --fill: #232327;
+      --fill-hover: #2e2e33;
+      --line: #2a2a2f;
+      --line-strong: #3a3a41;
+
+      --text: #f4f4f6;
+      --text-secondary: #b8b8c2;
+      --muted: #9a9aa5;
+      --text-on-accent: #140f33;
+      --text-on-danger: #2a0710;
+
+      --accent: #8d7dff;
+      --accent-hover: #a194ff;
+      --accent-active: #b4aaff;
+      --accent-soft: rgba(141, 125, 255, 0.14);
+      --accent-soft-strong: rgba(141, 125, 255, 0.24);
+      --accent-line: rgba(141, 125, 255, 0.50);
+      --accent-strong-text: #b4aaff;
+
+      --danger: #ff6f83;
+      --danger-soft: rgba(255, 111, 131, 0.12);
+      --danger-line: rgba(255, 111, 131, 0.38);
+      --success: #45d39a;
+      --success-soft: rgba(69, 211, 154, 0.11);
+      --success-line: rgba(69, 211, 154, 0.38);
+      --warning: #f2b84b;
+      --warning-soft: rgba(242, 184, 75, 0.11);
+      --warning-line: rgba(242, 184, 75, 0.40);
+
+      --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.45);
+      --shadow-cover: 0 2px 8px rgba(0, 0, 0, 0.42);
+      --shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.62);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    ::selection { background: var(--accent-soft-strong); color: var(--text); }
+    * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+
+    html { background: var(--bg); }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-ui);
+      font-size: var(--fs-md);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    h1, h2, h3, h4, p { margin: 0; }
+    ul, ol { margin: 0; padding: 0; list-style: none; }
+    a { color: inherit; text-decoration: none; text-underline-offset: 3px; }
+    img { display: block; max-width: 100%; }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { opacity: 0.46; cursor: not-allowed; }
+    input { caret-color: var(--accent); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted); }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+    .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+    .icon {
+      width: 17px; height: 17px; flex: none;
+      fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
+    .icon-sm { width: 14px; height: 14px; }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.84); }
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .is-pulsing { animation: pulse-dot 1.4s ease-in-out infinite; }
+    .is-spinning { animation: spin 0.9s linear infinite; }
+
+    /* ---- Simulated PJAX progress bar ---- */
+    #pjax-progress {
+      position: fixed; z-index: 1400; top: 0; left: 0;
+      width: 0; height: 3px; border-radius: var(--radius-pill);
+      background: var(--accent); opacity: 0; pointer-events: none;
+      transition: width 240ms var(--ease), opacity 160ms var(--ease);
+    }
+    #pjax-progress.active { opacity: 1; }
+
+    /* ---- Fixed 032 Shell: Sidebar ---- */
+    .sidebar {
+      position: fixed; inset: 0 auto var(--player-h) 0; z-index: 900;
+      width: var(--sidebar-w);
+      display: flex; flex-direction: column;
+      padding: 16px 12px 12px;
+      background: var(--bg-chrome);
+      border-right: 1px solid var(--line);
+    }
+    .brand-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 2px 10px 14px;
+    }
+    .wordmark {
+      display: inline-flex; align-items: center; gap: 9px;
+      color: var(--text); font-weight: 800;
+    }
+    .wordmark-icon { width: 26px; height: 26px; border-radius: var(--radius-sm); }
+    .wordmark span { font-size: var(--fs-head); line-height: 1; letter-spacing: -0.03em; }
+    .wordmark small {
+      margin-left: -2px; font-size: var(--fs-xs); letter-spacing: 0.12em;
+      color: var(--muted); font-weight: 700;
+    }
+    .wordmark-badge {
+      font-size: var(--fs-xs); font-weight: 600; padding: 2px 8px; border-radius: var(--radius-sm);
+      color: var(--accent-strong-text); background: var(--accent-soft);
+    }
+
+    .sidebar-pill-btn {
+      display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px;
+      padding: 0 11px; margin-bottom: 10px; border: 0; border-radius: var(--radius-md);
+      color: var(--text); background: var(--fill); font-size: var(--fs-sm); font-weight: 600;
+      text-align: left; transition: background var(--dur-fast) var(--ease);
+    }
+    .sidebar-pill-btn:hover { background: var(--fill-hover); }
+    .sidebar-pill-btn .icon { color: var(--accent-strong-text); }
+    .sidebar-pill-btn.is-admin-entry {
+      margin: 8px 0 2px; border: 1px solid var(--line); background: var(--surface);
+    }
+    .sidebar-pill-btn.is-admin-entry:hover { background: var(--surface-hover); }
+    .sidebar-pill-btn.is-search {
+      color: var(--text-secondary); font-weight: 500;
+    }
+    .sidebar-pill-btn.is-search .icon { color: var(--muted); }
+    .sidebar-pill-btn kbd {
+      margin-left: auto; padding: 1px 6px; border: 1px solid var(--line-strong);
+      border-radius: var(--radius-sm); font-size: var(--fs-xs); font-weight: 600; color: var(--muted);
+    }
+
+    .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+    .nav-section-title {
+      padding: 13px 10px 5px; color: var(--muted);
+      font-size: var(--fs-xs); font-weight: 600;
+    }
+    .sidebar-scroll > .nav-section-title:first-child,
+    .nav-group > .nav-section-title:first-child { padding-top: 4px; }
+
+    .side-nav { display: grid; gap: 2px; }
+    .side-nav-item {
+      display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px;
+      padding: 0 11px; border: 0; border-radius: var(--radius-row);
+      background: transparent; color: var(--text-secondary);
+      font-size: var(--fs-md); font-weight: 500; text-align: left;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .side-nav-item:hover { color: var(--text); background: var(--surface-hover); }
+    .side-nav-item.active { color: var(--text); background: var(--fill); font-weight: 700; }
+    .side-nav-item.active .icon { color: var(--accent-strong-text); }
+
+    .nav-badge {
+      margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px;
+      border-radius: var(--radius-pill);
+      background: var(--accent-soft); color: var(--accent-strong-text);
+      font-size: var(--fs-xs); font-weight: 700; font-variant-numeric: tabular-nums;
+      display: inline-grid; place-items: center;
+      transition: transform 180ms var(--ease), background 180ms var(--ease);
+    }
+    .nav-badge.is-bump { transform: scale(1.16); background: var(--accent-soft-strong); }
+    .nav-badge.is-primary-total {
+      background: var(--accent); color: var(--text-on-accent);
+    }
+
+    .sidebar-footer {
+      display: flex; align-items: center; gap: 4px;
+      margin-top: 8px; padding-top: 9px; border-top: 1px solid var(--line);
+    }
+    .health-line {
+      display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px;
+      padding: 4px 7px; border-radius: var(--radius-row);
+    }
+    .status-dot {
+      width: 7px; height: 7px; border-radius: 50%; flex: none;
+      background: var(--success); box-shadow: 0 0 0 3px var(--success-soft);
+    }
+    .health-copy { min-width: 0; }
+    .health-copy strong {
+      display: block; font-size: var(--fs-xs); font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .health-copy small {
+      display: block; font-size: var(--fs-xs); color: var(--muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+
+    .icon-btn {
+      display: inline-grid; place-items: center;
+      width: 32px; height: 32px; border: 0; border-radius: var(--radius-sm);
+      background: transparent; color: var(--muted);
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .icon-btn:hover { background: var(--surface-hover); color: var(--text); }
+
+    /* ---- Bottom Fixed Player Bar (Ink Transport Rule) ---- */
+    .player-bar {
+      position: fixed; inset: auto 0 0; z-index: 950; height: var(--player-h);
+      display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      align-items: center; gap: 16px; padding: 0 20px;
+      background: var(--bg-panel); border-top: 1px solid var(--line);
+    }
+    .player-now { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .player-cover {
+      width: 48px; height: 48px; border-radius: var(--radius-cover);
+      object-fit: cover; flex: none; background: var(--surface-sunken);
+      box-shadow: var(--shadow-cover);
+    }
+    .player-meta { min-width: 0; }
+    .player-meta strong {
+      display: block; font-size: var(--fs-sm); font-weight: 650;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .player-meta span {
+      display: block; font-size: var(--fs-xs); color: var(--muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .player-center { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 260px; }
+    .player-controls { display: flex; align-items: center; gap: 10px; }
+    .play-main {
+      width: 44px; height: 44px; border: 0; border-radius: 50%;
+      background: var(--text); color: var(--bg);
+      display: grid; place-items: center;
+      transition: transform var(--dur-fast) var(--ease);
+    }
+    .play-main:hover { transform: scale(1.06); }
+    .player-track-bar {
+      display: flex; align-items: center; gap: 8px; width: 100%;
+      font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums;
+    }
+    .progress-rail {
+      flex: 1; height: 5px; border-radius: var(--radius-pill);
+      background: var(--surface-sunken); overflow: hidden;
+    }
+    .progress-rail > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+    .player-right {
+      display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+      font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums;
+    }
+    .format-pill {
+      padding: 2px 8px; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: var(--fs-xs); font-weight: 600;
+    }
+
+    /* ---- Main Workspace ---- */
+    .app-main {
+      min-height: 100vh;
+      margin-left: var(--sidebar-w);
+      padding: 24px var(--content-gutter) calc(var(--player-h) + 52px);
+    }
+    .workspace { max-width: 1120px; margin: 0 auto; }
+
+    /* ---- Prototype Controls Bar ---- */
+    .proto-bar {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px;
+      margin-bottom: 22px; padding: 9px 14px;
+      border: 1px dashed var(--line-strong); border-radius: var(--radius-md);
+      background: var(--bg-soft); font-size: var(--fs-xs); color: var(--text-secondary);
+    }
+    .proto-tag {
+      padding: 2px 8px; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text); font-weight: 700;
+    }
+    .proto-sep { width: 1px; height: 16px; background: var(--line-strong); }
+    .proto-group {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 2px; border-radius: var(--radius-pill);
+      background: var(--surface); border: 1px solid var(--line);
+    }
+    .proto-btn {
+      border: 0; border-radius: var(--radius-pill); padding: 4px 10px;
+      background: transparent; color: var(--text-secondary);
+      font-size: 0.74rem; font-weight: 600;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .proto-btn:hover { color: var(--text); }
+    .proto-btn.active { background: var(--accent-soft); color: var(--accent-strong-text); }
+    .proto-spacer { flex: 1; }
+
+    /* ---- Buttons (One Violet Rule + Filled Control Rule) ---- */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      border: 0; border-radius: var(--radius-pill);
+      padding: 0.54rem 1rem; font-size: var(--fs-sm); font-weight: 600;
+      line-height: 1.2; white-space: nowrap;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform 100ms var(--ease);
+    }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn-primary { background: var(--accent); color: var(--text-on-accent); }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn-secondary { background: var(--fill); color: var(--text); }
+    .btn-secondary:hover:not(:disabled) { background: var(--fill-hover); }
+    .btn-ghost { background: transparent; color: var(--text-secondary); }
+    .btn-ghost:hover:not(:disabled) { background: var(--fill); color: var(--text); }
+    .btn-danger-ghost { background: transparent; color: var(--danger); }
+    .btn-danger-ghost:hover:not(:disabled) { background: var(--danger-soft); }
+    .btn-sm { padding: 0.42rem 0.84rem; font-size: var(--fs-sm); }
+    .btn-xs { padding: 0.34rem 0.72rem; font-size: var(--fs-xs); }
+
+    /* ---- Page Header ---- */
+    .page-header {
+      display: flex; align-items: flex-end; justify-content: space-between;
+      gap: 16px; flex-wrap: wrap; margin-bottom: 20px;
+    }
+    .page-title-wrap { min-width: 0; }
+    .page-title-row { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    .page-title-row h1 {
+      font-size: var(--fs-h1); font-weight: 800; letter-spacing: -0.025em; line-height: 1.15;
+    }
+    .title-count-pill {
+      padding: 3px 10px; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: var(--fs-xs); font-weight: 700; font-variant-numeric: tabular-nums;
+    }
+    .title-count-pill.has-items {
+      background: var(--accent-soft); color: var(--accent-strong-text);
+    }
+    .title-count-pill.is-clear {
+      background: var(--success-soft); color: var(--success);
+    }
+    .page-subtitle {
+      margin-top: 6px; max-width: 68ch;
+      color: var(--text-secondary); font-size: var(--fs-sm);
+    }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* ---- Home Footer Preview Banner (shown in Library sidebar mode) ---- */
+    .home-preview-strip {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      margin-bottom: 18px; padding: 11px 16px;
+      border: 1px solid var(--accent-line); border-radius: var(--radius-md);
+      background: var(--accent-soft); font-size: var(--fs-sm);
+    }
+    .home-preview-meta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; color: var(--text-secondary); }
+    .home-preview-meta strong { color: var(--text); font-variant-numeric: tabular-nums; }
+    .home-preview-link {
+      display: inline-flex; align-items: center; gap: 6px;
+      color: var(--accent-strong-text); font-weight: 650;
+    }
+    .home-preview-link:hover { text-decoration: underline; }
+
+    /* ---- Toast ---- */
+    .toast-region {
+      position: fixed; right: 24px; bottom: calc(var(--player-h) + 18px); z-index: 1200;
+      display: grid; gap: 8px; max-width: 420px; pointer-events: none;
+    }
+    .toast {
+      display: flex; align-items: center; gap: 10px; padding: 11px 15px;
+      border: 1px solid var(--line-strong); border-radius: var(--radius-md);
+      background: var(--surface); color: var(--text); font-size: var(--fs-sm);
+      box-shadow: var(--shadow-pop); pointer-events: auto;
+    }
+    .toast-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); flex: none; }
+    .toast-dot.is-info { background: var(--accent); }
+
+    /* ---- Quiet Plane Panel (DESIGN.md: 1px border, zero shadow, zero nested cards) ---- */
+    .panel {
+      border: 1px solid var(--line); border-radius: var(--radius-lg);
+      background: var(--surface);
+    }
+    .panel-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; padding: 14px 18px;
+      border-bottom: 1px solid var(--line);
+    }
+    .panel-head h2 { font-size: var(--fs-lg); font-weight: 700; letter-spacing: -0.01em; }
+    .panel-head p { margin-top: 2px; font-size: var(--fs-sm); color: var(--muted); }
+
+    /* ---- Quick Wins / AI Acceleration Strip ---- */
+    .quick-wins { margin-bottom: 28px; overflow: hidden; }
+    .qw-list { display: grid; }
+    .qw-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px 16px; flex-wrap: wrap; padding: 12px 18px;
+      border-bottom: 1px solid var(--line);
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .qw-row:last-child { border-bottom: 0; }
+    .qw-row:hover { background: var(--bg-soft); }
+    .qw-copy { display: flex; align-items: flex-start; gap: 12px; min-width: 0; flex: 1 1 320px; }
+    .qw-ic {
+      width: 34px; height: 34px; border-radius: var(--radius-row);
+      background: var(--fill); color: var(--text-secondary);
+      display: grid; place-items: center; flex: none;
+    }
+    .qw-ic.is-ai { background: var(--accent-soft); color: var(--accent-strong-text); }
+    .qw-text { min-width: 0; }
+    .qw-text strong { font-size: var(--fs-sm); font-weight: 650; }
+    .qw-text span {
+      display: block; margin-top: 1px; font-size: var(--fs-xs); color: var(--muted);
+    }
+    .qw-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* AI active progress inside Quick Wins */
+    .ai-run-box {
+      padding: 13px 18px; border-bottom: 1px solid var(--line);
+      background: var(--bg-soft); display: grid; gap: 9px;
+    }
+    .ai-run-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    .ai-run-title { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); font-weight: 650; }
+    .run-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+    .run-dot.is-paused { background: var(--warning); }
+    .ai-run-meta {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap;
+      font-size: var(--fs-xs); color: var(--text-secondary); font-variant-numeric: tabular-nums;
+    }
+
+    /* Unified Undo Disclosure */
+    .undo-disclosure { background: var(--bg-soft); }
+    .undo-disclosure summary {
+      list-style: none; cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 18px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-secondary);
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .undo-disclosure summary::-webkit-details-marker { display: none; }
+    .undo-disclosure summary:hover { background: var(--fill); color: var(--text); }
+    .undo-disclosure[open] summary { border-bottom: 1px solid var(--line); color: var(--text); }
+    .undo-summary-left { display: flex; align-items: center; gap: 8px; }
+    .undo-chevron { transition: transform var(--dur-fast) var(--ease); }
+    .undo-disclosure[open] .undo-chevron { transform: rotate(180deg); }
+    .undo-list { padding: 6px 10px 10px; display: grid; gap: 2px; }
+    .undo-row {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 7px 10px; border-radius: var(--radius-row); font-size: var(--fs-xs);
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .undo-row:hover { background: var(--surface); }
+    .undo-row strong { font-weight: 650; color: var(--text); }
+    .undo-row-reason { color: var(--muted); flex: 1; min-width: 180px; }
+
+    /* ---- Section Headings (More space above than below; NO eyebrows/kickers) ---- */
+    .section-block { margin-top: 28px; }
+    .section-head {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; margin-bottom: 12px;
+    }
+    .section-head-left { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+    .section-head h2 { font-size: var(--fs-head); font-weight: 700; letter-spacing: -0.01em; }
+    .section-count {
+      font-size: var(--fs-xs); font-weight: 700; color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .section-note { font-size: var(--fs-sm); color: var(--muted); }
+
+    /* ---- Ring 1: Core Review Matrix (Structured asymmetric layout, zero nested cards) ---- */
+    .core-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .queue-panel {
+      display: flex; flex-direction: column; justify-content: space-between; gap: 14px;
+      padding: 16px 18px;
+      border: 1px solid var(--line); border-radius: var(--radius-lg);
+      background: var(--surface);
+      transition: border-color var(--dur-fast) var(--ease);
+    }
+    .queue-panel:hover { border-color: var(--line-strong); }
+    .queue-panel.is-lead { grid-column: 1 / -1; }
+    .queue-panel.is-empty { background: var(--bg-soft); }
+
+    .queue-top {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+    }
+    .queue-title-group { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+    .queue-ic {
+      width: 34px; height: 34px; border-radius: var(--radius-row);
+      background: var(--fill); color: var(--text-secondary);
+      display: grid; place-items: center; flex: none; margin-top: 1px;
+    }
+    .queue-title-group h3 { font-size: var(--fs-lg); font-weight: 700; line-height: 1.3; }
+    .queue-desc { margin-top: 2px; font-size: var(--fs-sm); color: var(--muted); }
+    .queue-num {
+      font-size: var(--fs-h1); font-weight: 800; line-height: 1;
+      letter-spacing: -0.03em; font-variant-numeric: tabular-nums;
+      color: var(--text); flex: none;
+    }
+    .queue-num.is-zero { color: var(--muted); font-weight: 600; font-size: var(--fs-head); }
+
+    /* Work Review 4-segment breakdown bar (inside lead panel) */
+    .subqueue-strip {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px; padding-top: 2px;
+    }
+    .subqueue-link {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 8px 11px; border: 0; border-radius: var(--radius-row);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: var(--fs-xs); font-weight: 500; text-align: left;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .subqueue-link:hover { background: var(--fill-hover); color: var(--text); }
+    .subqueue-link strong { font-size: var(--fs-md); font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+    .subqueue-link.is-zero { opacity: 0.55; }
+
+    /* Semantic breakdown pills (subtle tinted status tags) */
+    .signal-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .sig-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: var(--fs-xs); font-weight: 550; font-variant-numeric: tabular-nums;
+    }
+    .sig-pill.is-warn { background: var(--warning-soft); color: var(--warning); border: 1px solid var(--warning-line); }
+    .sig-pill.is-ok { background: var(--success-soft); color: var(--success); border: 1px solid var(--success-line); }
+    .sig-pill.is-danger { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger-line); }
+    .sig-pill.is-accent { background: var(--accent-soft); color: var(--accent-strong-text); }
+
+    /* Avatar visual preview strip inside Avatar panel */
+    .avatar-preview-strip {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .avatar-mini-pair {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 4px 6px; border-radius: var(--radius-row); background: var(--bg-soft);
+    }
+    .avatar-mini-img {
+      width: 28px; height: 28px; border-radius: var(--radius-cover);
+      object-fit: cover; background: var(--surface-sunken); box-shadow: var(--shadow-xs);
+    }
+    .avatar-mini-arrow { font-size: 0.72rem; color: var(--muted); }
+    .avatar-mini-name { font-size: 0.74rem; color: var(--text-secondary); max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .queue-foot {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line);
+    }
+    .shortcut-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .shortcut-chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 5px 10px; border: 0; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .shortcut-chip:hover { background: var(--fill-hover); color: var(--text); }
+
+    /* ---- Inline Adopted Queue: Artist Relations ---- */
+    .inline-queue-panel { margin-top: 14px; overflow: hidden; }
+    .inline-rows { padding: 6px; display: grid; gap: 2px; }
+    .inline-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; padding: 10px 12px;
+      border-radius: var(--radius-row);
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .inline-row:hover { background: var(--surface-hover); }
+    .inline-row-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; flex: 1; }
+    .inline-row-title { font-size: var(--fs-sm); font-weight: 650; }
+    .inline-row-meta { font-size: var(--fs-xs); color: var(--muted); }
+    .inline-row-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+
+    /* ---- Ring 2: Discovery & Acquisition Strip (Non-badge tier) ---- */
+    .tier2-grid {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+      border: 1px solid var(--line); border-radius: var(--radius-lg);
+      background: var(--surface); overflow: hidden;
+    }
+    .tier2-cell {
+      display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+      padding: 15px 17px; border-right: 1px solid var(--line);
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .tier2-cell:last-child { border-right: 0; }
+    .tier2-cell:hover { background: var(--bg-soft); }
+    .tier2-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+    .tier2-top h3 { font-size: var(--fs-sm); font-weight: 650; }
+    .tier2-count { font-size: 1.15rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .tier2-count.is-warn { color: var(--warning); }
+    .tier2-count.is-zero { color: var(--muted); font-weight: 600; }
+    .tier2-desc { font-size: var(--fs-sm); color: var(--muted); }
+    .tier2-link {
+      display: inline-flex; align-items: center; gap: 4px; align-self: flex-start;
+      padding: 0; border: 0; background: transparent;
+      color: var(--text-secondary); font-size: var(--fs-xs); font-weight: 650;
+    }
+    .tier2-link:hover { color: var(--accent-strong-text); }
+
+    /* ---- Ring 3: Library Hygiene & Ops (Shown only when > 0) ---- */
+    .ops-list { padding: 6px; display: grid; gap: 2px; }
+    .ops-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: var(--radius-row);
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .ops-row:hover { background: var(--surface-hover); }
+    .ops-left { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1 1 260px; }
+    .ops-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); flex: none; margin-top: 7px; }
+    .ops-dot.is-danger { background: var(--danger); }
+    .ops-copy { min-width: 0; }
+    .ops-title { font-size: var(--fs-sm); font-weight: 600; display: block; }
+    .ops-sub { font-size: var(--fs-xs); color: var(--muted); display: block; margin-top: 1px; }
+
+    /* ---- Zero State (Hub All-Clear & Sub-Queue Continuous Relay) ---- */
+    .zero-state {
+      display: flex; flex-direction: column; align-items: center; text-align: center;
+      gap: 10px; padding: 40px 24px;
+      border: 1px solid var(--line); border-radius: var(--radius-lg);
+      background: var(--surface);
+    }
+    .zero-ic {
+      width: 44px; height: 44px; border-radius: 50%;
+      background: var(--success-soft); color: var(--success);
+      display: grid; place-items: center;
+    }
+    .zero-state h2, .zero-state h3 { font-size: 1.08rem; font-weight: 700; }
+    .zero-state p { max-width: 52ch; font-size: var(--fs-sm); color: var(--muted); }
+    .zero-actions { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+
+    /* ---- Sub-Workbench Simulator View ---- */
+    .sub-breadcrumb {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; margin-bottom: 14px;
+    }
+    .crumb-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs-sm); }
+    .crumb-back {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 5px 11px; border: 0; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text); font-size: var(--fs-xs); font-weight: 600;
+    }
+    .crumb-back:hover { background: var(--fill-hover); }
+    .url-pill {
+      padding: 3px 10px; border-radius: var(--radius-sm);
+      background: var(--bg-soft); border: 1px solid var(--line);
+      font-family: var(--font-mono); font-size: 0.73rem; color: var(--muted);
+    }
+    .filter-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+    .filter-chip {
+      display: inline-flex; align-items: center; gap: 6px; height: 34px;
+      padding: 0 13px; border: 0; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .filter-chip:hover { background: var(--fill-hover); color: var(--text); }
+    .filter-chip.active { background: var(--accent); color: var(--text-on-accent); }
+
+    .sub-list { display: grid; gap: 10px; }
+    .sub-item {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 14px; flex-wrap: wrap; padding: 14px 16px;
+      border: 1px solid var(--line); border-radius: var(--radius-lg);
+      background: var(--surface);
+    }
+    .sub-item-left { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
+    .sub-thumb {
+      width: 48px; height: 48px; border-radius: var(--radius-cover);
+      object-fit: cover; flex: none; background: var(--surface-sunken); box-shadow: var(--shadow-cover);
+    }
+    .sub-item-info { min-width: 0; }
+    .sub-item-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .sub-item-head strong { font-size: 0.94rem; font-weight: 700; }
+    .sub-item-sub { margin-top: 3px; font-size: var(--fs-xs); color: var(--muted); }
+    .sub-item-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    /* ---- Mobile Nav & Responsive ---- */
+    .mobile-nav { display: none; }
+    .more-sheet { display: none; }
+
+    @media (max-width: 900px) {
+      .sidebar { display: none; }
+      .app-main {
+        margin-left: 0;
+        padding: 18px 16px calc(var(--player-h) + 84px);
+      }
+      .core-grid { grid-template-columns: 1fr; }
+      .subqueue-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .tier2-grid { grid-template-columns: 1fr; }
+      .tier2-cell { border-right: 0; border-bottom: 1px solid var(--line); }
+      .tier2-cell:last-child { border-bottom: 0; }
+      .player-bar { grid-template-columns: minmax(0, 1fr) auto; }
+      .player-right { display: none; }
+      .player-center { min-width: 0; }
+      .player-track-bar { display: none; }
+
+      .mobile-nav {
+        position: fixed; inset: auto 0 var(--player-h); z-index: 940;
+        height: 60px; display: grid; grid-template-columns: repeat(4, 1fr);
+        background: var(--bg-panel); border-top: 1px solid var(--line);
+      }
+      .mobile-nav-btn {
+        position: relative; display: flex; flex-direction: column; align-items: center;
+        justify-content: center; gap: 3px; border: 0; background: transparent;
+        color: var(--text-secondary); font-size: var(--fs-xs); font-weight: 600;
+      }
+      .mobile-nav-btn.active { color: var(--accent-strong-text); }
+      .mobile-nav-btn .nav-badge {
+        position: absolute; top: 4px; right: 14%; margin: 0;
+        min-width: 18px; height: 18px; padding: 0 5px; font-size: var(--fs-xs);
+      }
+      .more-sheet {
+        position: fixed; inset: auto 12px calc(var(--player-h) + 66px) 12px; z-index: 960;
+        display: block; padding: 12px; border: 1px solid var(--line);
+        border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-pop);
+      }
+      .proto-group { flex-wrap: wrap; border-radius: var(--radius-md); }
+      .qw-copy, .ops-left, .inline-row-main, .sub-item-left { flex-basis: 100%; }
+      .qw-actions, .inline-row-actions, .sub-item-actions { width: 100%; justify-content: flex-start; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div id="pjax-progress" aria-hidden="true"></div>
+
+  <!-- SVG Icon Sprite (aligned with internal/http/assets/icons.svg) -->
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9v10.5a1 1 0 0 0 1 1H10v-6h4v6h3.5a1 1 0 0 0 1-1V9"/></symbol>
+    <symbol id="i-albums" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/></symbol>
+    <symbol id="i-artist" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.8"/><path d="M4.5 20.5c.8-3.7 3.9-5.6 7.5-5.6s6.7 1.9 7.5 5.6"/></symbol>
+    <symbol id="i-tracks" viewBox="0 0 24 24"><path d="M9 18V5.5L21 3v12.5"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="15.5" r="3"/></symbol>
+    <symbol id="i-works" viewBox="0 0 24 24"><path d="M6.5 3h11L21.5 9 12 21 2.5 9z"/><path d="M2.5 9h19"/><path d="M9.5 3 8 9l4 12"/><path d="M14.5 3 16 9l-4 12"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M10 3.5 11.6 8.4 16.5 10l-4.9 1.6L10 16.5 8.4 11.6 3.5 10l4.9-1.6Z"/><path d="M17.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8Z"/></symbol>
+    <symbol id="i-console" viewBox="0 0 24 24"><path d="M4 21v-6M4 9V3M12 21v-9M12 6V3M20 21v-4M20 11V3M1.5 15h5M9.5 6h5M17.5 17h5"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13 6 5.5h12L20.5 13v6a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19v-6Z"/><path d="M3.5 13h4.8l1.7 2.4h4l1.7-2.4h4.8"/></symbol>
+    <symbol id="i-matches" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.4 2.3 4.6-4.8"/></symbol>
+    <symbol id="i-lang" viewBox="0 0 24 24"><path d="M4 6h10M9 4v2M12 6c-.6 3.8-2.9 7.2-7 9.5M6.5 9.5c1.3 2 3.1 3.7 5.5 5M14 19l3.2-8.5L20.5 19M15.1 16.2h4.3"/></symbol>
+    <symbol id="i-merges" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.6"/><circle cx="6" cy="18" r="2.6"/><circle cx="18" cy="9" r="2.6"/><path d="M6 8.6v6.8M18 11.6c0 3.8-3.4 4.4-7.5 4.6"/></symbol>
+    <symbol id="i-series" viewBox="0 0 24 24"><path d="M12 3 21 7.5 12 12 3 7.5zM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></symbol>
+    <symbol id="i-enrichment" viewBox="0 0 24 24"><path d="M11 4l1.7 4.6L17.5 10.3l-4.8 1.7L11 16.8l-1.7-4.8L4.5 10.3l4.8-1.7z"/></symbol>
+    <symbol id="i-folder-x" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4.6l2 2.2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM10 11.5l4 4m0-4-4 4"/></symbol>
+    <symbol id="i-rules" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/><circle cx="17" cy="18" r="3"/><path d="m14.9 15.9 4.2 4.2"/></symbol>
+    <symbol id="i-ai" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5"/><path d="M9.5 9.5h5v5h-5zM9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5.5 12.5l4.2 4.2 8.8-9.2" stroke-width="2.2"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-3.8-3.8"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.1A8.5 8.5 0 1 1 9.9 3.5a6.6 6.6 0 0 0 10.6 10.6z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.7-4.4L4 8M4 4v4h4M4 13a8 8 0 0 0 14.7 4.4L20 16M20 20v-4h-4"/></symbol>
+    <symbol id="i-credits" viewBox="0 0 24 24"><path d="M16 4h4v4M14 10l6-6M8 20H4v-4M10 14l-6 6M4 8V4h4M4 4l6 6M20 16v4h-4M20 20l-6-6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m20.5 15.5-4.5-4.5-6.5 6.5"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M8 5.4v13.2c0 .9 1 1.4 1.7 1L19.9 13a1.15 1.15 0 0 0 0-2L9.7 4.5C9 4 8 4.5 8 5.4z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7.2 5h3.2c.4 0 .7.3.7.7v12.6c0 .4-.3.7-.7.7H7.2a.7.7 0 0 1-.7-.7V5.7c0-.4.3-.7.7-.7zm6.4 0h3.2c.4 0 .7.3.7.7v12.6c0 .4-.3.7-.7.7h-3.2a.7.7 0 0 1-.7-.7V5.7c0-.4.3-.7.7-.7z"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M19 5.6v12.8c0 .8-.9 1.3-1.6.9L7.6 13a1.05 1.05 0 0 1 0-1.8l9.8-6.4c.7-.4 1.6 0 1.6.8z"/><path d="M5 5v14"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 5.6v12.8c0 .8.9 1.3 1.6.9l9.8-6.3a1.05 1.05 0 0 0 0-1.8L6.6 4.8c-.7-.4-1.6 0-1.6.8z"/><path d="M19 5v14"/></symbol>
+  </svg>
+
+  <!-- Sidebar (Admin Workspace Mode & Library Preview Mode) -->
+  <aside class="sidebar" id="sidebar" aria-label="主导航">
+    <div class="brand-row">
+      <a class="wordmark" href="#review-hub" data-go="hub">
+        <img class="wordmark-icon" src="../internal/http/assets/icon-96.png" alt="" width="26" height="26">
+        <span>032</span>
+        <small id="wordmark-sub">ADMIN</small>
+      </a>
+      <span class="wordmark-badge" id="wordmark-badge">工作区</span>
+    </div>
+
+    <!-- Admin mode back button -->
+    <button type="button" class="sidebar-pill-btn" id="btn-to-library" data-sidebar-mode="library">
+      <svg class="icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg>
+      <span>返回音乐库（预览角标）</span>
+    </button>
+
+    <!-- Library mode search button -->
+    <button type="button" class="sidebar-pill-btn is-search" id="btn-lib-search" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+      <span>搜索曲库</span><kbd>/</kbd>
+    </button>
+
+    <div class="sidebar-scroll">
+      <!-- Admin Nav -->
+      <div class="nav-group" id="nav-admin">
+        <p class="nav-section-title">总览与运维</p>
+        <nav class="side-nav" aria-label="总览与运维">
+          <button type="button" class="side-nav-item" data-toast-nav="控制台总览 (/admin)">
+            <svg class="icon" aria-hidden="true"><use href="#i-console"></use></svg>
+            <span>控制台总览</span>
+          </button>
+          <button type="button" class="side-nav-item" data-toast-nav="缺失文件与清理 (/admin/library/missing)">
+            <svg class="icon" aria-hidden="true"><use href="#i-folder-x"></use></svg>
+            <span>缺失文件与清理</span>
+          </button>
+          <button type="button" class="side-nav-item" data-toast-nav="专辑规则 (/admin/library/rules)">
+            <svg class="icon" aria-hidden="true"><use href="#i-rules"></use></svg>
+            <span>专辑规则</span>
+          </button>
+        </nav>
+
+        <p class="nav-section-title">审核中心</p>
+        <nav class="side-nav" aria-label="审核中心">
+          <button type="button" class="side-nav-item active" data-nav="review-hub" data-go="hub" aria-current="page">
+            <svg class="icon" aria-hidden="true"><use href="#i-inbox"></use></svg>
+            <span>待审总览</span>
+            <span class="nav-badge is-primary-total" data-badge-key="core">47</span>
+          </button>
+          <button type="button" class="side-nav-item" data-nav="work-review" data-open-queue="work-review">
+            <svg class="icon" aria-hidden="true"><use href="#i-works"></use></svg>
+            <span>作品关联审核</span>
+            <span class="nav-badge" data-badge-key="work-review">14</span>
+          </button>
+          <button type="button" class="side-nav-item" data-nav="matches" data-open-queue="identity">
+            <svg class="icon" aria-hidden="true"><use href="#i-matches"></use></svg>
+            <span>艺术家与身份审核</span>
+            <span class="nav-badge" data-badge-key="matches">28</span>
+          </button>
+          <button type="button" class="side-nav-item" data-nav="artist-aliases" data-open-queue="aliases">
+            <svg class="icon" aria-hidden="true"><use href="#i-lang"></use></svg>
+            <span>中文别名补全</span>
+            <span class="nav-badge" data-badge-key="artist-aliases">3</span>
+          </button>
+          <button type="button" class="side-nav-item" data-toast-nav="合并历史 (/admin/merges)">
+            <svg class="icon" aria-hidden="true"><use href="#i-merges"></use></svg>
+            <span>合并历史</span>
+          </button>
+          <button type="button" class="side-nav-item" data-toast-nav="系列管理 (/admin/series)">
+            <svg class="icon" aria-hidden="true"><use href="#i-series"></use></svg>
+            <span>系列管理</span>
+          </button>
+        </nav>
+
+        <p class="nav-section-title">内容与后台任务</p>
+        <nav class="side-nav" aria-label="内容与后台任务">
+          <button type="button" class="side-nav-item" data-toast-nav="元数据自动增强 (/admin/enrichment)">
+            <svg class="icon" aria-hidden="true"><use href="#i-enrichment"></use></svg>
+            <span>元数据自动增强</span>
+          </button>
+          <button type="button" class="side-nav-item" data-toast-nav="AI 设置中心 (/admin/settings/ai)">
+            <svg class="icon" aria-hidden="true"><use href="#i-ai"></use></svg>
+            <span>AI 设置中心</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- Library Nav Preview -->
+      <div class="nav-group" id="nav-library" hidden>
+        <p class="nav-section-title">我的媒体库</p>
+        <nav class="side-nav" aria-label="音乐库">
+          <button type="button" class="side-nav-item active" data-toast-nav="音乐库主页 (/admin/home)">
+            <svg class="icon" aria-hidden="true"><use href="#i-home"></use></svg>
+            <span>主页</span>
+          </button>
+          <button type="button" class="side-nav-item" data-toast-nav="专辑库 (/admin/albums)">
+            <svg class="icon" aria-hidden="true"><use href="#i-albums"></use></svg>
+            <span>专辑</span>
+          </button>
+          <button type="button" class="side-nav-item" data-toast-nav="歌手 (/admin/artists/album)">
+            <svg class="icon" aria-hidden="true"><use href="#i-artist"></use></svg>
+            <span>歌手</span>
+          </button>
+          <button type="button" class="side-nav-item" data-toast-nav="歌曲 (/admin/tracks)">
+            <svg class="icon" aria-hidden="true"><use href="#i-tracks"></use></svg>
+            <span>歌曲</span>
+          </button>
+          <button type="button" class="side-nav-item" data-toast-nav="作品 (/admin/works)">
+            <svg class="icon" aria-hidden="true"><use href="#i-works"></use></svg>
+            <span>作品</span>
+          </button>
+          <button type="button" class="side-nav-item" data-toast-nav="发现新音乐 (/admin/discover)">
+            <svg class="icon" aria-hidden="true"><use href="#i-sparkle"></use></svg>
+            <span>发现</span>
+          </button>
+        </nav>
+      </div>
+    </div>
+
+    <!-- Library Mode Bottom Admin Entry (Unified Core Badge!) -->
+    <button type="button" class="sidebar-pill-btn is-admin-entry" id="sidebar-admin-entry" data-sidebar-mode="admin" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-gear"></use></svg>
+      <span>管理后台</span>
+      <span class="nav-badge is-primary-total" data-badge-key="core">47</span>
+    </button>
+
+    <div class="sidebar-footer">
+      <div class="health-line" title="17,595 首歌曲 · 1,751 张专辑">
+        <span class="status-dot" aria-hidden="true"></span>
+        <div class="health-copy">
+          <strong>音乐库已就绪</strong>
+          <small class="tabular">17,595 首 · 1,751 张专辑</small>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="btn-theme" title="切换浅色/深色主题" aria-label="切换浅色/深色主题">
+        <svg class="icon" id="theme-icon" aria-hidden="true"><use href="#i-moon"></use></svg>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <main class="app-main" id="app-main">
+    <div class="workspace">
+      <!-- Prototype Interactive Controls -->
+      <div class="proto-bar" role="region" aria-label="静态原型演示控制">
+        <span class="proto-tag">静态原型 · 演示数据</span>
+        <div class="proto-group" role="group" aria-label="演示场景预设">
+          <button type="button" class="proto-btn active" data-preset="standard">标准积压 (45)</button>
+          <button type="button" class="proto-btn" data-preset="small-only">仅剩小队列 (5)</button>
+          <button type="button" class="proto-btn" data-preset="rg-unready">RG 未就绪</button>
+          <button type="button" class="proto-btn" data-preset="inbox-zero">全部清零</button>
+        </div>
+        <span class="proto-sep" aria-hidden="true"></span>
+        <div class="proto-group" role="group" aria-label="侧栏视角">
+          <button type="button" class="proto-btn active" data-sidebar-mode="admin">管理工作区</button>
+          <button type="button" class="proto-btn" data-sidebar-mode="library">音乐库角标视角</button>
+        </div>
+        <span class="proto-spacer"></span>
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-theme-inline">切换深色</button>
+        <button type="button" class="btn btn-ghost btn-xs" id="btn-reset-demo">重置演示</button>
+      </div>
+
+      <!-- Library Home Footer Preview (visible when inspecting Library mode) -->
+      <div class="home-preview-strip" id="home-preview-strip" hidden>
+        <div class="home-preview-meta">
+          <span><strong>1,751</strong> 张专辑</span>
+          <span><strong>17,595</strong> 首歌曲</span>
+          <span><strong>318</strong> 部作品</span>
+          <span class="muted">（播放器主页 `/admin/home` 底部状态栏效果预览）</span>
+        </div>
+        <button type="button" class="home-preview-link btn-ghost btn-xs" data-sidebar-mode="admin">
+          <span>待审核事项</span>
+          <span class="nav-badge is-primary-total" data-badge-key="core">47</span>
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+        </button>
+      </div>
+
+      <!-- VIEW 1: Review Center Hub (/admin/review) -->
+      <div id="view-hub">
+        <header class="page-header">
+          <div class="page-title-wrap">
+            <div class="page-title-row">
+              <h1>审核中心总览</h1>
+              <span class="title-count-pill has-items" id="hub-total-pill">核心待审 47 项</span>
+            </div>
+            <p class="page-subtitle" id="hub-subtitle">汇总全站需人工拍板的元数据候选；先用高置信批处理与 AI 预审减负，再逐队列清零。</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="btn-refresh-hub">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-refresh"></use></svg>
+              <span>刷新统计</span>
+            </button>
+            <button type="button" class="btn btn-primary" id="btn-start-relay">
+              <span>开始连续清零</span>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- Quick Wins & AI Acceleration Panel -->
+        <section class="panel quick-wins" id="quick-wins-section" aria-labelledby="qw-heading">
+          <div class="panel-head">
+            <div>
+              <h2 id="qw-heading">快捷减负与 AI 预审</h2>
+              <p>先一次性消化高置信与确定性积压，全部自动处理均记录快照并支持一键撤销。</p>
+            </div>
+            <span class="sig-pill is-accent" id="qw-savings-pill">可一键直清 7 项</span>
+          </div>
+
+          <div id="ai-active-slot" hidden></div>
+
+          <div class="qw-list" id="qw-list"></div>
+
+          <details class="undo-disclosure" id="undo-disclosure">
+            <summary>
+              <span class="undo-summary-left">
+                <span>AI 与批处理最近自动记录</span>
+                <span class="sig-pill tabular" id="undo-count-pill">3 条可撤销</span>
+              </span>
+              <svg class="icon icon-sm undo-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+            </summary>
+            <div class="undo-list" id="undo-list"></div>
+          </details>
+        </section>
+
+        <!-- Ring 1: Core Content Review Queues -->
+        <section class="section-block" aria-labelledby="ring1-heading">
+          <div class="section-head">
+            <div class="section-head-left">
+              <h2 id="ring1-heading">核心内容审核</h2>
+              <span class="section-count" id="ring1-count">47 项</span>
+            </div>
+            <span class="section-note">计入侧边栏「管理后台」与主页底部待审角标</span>
+          </div>
+
+          <div id="ring1-zero-state" class="zero-state" hidden>
+            <div class="zero-ic"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></div>
+            <h3>核心内容审核已全部清零</h3>
+            <p>作品关联、艺术家身份、复合署名、待审头像与中文别名均无积压。曲库新增音乐并触发自动增强后，新的待审项会再次汇总于此。</p>
+          </div>
+
+          <div class="core-grid" id="core-grid"></div>
+        </section>
+
+        <!-- Ring 2: Discovery & Acquisition Confirmation -->
+        <section class="section-block" aria-labelledby="ring2-heading">
+          <div class="section-head">
+            <div class="section-head-left">
+              <h2 id="ring2-heading">发现与入库确认</h2>
+              <span class="section-count" id="ring2-count">11 项</span>
+            </div>
+            <span class="section-note">按需逛「发现新音乐」或跟踪下载时处理，不计入核心审核角标</span>
+          </div>
+          <div class="tier2-grid" id="tier2-grid"></div>
+        </section>
+
+        <!-- Ring 3: Library Hygiene & Operational Warnings (auto-hidden when 0) -->
+        <section class="section-block" id="ring3-section" aria-labelledby="ring3-heading">
+          <div class="section-head">
+            <div class="section-head-left">
+              <h2 id="ring3-heading">曲库整理与运维提醒</h2>
+              <span class="section-count" id="ring3-count">8 项</span>
+            </div>
+            <div class="header-actions">
+              <span class="section-note">仅在存在异常或无引用作品时展示，全部健康时自动隐藏</span>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-clear-ops">模拟全部恢复正常</button>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="ops-list" id="ops-list"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- VIEW 2: Interactive Sub-Workbench Simulator (Filter Presets + Continuous Clear Relay) -->
+      <div id="view-sub" hidden></div>
+    </div>
+  </main>
+
+  <!-- Mobile Bottom Navigation (<= 900px) -->
+  <nav class="mobile-nav" aria-label="移动主导航">
+    <button type="button" class="mobile-nav-btn active" data-go="hub" data-nav="review-hub">
+      <svg class="icon" aria-hidden="true"><use href="#i-inbox"></use></svg>
+      <span>待审总览</span>
+      <span class="nav-badge is-primary-total" data-badge-key="core">47</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-open-queue="work-review" data-nav="work-review">
+      <svg class="icon" aria-hidden="true"><use href="#i-works"></use></svg>
+      <span>作品审核</span>
+      <span class="nav-badge" data-badge-key="work-review">14</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-open-queue="identity" data-nav="matches">
+      <svg class="icon" aria-hidden="true"><use href="#i-matches"></use></svg>
+      <span>艺术家</span>
+      <span class="nav-badge" data-badge-key="matches">28</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" id="btn-mobile-more" aria-expanded="false">
+      <svg class="icon" aria-hidden="true"><use href="#i-dots"></use></svg>
+      <span>更多</span>
+    </button>
+  </nav>
+  <div class="more-sheet" id="mobile-more-sheet" hidden>
+    <nav class="side-nav" aria-label="更多审核入口">
+      <button type="button" class="side-nav-item" data-open-queue="aliases" data-nav="artist-aliases">
+        <svg class="icon" aria-hidden="true"><use href="#i-lang"></use></svg>
+        <span>中文别名补全</span>
+        <span class="nav-badge" data-badge-key="artist-aliases">3</span>
+      </button>
+      <button type="button" class="side-nav-item" id="btn-mobile-theme">
+        <svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg>
+        <span>切换浅色 / 深色主题</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Fixed Bottom Player Bar -->
+  <footer class="player-bar" aria-label="底部播放栏">
+    <div class="player-now">
+      <img class="player-cover" src="assets/gentou.jpg" alt="幻燈 专辑封面" width="48" height="48">
+      <div class="player-meta">
+        <strong>左右盲</strong>
+        <span>ヨルシカ · 幻燈</span>
+      </div>
+    </div>
+    <div class="player-center">
+      <div class="player-controls">
+        <button type="button" class="icon-btn" aria-label="上一首"><svg class="icon" aria-hidden="true"><use href="#i-prev"></use></svg></button>
+        <button type="button" class="play-main" id="btn-play-toggle" aria-label="播放或暂停">
+          <svg class="icon" id="play-icon" aria-hidden="true"><use href="#i-play"></use></svg>
+        </button>
+        <button type="button" class="icon-btn" aria-label="下一首"><svg class="icon" aria-hidden="true"><use href="#i-next"></use></svg></button>
+      </div>
+      <div class="player-track-bar">
+        <span>01:52</span>
+        <div class="progress-rail"><span style="width: 44%"></span></div>
+        <span>04:27</span>
+      </div>
+    </div>
+    <div class="player-right">
+      <span class="format-pill">FLAC · 24bit / 96kHz</span>
+    </div>
+  </footer>
+
+  <!-- Toast Container -->
+  <div class="toast-region" id="toast-region" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      function clone(obj) { return JSON.parse(JSON.stringify(obj)); }
+
+      const PRESETS = {
+        standard: {
+          rgReady: true,
+          workReview: [
+            { id: 'w1', tab: 'albums', title: 'THE BOOK 2', sub: 'YOASOBI · 8 首', target: 'BEASTARS 第2季 (OP/ED)', ai: 'recommended', conf: 96, cover: 'assets/the-book-2.jpg' },
+            { id: 'w2', tab: 'albums', title: 'Walpurgis', sub: 'Aimer · 14 首', target: 'Fate/stay night [HF] III', ai: 'recommended', conf: 94, cover: 'assets/walpurgis.jpg' },
+            { id: 'w3', tab: 'albums', title: '残響散歌 / 朝が来る', sub: 'Aimer · 4 首', target: '鬼灭之刃 游郭篇 (OP/ED)', ai: 'recommended', conf: 98, cover: 'assets/zankyo-sanka.jpg' },
+            { id: 'w4', tab: 'albums', title: 'LANDER', sub: 'LiSA · 14 首', target: '鬼灭之刃 无限列车篇 剧场版', ai: 'uncertain', conf: 68, cover: 'assets/lander.jpg' },
+            { id: 'w5', tab: 'albums', title: 'infinite synthesis 6', sub: 'fripSide · 14 首', target: '某科学的超电磁炮T (疑多条目冲突)', ai: 'reject', conf: 81, cover: 'assets/infinite-synthesis-6.jpg' },
+            { id: 'w6', tab: 'tracks', title: '怪物', sub: 'THE BOOK 2 · Track 02', target: 'BEASTARS 第2季 · OP', ai: 'recommended', conf: 95, cover: 'assets/the-book-2.jpg' },
+            { id: 'w7', tab: 'tracks', title: '春はゆく', sub: 'Walpurgis · Track 11', target: 'Fate/stay night [HF] III · 主题曲', ai: 'recommended', conf: 92, cover: 'assets/walpurgis.jpg' },
+            { id: 'w8', tab: 'tracks', title: 'Vogel im Käfig', sub: 'Attack on Titan OST · Track 06', target: '进击的巨人 · 插曲', ai: 'uncertain', conf: 74, cover: 'assets/attack-on-titan-ost.jpg' },
+            { id: 'w9', tab: 'tracks', title: '斜陽', sub: '幻燈 · Track 03', target: '我心里危险的东西 · OP', ai: 'recommended', conf: 97, cover: 'assets/gentou.jpg' },
+            { id: 'w10', tab: 'works', title: '進撃の巨人 Original Soundtrack', sub: '本地作品 #84 · 疑似误将专辑推导为作品', target: '进击的巨人 (bgm #55770)', ai: 'reject', conf: 88 },
+            { id: 'w11', tab: 'works', title: '鬼滅の刃 遊郭編', sub: '本地作品 #112 · 关联 6 首曲目', target: '鬼灭之刃 游郭篇 (bgm #328609)', ai: 'uncertain', conf: 79 },
+            { id: 'w12', tab: 'works', title: '葬送のフリーレン', sub: '本地作品 #145 · 关联 12 首曲目', target: '葬送的芙莉莲 (bgm #400602)', ai: 'uncertain', conf: 84 },
+            { id: 'w13', tab: 'series', title: '鬼灭之刃 游郭篇 <-> 鬼灭之刃 锻刀村篇', sub: 'Bangumi 续作关系建议归入同一系列', target: '合并至「鬼灭之刃」系列', ai: 'uncertain', conf: 85 },
+            { id: 'w14', tab: 'series', title: 'Fate/stay night [HF] I <-> [HF] III', sub: '跨剧场版关联建议', target: '合并至「Fate/stay night [HF]」系列', ai: 'uncertain', conf: 83 }
+          ],
+          identity: [
+            { id: 'id1', name: '澤野弘之 (Sawano)', stats: '14 张专辑 · 182 首', candidate: '澤野弘之 (MusicBrainz · 96)', ai: 'conflict', conflictTarget: '澤野弘之', convergeable: true, reason: '同 MBID 重复艺人，可安全并入规范条目' },
+            { id: 'id2', name: '梶浦由記 (Yuki Kajiura)', stats: '9 张专辑 · 110 首', candidate: '梶浦由記 (MusicBrainz · 95)', ai: 'conflict', conflictTarget: '梶浦由記', convergeable: true, reason: '罗马音与原名分裂，经名称核验无冲突' },
+            { id: 'id3', name: 'Aimer (エメ)', stats: '4 张专辑 · 26 首', candidate: 'Aimer (MusicBrainz · 94)', ai: 'conflict', conflictTarget: 'Aimer', convergeable: true, reason: '括号假名别名重复，可安全并入' },
+            { id: 'id4', name: '幾田りら', stats: '3 张专辑 · 19 首', candidate: '幾田りら · Japanese singer-songwriter', ai: 'accept', conf: 91, reason: '作品与发行年份完全吻合' },
+            { id: 'id5', name: 'n-buna', stats: '6 张专辑 · 58 首', candidate: 'n-buna · Vocaloid producer / Yorushika', ai: 'accept', conf: 90, reason: '与ヨルシカ专辑幕后署名交叉印证' },
+            { id: 'id6', name: 'suis', stats: '5 张专辑 · 49 首', candidate: 'suis · vocalist of Yorushika', ai: 'accept', conf: 89, reason: '主唱记录匹配 MusicBrainz 条目' },
+            { id: 'id7', name: 'Evan Call', stats: '4 张专辑 · 96 首', candidate: 'Evan Call · American composer in Japan', ai: 'accept', conf: 93, reason: '紫罗兰永恒花园与芙莉莲 OST 作曲吻合' },
+            { id: 'id8', name: '牛尾憲輔', stats: '3 张专辑 · 64 首', candidate: '牛尾憲輔 (kensuke ushio)', ai: 'accept', conf: 91, reason: '电锯人 / 声之形 OST 匹配' },
+            { id: 'id9', name: 'ReoNa', stats: '5 张专辑 · 41 首', candidate: 'ReoNa · Japanese singer', ai: 'accept', conf: 88, reason: 'SACRA MUSIC 发行一致' },
+            { id: 'id10', name: 'KANA', stats: '1 张专辑 · 3 首', candidate: '多个同名艺人 (JP 歌手 / 编曲)', ai: 'uncertain', conf: 52, reason: '重名过多，需核对曲目归属' },
+            { id: 'id11', name: 'Sora', stats: '2 张专辑 · 5 首', candidate: '多个同名艺人', ai: 'uncertain', conf: 48, reason: '缺少专辑级外部佐证' }
+          ],
+          credits: [
+            { id: 'cr1', name: '澤野弘之 feat. mizuki', stats: '3 张专辑 · 7 首', roles: '主唱 7', parts: '澤野弘之 / mizuki', highConf: true, conf: 97, kind: 'split' },
+            { id: 'cr2', name: 'LiSA × Uru', stats: '1 张专辑 · 2 首', roles: '主唱 2', parts: 'LiSA / Uru', highConf: true, conf: 98, kind: 'split' },
+            { id: 'cr3', name: 'Aimer with chelly (EGOIST)', stats: '2 张专辑 · 3 首', roles: '主唱 3', parts: 'Aimer / chelly', highConf: true, conf: 95, kind: 'split' },
+            { id: 'cr4', name: '梶浦由記 / 椎名豪', stats: '1 张专辑 · 14 首', roles: '作曲 14', parts: '梶浦由記 / 椎名豪', highConf: true, conf: 96, kind: 'split' },
+            { id: 'cr5', name: 'Ayase / YOASOBI', stats: '2 张专辑 · 4 首', roles: '作词 4 · 编曲 2', parts: 'Ayase / YOASOBI', highConf: false, conf: 84, kind: 'manual' },
+            { id: 'cr6', name: 'MYTH & ROID feat. KIHOW', stats: '1 张专辑 · 2 首', roles: '主唱 2', parts: 'MYTH & ROID / KIHOW', highConf: false, conf: 87, kind: 'manual' },
+            { id: 'cr7', name: 'Mili / Yamato Kasai', stats: '1 张专辑 · 3 首', roles: '编曲 3', parts: 'Mili / Yamato Kasai', highConf: false, conf: 82, kind: 'manual' },
+            { id: 'cr8', name: 'Every Little Thing', stats: '2 张专辑 · 16 首', roles: '主唱 16', parts: '', highConf: false, conf: 94, kind: 'single' },
+            { id: 'cr9', name: 'MYTH & ROID', stats: '4 张专辑 · 31 首', roles: '主唱 31', parts: '', highConf: false, conf: 95, kind: 'single' }
+          ],
+          avatars: [
+            { id: 'av1', name: 'YOASOBI', kind: 'replacement', state: 'replacement', issue: '旧图为专辑封面非艺人照', conf: 91, oldImg: 'assets/the-book.jpg', newImg: 'assets/the-book-2.jpg', source: 'Deezer HD' },
+            { id: 'av2', name: 'Aimer', kind: 'replacement', state: 'replacement', issue: '旧图分辨率偏低 (200x200)', conf: 88, oldImg: 'assets/walpurgis.jpg', newImg: 'assets/zankyo-sanka.jpg', source: 'Wikipedia' },
+            { id: 'av3', name: 'LiSA', kind: 'replacement', state: 'replacement', issue: '新图正面人像构图更清晰', conf: 86, oldImg: 'assets/iv.jpg', newImg: 'assets/lander.jpg', source: 'Fanart.tv' },
+            { id: 'av4', name: '澤野弘之', kind: 'audit_review', state: 'unsearched', issue: 'AI 审查疑点 · 疑似活动海报裁剪', conf: 74, oldImg: 'assets/attack-on-titan-ost.jpg' },
+            { id: 'av5', name: 'fripSide', kind: 'audit_review', state: 'unsearched', issue: 'AI 审查疑点 · 构图裁切头部', conf: 71, oldImg: 'assets/infinite-synthesis-6.jpg' },
+            { id: 'av6', name: 'ヨルシカ', kind: 'audit_review', state: 'unsearched', issue: 'AI 审查疑点 · 疑似曲绘非官方艺人图', conf: 69, oldImg: 'assets/gentou.jpg' },
+            { id: 'av7', name: 'n-buna', kind: 'audit_review', state: 'not_found', issue: 'AI 审查疑点 · 自动已搜无果', conf: 66, oldImg: 'assets/gentou.jpg' },
+            { id: 'av8', name: 'Evan Call', kind: 'audit_review', state: 'failed', issue: 'AI 审查疑点 · 上次联网搜图超时', conf: 72, oldImg: 'assets/iv.jpg' }
+          ],
+          aliases: [
+            { id: 'al1', artist: 'YOASOBI', value: '夜游', original: 'YOASOBI', reason: '来源冲突（百科用「夜游」，社区亦常用音译）', source: 'Bangumi / 维基百科' },
+            { id: 'al2', artist: 'Aimer', value: '艾梅尔', original: 'Aimer', reason: '中文音译多版本并行，依据置信度中等', source: '中文维基 / 豆瓣音乐' },
+            { id: 'al3', artist: 'Linked Horizon', value: '联结地平线', original: 'Linked Horizon', reason: '官方无固定中文译名，需确认是否收录为搜索别名', source: '萌娘百科' }
+          ],
+          relations: [
+            { id: 'rel1', artist: 'YOASOBI', related: 'Ayase', relType: '成员 (member)', source: 'MusicBrainz', score: 86 },
+            { id: 'rel2', artist: 'SawanoHiroyuki[nZk]', related: '澤野弘之', relType: '关联企划 (project)', source: 'Bangumi', score: 82 }
+          ],
+          discovery: { mapping: 6, possible: 4, attention: 1 },
+          ops: { unreferencedWorks: 3, missingFiles: 2, pipelineFailures: 1, syncErrors: 2 },
+          undoHistory: [
+            { id: 'u1', kind: '作品关联', title: '幻燈 -> 我心里危险的东西 (OP)', conf: 97, reason: 'AI 高置信自动绑定', revertType: 'work-review' },
+            { id: 'u2', kind: '头像替换', title: 'milet · 自动替换为高清人像', conf: 95, reason: 'VLM 质检通过，旧图模糊已留快照', revertType: 'avatars' },
+            { id: 'u3', kind: '复合署名', title: 'Ayase × R-指定 -> Ayase / R-指定', conf: 96, reason: '分级自治模式自动拆分', revertType: 'credits' }
+          ]
+        },
+        'small-only': {
+          rgReady: true,
+          workReview: [],
+          identity: [],
+          credits: [],
+          avatars: [
+            { id: 'av1', name: 'YOASOBI', kind: 'replacement', state: 'replacement', issue: '旧图为专辑封面非艺人照', conf: 91, oldImg: 'assets/the-book.jpg', newImg: 'assets/the-book-2.jpg', source: 'Deezer HD' },
+            { id: 'av2', name: 'Aimer', kind: 'replacement', state: 'replacement', issue: '旧图分辨率偏低 (200x200)', conf: 88, oldImg: 'assets/walpurgis.jpg', newImg: 'assets/zankyo-sanka.jpg', source: 'Wikipedia' },
+            { id: 'av4', name: '澤野弘之', kind: 'audit_review', state: 'unsearched', issue: 'AI 审查疑点 · 疑似活动海报裁剪', conf: 74, oldImg: 'assets/attack-on-titan-ost.jpg' }
+          ],
+          aliases: [
+            { id: 'al1', artist: 'YOASOBI', value: '夜游', original: 'YOASOBI', reason: '来源冲突（百科用「夜游」，社区亦常用音译）', source: 'Bangumi / 维基百科' },
+            { id: 'al2', artist: 'Aimer', value: '艾梅尔', original: 'Aimer', reason: '中文音译多版本并行，依据置信度中等', source: '中文维基 / 豆瓣音乐' }
+          ],
+          relations: [],
+          discovery: { mapping: 2, possible: 1, attention: 0 },
+          ops: { unreferencedWorks: 0, missingFiles: 0, pipelineFailures: 0, syncErrors: 0 },
+          undoHistory: [
+            { id: 'u1', kind: '作品关联', title: '幻燈 -> 我心里危险的东西 (OP)', conf: 97, reason: 'AI 高置信自动绑定', revertType: 'work-review' }
+          ]
+        },
+        'rg-unready': {
+          rgReady: false,
+          workReview: [
+            { id: 'w1', tab: 'albums', title: 'THE BOOK 2', sub: 'YOASOBI · 8 首', target: 'BEASTARS 第2季 (OP/ED)', ai: 'recommended', conf: 96, cover: 'assets/the-book-2.jpg' },
+            { id: 'w13', tab: 'series', title: '鬼灭之刃 游郭篇 <-> 锻刀村篇', sub: 'Bangumi 续作关系建议', target: '合并至「鬼灭之刃」系列', ai: 'uncertain', conf: 85 }
+          ],
+          identity: [
+            { id: 'id1', name: '澤野弘之 (Sawano)', stats: '14 张专辑 · 182 首', candidate: '澤野弘之 (MusicBrainz · 96)', ai: 'conflict', conflictTarget: '澤野弘之', convergeable: true, reason: '同 MBID 重复艺人，可安全并入规范条目' },
+            { id: 'id4', name: '幾田りら', stats: '3 张专辑 · 19 首', candidate: '幾田りら · Japanese singer-songwriter', ai: 'accept', conf: 91, reason: '作品与发行年份完全吻合' }
+          ],
+          credits: [
+            { id: 'cr1', name: '澤野弘之 feat. mizuki', stats: '3 张专辑 · 7 首', roles: '主唱 7', parts: '澤野弘之 / mizuki', highConf: true, conf: 97, kind: 'split' }
+          ],
+          avatars: [
+            { id: 'av1', name: 'YOASOBI', kind: 'replacement', state: 'replacement', issue: '旧图为专辑封面非艺人照', conf: 91, oldImg: 'assets/the-book.jpg', newImg: 'assets/the-book-2.jpg', source: 'Deezer HD' }
+          ],
+          aliases: [],
+          relations: [
+            { id: 'rel1', artist: 'YOASOBI', related: 'Ayase', relType: '成员 (member)', source: 'MusicBrainz', score: 86 }
+          ],
+          discovery: { mapping: 0, possible: 0, attention: 1 },
+          ops: { unreferencedWorks: 1, missingFiles: 0, pipelineFailures: 0, syncErrors: 0 },
+          undoHistory: []
+        },
+        'inbox-zero': {
+          rgReady: true,
+          workReview: [],
+          identity: [],
+          credits: [],
+          avatars: [],
+          aliases: [],
+          relations: [],
+          discovery: { mapping: 0, possible: 0, attention: 0 },
+          ops: { unreferencedWorks: 0, missingFiles: 0, pipelineFailures: 0, syncErrors: 0 },
+          undoHistory: []
+        }
+      };
+
+      const state = {
+        preset: 'standard',
+        data: clone(PRESETS.standard),
+        sidebarMode: 'admin',
+        view: 'hub',          // 'hub' | 'sub'
+        subQueue: null,       // 'work-review' | 'identity' | 'credits' | 'avatars' | 'aliases'
+        subFilter: 'all',
+        subTab: 'albums',
+        aiRun: null,          // { scope, label, total, processed, autoApplied, recommended, paused, timer }
+        inlineConfirm: null,  // 'converge' | 'batch-split' | null
+        playing: false
+      };
+
+      function counts() {
+        const d = state.data;
+        const work = d.workReview.length;
+        const identity = d.identity.length;
+        const credits = d.credits.length;
+        const avatars = d.avatars.length;
+        const aliases = d.aliases.length;
+        const matches = identity + credits + avatars;
+        const core = work + matches + aliases;
+        const tier2 = (d.rgReady ? d.discovery.mapping + d.discovery.possible : 0) + d.discovery.attention;
+        const tier3 = d.ops.unreferencedWorks + d.ops.missingFiles + d.ops.pipelineFailures + d.ops.syncErrors;
+        return { work, identity, credits, avatars, aliases, matches, core, tier2, tier3 };
+      }
+
+      function nextNonEmptyQueue(excludeKey) {
+        const c = counts();
+        const order = [
+          { key: 'work-review', label: '作品关联审核', count: c.work },
+          { key: 'identity', label: '艺术家身份与冲突', count: c.identity },
+          { key: 'credits', label: '复合署名拆分', count: c.credits },
+          { key: 'avatars', label: '待审头像', count: c.avatars },
+          { key: 'aliases', label: '中文别名补全', count: c.aliases }
+        ];
+        return order.find((q) => q.key !== excludeKey && q.count > 0) || null;
+      }
+
+      function showToast(msg, tone) {
+        const region = document.getElementById('toast-region');
+        while (region.children.length >= 2) region.firstElementChild.remove();
+        const el = document.createElement('div');
+        el.className = 'toast';
+        el.innerHTML = `<span class="toast-dot${tone === 'info' ? ' is-info' : ''}" aria-hidden="true"></span><span>${escapeHTML(msg)}</span>`;
+        region.appendChild(el);
+        setTimeout(() => { el.remove(); }, 3200);
+      }
+
+      function escapeHTML(str) {
+        return String(str).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+      }
+
+      function pulsePjax() {
+        const bar = document.getElementById('pjax-progress');
+        bar.style.width = '0%';
+        bar.classList.add('active');
+        requestAnimationFrame(() => { bar.style.width = '78%'; });
+        setTimeout(() => { bar.style.width = '100%'; }, 130);
+        setTimeout(() => { bar.classList.remove('active'); bar.style.width = '0%'; }, 320);
+      }
+
+      function syncBadges(bump) {
+        const c = counts();
+        const map = {
+          core: c.core,
+          'work-review': c.work,
+          matches: c.matches,
+          'artist-aliases': c.aliases
+        };
+        document.querySelectorAll('[data-badge-key]').forEach((badge) => {
+          const key = badge.getAttribute('data-badge-key');
+          const val = map[key] || 0;
+          const prev = badge.textContent;
+          badge.hidden = val <= 0;
+          badge.textContent = String(val);
+          if (bump && val > 0 && prev !== String(val)) {
+            badge.classList.add('is-bump');
+            setTimeout(() => badge.classList.remove('is-bump'), 220);
+          }
+        });
+      }
+
+      function syncSidebarMode() {
+        const isLib = state.sidebarMode === 'library';
+        document.getElementById('wordmark-sub').textContent = isLib ? 'MUSIC' : 'ADMIN';
+        document.getElementById('wordmark-badge').hidden = isLib;
+        document.getElementById('btn-to-library').hidden = isLib;
+        document.getElementById('btn-lib-search').hidden = !isLib;
+        document.getElementById('nav-admin').hidden = isLib;
+        document.getElementById('nav-library').hidden = !isLib;
+        document.getElementById('sidebar-admin-entry').hidden = !isLib;
+        document.getElementById('home-preview-strip').hidden = !isLib;
+        document.querySelectorAll('.proto-bar [data-sidebar-mode]').forEach((b) => {
+          b.classList.toggle('active', b.getAttribute('data-sidebar-mode') === state.sidebarMode);
+        });
+      }
+
+      function syncActiveNav() {
+        let activeNav = 'review-hub';
+        if (state.view === 'sub') {
+          if (state.subQueue === 'work-review') activeNav = 'work-review';
+          else if (state.subQueue === 'aliases') activeNav = 'artist-aliases';
+          else activeNav = 'matches';
+        }
+        document.querySelectorAll('#nav-admin .side-nav-item, .mobile-nav-btn').forEach((item) => {
+          const nav = item.getAttribute('data-nav');
+          if (!nav) return;
+          const on = nav === activeNav;
+          item.classList.toggle('active', on);
+          if (on) item.setAttribute('aria-current', 'page');
+          else item.removeAttribute('aria-current');
+        });
+      }
+
+      function renderQuickWins() {
+        const d = state.data;
+        const c = counts();
+        const convergeCount = d.identity.filter((x) => x.convergeable).length;
+        const highSplitCount = d.credits.filter((x) => x.highConf).length;
+        const savings = convergeCount + highSplitCount;
+        const section = document.getElementById('quick-wins-section');
+        const pill = document.getElementById('qw-savings-pill');
+        const list = document.getElementById('qw-list');
+        const aiSlot = document.getElementById('ai-active-slot');
+
+        if (c.core === 0 && !state.aiRun && d.undoHistory.length === 0) {
+          section.hidden = true;
+          return;
+        }
+        section.hidden = false;
+
+        pill.hidden = savings === 0;
+        pill.textContent = `可一键直清 ${savings} 项`;
+
+        // Active AI run progress
+        if (state.aiRun) {
+          const r = state.aiRun;
+          const pct = r.total ? Math.round((r.processed / r.total) * 100) : 100;
+          aiSlot.hidden = false;
+          aiSlot.innerHTML = `
+            <div class="ai-run-box">
+              <div class="ai-run-top">
+                <div class="ai-run-title">
+                  <span class="run-dot ${r.paused ? 'is-paused' : 'is-pulsing'}" aria-hidden="true"></span>
+                  <span>AI 预审进行中 · ${escapeHTML(r.label)}</span>
+                  <span class="sig-pill ${r.paused ? 'is-warn' : 'is-accent'}">${r.paused ? '已暂停' : '运行中'}</span>
+                </div>
+                <div class="qw-actions">
+                  ${r.paused
+                    ? `<button type="button" class="btn btn-primary btn-xs" data-ai-ctrl="resume">继续</button>`
+                    : `<button type="button" class="btn btn-secondary btn-xs" data-ai-ctrl="pause">暂停</button>`}
+                  <button type="button" class="btn btn-ghost btn-xs" data-ai-ctrl="stop">停止</button>
+                </div>
+              </div>
+              <div class="progress-rail"><span style="width:${pct}%"></span></div>
+              <div class="ai-run-meta">
+                <span>处理 ${r.processed} / ${r.total} · AI 自动确认 ${r.autoApplied} · 给建议 ${r.recommended}</span>
+                <span class="muted">自动处理项将同步写入下方撤销列表</span>
+              </div>
+            </div>`;
+        } else {
+          aiSlot.hidden = true;
+          aiSlot.innerHTML = '';
+        }
+
+        const rows = [];
+        if (convergeCount > 0) {
+          const armed = state.inlineConfirm === 'converge';
+          rows.push(`
+            <div class="qw-row">
+              <div class="qw-copy">
+                <span class="qw-ic"><svg class="icon" aria-hidden="true"><use href="#i-merges"></use></svg></span>
+                <div class="qw-text">
+                  <strong>一键收敛同 MBID 重复艺人（${convergeCount} 位）</strong>
+                  <span>经名称核验无冲突的分裂艺人自动合并至规范条目，全部写入合并历史可随时撤销。</span>
+                </div>
+              </div>
+              <div class="qw-actions">
+                ${armed
+                  ? `<button type="button" class="btn btn-primary btn-sm" data-qw="converge-exec">确认收敛 ${convergeCount} 位</button>
+                     <button type="button" class="btn btn-ghost btn-sm" data-qw="cancel-confirm">取消</button>`
+                  : `<button type="button" class="btn btn-secondary btn-sm" data-qw="converge-arm">一键收敛 (${convergeCount})</button>`}
+              </div>
+            </div>`);
+        }
+
+        if (highSplitCount > 0) {
+          const armed = state.inlineConfirm === 'batch-split';
+          rows.push(`
+            <div class="qw-row">
+              <div class="qw-copy">
+                <span class="qw-ic"><svg class="icon" aria-hidden="true"><use href="#i-credits"></use></svg></span>
+                <div class="qw-text">
+                  <strong>批量应用高置信复合署名拆分（${highSplitCount} 位 ≥92%）</strong>
+                  <span>直接按 AI 拆解结果更新演唱、幕后与专辑艺人关联，跨重扫持久生效并留回退快照。</span>
+                </div>
+              </div>
+              <div class="qw-actions">
+                ${armed
+                  ? `<button type="button" class="btn btn-primary btn-sm" data-qw="split-exec">确认批量拆分 ${highSplitCount} 位</button>
+                     <button type="button" class="btn btn-ghost btn-sm" data-qw="cancel-confirm">取消</button>`
+                  : `<button type="button" class="btn btn-secondary btn-sm" data-qw="split-arm">批量拆分 (${highSplitCount})</button>`}
+              </div>
+            </div>`);
+        }
+
+        if (!state.aiRun && (c.work > 0 || c.identity + c.credits > 0)) {
+          rows.push(`
+            <div class="qw-row">
+              <div class="qw-copy">
+                <span class="qw-ic is-ai"><svg class="icon" aria-hidden="true"><use href="#i-ai"></use></svg></span>
+                <div class="qw-text">
+                  <strong>AI 存量预审助手</strong>
+                  <span>高置信项自动确认落库，中低置信保留在待审列表并附理由；当前待评：作品 ${c.work} 条 · 艺人及署名 ${c.identity + c.credits} 位。</span>
+                </div>
+              </div>
+              <div class="qw-actions">
+                ${c.work > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-qw="ai-works">启动作品 AI 预审</button>` : ''}
+                ${c.identity + c.credits > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-qw="ai-artists">启动艺人 AI 预审</button>` : ''}
+              </div>
+            </div>`);
+        }
+
+        list.innerHTML = rows.join('');
+
+        // Undo disclosure
+        const undoDisc = document.getElementById('undo-disclosure');
+        const undoPill = document.getElementById('undo-count-pill');
+        const undoList = document.getElementById('undo-list');
+        undoDisc.hidden = d.undoHistory.length === 0;
+        undoPill.textContent = `${d.undoHistory.length} 条可撤销`;
+        undoList.innerHTML = d.undoHistory.map((item) => `
+          <div class="undo-row">
+            <span class="sig-pill is-ok">${escapeHTML(item.kind)}</span>
+            <strong>${escapeHTML(item.title)}</strong>
+            <span class="undo-row-reason">置信度 ${item.conf}% · ${escapeHTML(item.reason)}</span>
+            <button type="button" class="btn btn-secondary btn-xs" data-undo-id="${item.id}">撤销退回待审</button>
+          </div>`).join('');
+      }
+
+      function renderCoreGrid() {
+        const d = state.data;
+        const c = counts();
+        const grid = document.getElementById('core-grid');
+        const zero = document.getElementById('ring1-zero-state');
+
+        document.getElementById('ring1-count').textContent = `${c.core} 项`;
+        const totalPill = document.getElementById('hub-total-pill');
+        totalPill.textContent = c.core > 0 ? `核心待审 ${c.core} 项` : '核心审核已清零';
+        totalPill.className = `title-count-pill ${c.core > 0 ? 'has-items' : 'is-clear'}`;
+        document.getElementById('hub-subtitle').textContent = c.core > 0
+          ? '汇总全站需人工拍板的元数据候选；先用高置信批处理与 AI 预审减负，再逐队列清零。'
+          : '全部核心元数据队列均已清空，无积压待审候选。';
+
+        const startBtn = document.getElementById('btn-start-relay');
+        const nextQ = nextNonEmptyQueue(null);
+        startBtn.hidden = !nextQ;
+        if (nextQ) {
+          startBtn.querySelector('span').textContent = `开始连续清零 · ${nextQ.label} (${nextQ.count})`;
+        }
+
+        if (c.core === 0) {
+          zero.hidden = false;
+          grid.hidden = true;
+          return;
+        }
+        zero.hidden = true;
+        grid.hidden = false;
+
+        // Work review breakdown
+        const wAlbums = d.workReview.filter((x) => x.tab === 'albums').length;
+        const wTracks = d.workReview.filter((x) => x.tab === 'tracks').length;
+        const wWorks = d.workReview.filter((x) => x.tab === 'works').length;
+        const wSeries = d.workReview.filter((x) => x.tab === 'series').length;
+        const wRec = d.workReview.filter((x) => x.ai === 'recommended').length;
+        const wRej = d.workReview.filter((x) => x.ai === 'reject').length;
+
+        // Identity breakdown
+        const idConflict = d.identity.filter((x) => x.ai === 'conflict').length;
+        const idAccept = d.identity.filter((x) => x.ai === 'accept').length;
+        const idUncertain = d.identity.filter((x) => x.ai === 'uncertain').length;
+
+        // Credit split breakdown
+        const crHigh = d.credits.filter((x) => x.highConf).length;
+        const crManual = d.credits.filter((x) => x.kind === 'manual').length;
+        const crSingle = d.credits.filter((x) => x.kind === 'single').length;
+
+        // Avatars breakdown
+        const avRep = d.avatars.filter((x) => x.kind === 'replacement');
+        const avAudit = d.avatars.filter((x) => x.kind === 'audit_review');
+        const avFail = d.avatars.filter((x) => x.state === 'failed').length;
+
+        grid.innerHTML = `
+          <!-- Lead Full-Width Queue: Work Review -->
+          <article class="queue-panel is-lead${c.work === 0 ? ' is-empty' : ''}">
+            <div class="queue-top">
+              <div class="queue-title-group">
+                <span class="queue-ic"><svg class="icon" aria-hidden="true"><use href="#i-works"></use></svg></span>
+                <div>
+                  <h3>作品关联审核</h3>
+                  <p class="queue-desc">来自 Bangumi 的专辑、曲目、作品对齐与系列归组建议，支持按专辑/作品分组批审。</p>
+                </div>
+              </div>
+              <span class="queue-num${c.work === 0 ? ' is-zero' : ''}">${c.work}</span>
+            </div>
+
+            <div class="subqueue-strip">
+              <button type="button" class="subqueue-link${wAlbums === 0 ? ' is-zero' : ''}" data-open-queue="work-review" data-tab="albums">
+                <span>专辑候选</span><strong>${wAlbums}</strong>
+              </button>
+              <button type="button" class="subqueue-link${wTracks === 0 ? ' is-zero' : ''}" data-open-queue="work-review" data-tab="tracks">
+                <span>曲目候选</span><strong>${wTracks}</strong>
+              </button>
+              <button type="button" class="subqueue-link${wWorks === 0 ? ' is-zero' : ''}" data-open-queue="work-review" data-tab="works">
+                <span>作品对齐</span><strong>${wWorks}</strong>
+              </button>
+              <button type="button" class="subqueue-link${wSeries === 0 ? ' is-zero' : ''}" data-open-queue="work-review" data-tab="series">
+                <span>系列建议</span><strong>${wSeries}</strong>
+              </button>
+            </div>
+
+            <div class="queue-foot">
+              <div class="shortcut-row">
+                ${wRec > 0 ? `<button type="button" class="shortcut-chip" data-open-queue="work-review" data-tab="albums" data-filter="recommended">仅看 AI 推荐接受 (${wRec})</button>` : ''}
+                ${wRej > 0 ? `<button type="button" class="shortcut-chip" data-open-queue="work-review" data-tab="albums" data-filter="reject">仅看 AI 建议拒绝 (${wRej})</button>` : ''}
+                ${c.work === 0 ? `<span class="sig-pill is-ok">当前无待审作品关联</span>` : ''}
+              </div>
+              <button type="button" class="btn ${c.work > 0 ? 'btn-secondary' : 'btn-ghost'} btn-sm" data-open-queue="work-review" data-tab="albums">
+                <span>${c.work > 0 ? '进入作品关联工作台' : '查看工作台'}</span>
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+              </button>
+            </div>
+          </article>
+
+          <!-- Queue 2: Artist Identity & Conflicts -->
+          <article class="queue-panel${c.identity === 0 ? ' is-empty' : ''}">
+            <div class="queue-top">
+              <div class="queue-title-group">
+                <span class="queue-ic"><svg class="icon" aria-hidden="true"><use href="#i-matches"></use></svg></span>
+                <div>
+                  <h3>艺术家身份与冲突</h3>
+                  <p class="queue-desc">MusicBrainz / Last.fm 候选消歧与同 MBID 重复艺人合并。</p>
+                </div>
+              </div>
+              <span class="queue-num${c.identity === 0 ? ' is-zero' : ''}">${c.identity}</span>
+            </div>
+            <div class="signal-row">
+              ${idConflict > 0 ? `<span class="sig-pill is-warn">存在身份冲突 ${idConflict}</span>` : ''}
+              ${idAccept > 0 ? `<span class="sig-pill is-accent">AI 推荐采纳 ${idAccept}</span>` : ''}
+              ${idUncertain > 0 ? `<span class="sig-pill">不确定 / 未评估 ${idUncertain}</span>` : ''}
+              ${c.identity === 0 ? `<span class="sig-pill is-ok">已清空</span>` : ''}
+            </div>
+            <div class="queue-foot">
+              <div class="shortcut-row">
+                ${idConflict > 0 ? `<button type="button" class="shortcut-chip" data-open-queue="identity" data-filter="conflict">仅看冲突 (${idConflict})</button>` : ''}
+                ${idAccept > 0 ? `<button type="button" class="shortcut-chip" data-open-queue="identity" data-filter="accept">仅看 AI 推荐 (${idAccept})</button>` : ''}
+              </div>
+              <button type="button" class="btn ${c.identity > 0 ? 'btn-secondary' : 'btn-ghost'} btn-sm" data-open-queue="identity" data-filter="all">
+                <span>进入待审身份</span>
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+              </button>
+            </div>
+          </article>
+
+          <!-- Queue 3: Composite Credit Splits -->
+          <article class="queue-panel${c.credits === 0 ? ' is-empty' : ''}">
+            <div class="queue-top">
+              <div class="queue-title-group">
+                <span class="queue-ic"><svg class="icon" aria-hidden="true"><use href="#i-credits"></use></svg></span>
+                <div>
+                  <h3>复合署名拆分</h3>
+                  <p class="queue-desc">疑似合作署名需拆分为独立艺人，或确认为单一组合放行匹配。</p>
+                </div>
+              </div>
+              <span class="queue-num${c.credits === 0 ? ' is-zero' : ''}">${c.credits}</span>
+            </div>
+            <div class="signal-row">
+              ${crHigh > 0 ? `<span class="sig-pill is-accent">≥92% 高置信可批拆 ${crHigh}</span>` : ''}
+              ${crManual > 0 ? `<span class="sig-pill">需微调人名 ${crManual}</span>` : ''}
+              ${crSingle > 0 ? `<span class="sig-pill">AI 判定单一组合 ${crSingle}</span>` : ''}
+              ${c.credits === 0 ? `<span class="sig-pill is-ok">已清空</span>` : ''}
+            </div>
+            <div class="queue-foot">
+              <div class="shortcut-row">
+                ${crSingle > 0 ? `<button type="button" class="shortcut-chip" data-open-queue="credits" data-filter="single">仅看疑似单一组合 (${crSingle})</button>` : ''}
+              </div>
+              <button type="button" class="btn ${c.credits > 0 ? 'btn-secondary' : 'btn-ghost'} btn-sm" data-open-queue="credits" data-filter="all">
+                <span>进入复合署名</span>
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+              </button>
+            </div>
+          </article>
+
+          <!-- Queue 4: Pending Avatars -->
+          <article class="queue-panel${c.avatars === 0 ? ' is-empty' : ''}">
+            <div class="queue-top">
+              <div class="queue-title-group">
+                <span class="queue-ic"><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg></span>
+                <div>
+                  <h3>待审头像</h3>
+                  <p class="queue-desc">视觉质检疑点与联网搜得新图对比，支持多选批量找图、保留或清空。</p>
+                </div>
+              </div>
+              <span class="queue-num${c.avatars === 0 ? ' is-zero' : ''}">${c.avatars}</span>
+            </div>
+            ${avRep.length > 0 ? `
+              <div class="avatar-preview-strip" aria-label="新旧头像对比预览">
+                ${avRep.slice(0, 3).map((item) => `
+                  <span class="avatar-mini-pair" title="${escapeHTML(item.name)}：${escapeHTML(item.issue)}">
+                    <img class="avatar-mini-img" src="${item.oldImg}" alt="" width="28" height="28">
+                    <span class="avatar-mini-arrow" aria-hidden="true">→</span>
+                    <img class="avatar-mini-img" src="${item.newImg}" alt="" width="28" height="28">
+                    <span class="avatar-mini-name">${escapeHTML(item.name)}</span>
+                  </span>`).join('')}
+              </div>` : ''}
+            <div class="signal-row">
+              ${avRep.length > 0 ? `<span class="sig-pill is-accent">新图待对比 ${avRep.length}</span>` : ''}
+              ${avAudit.length > 0 ? `<span class="sig-pill">AI 审查疑点 ${avAudit.length}</span>` : ''}
+              ${avFail > 0 ? `<span class="sig-pill is-danger">搜图失败 ${avFail}</span>` : ''}
+              ${c.avatars === 0 ? `<span class="sig-pill is-ok">已清空</span>` : ''}
+            </div>
+            <div class="queue-foot">
+              <div class="shortcut-row">
+                ${avRep.length > 0 ? `<button type="button" class="shortcut-chip" data-open-queue="avatars" data-filter="replacement">仅看新图对比 (${avRep.length})</button>` : ''}
+                ${avFail > 0 ? `<button type="button" class="shortcut-chip" data-open-queue="avatars" data-filter="failed">搜图失败 (${avFail})</button>` : ''}
+              </div>
+              <button type="button" class="btn ${c.avatars > 0 ? 'btn-secondary' : 'btn-ghost'} btn-sm" data-open-queue="avatars" data-filter="all">
+                <span>进入待审头像</span>
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+              </button>
+            </div>
+          </article>
+
+          <!-- Queue 5: Chinese Aliases -->
+          <article class="queue-panel${c.aliases === 0 ? ' is-empty' : ''}">
+            <div class="queue-top">
+              <div class="queue-title-group">
+                <span class="queue-ic"><svg class="icon" aria-hidden="true"><use href="#i-lang"></use></svg></span>
+                <div>
+                  <h3>中文别名补全</h3>
+                  <p class="queue-desc">联网补全过程中依据不足或存在译名来源冲突的候选别名。</p>
+                </div>
+              </div>
+              <span class="queue-num${c.aliases === 0 ? ' is-zero' : ''}">${c.aliases}</span>
+            </div>
+            <div class="signal-row">
+              ${c.aliases > 0 ? `<span class="sig-pill">来源冲突 / 依据不足 ${c.aliases}</span><span class="sig-pill">后台补全队列空闲</span>` : `<span class="sig-pill is-ok">已清空</span>`}
+            </div>
+            <div class="queue-foot">
+              <span class="muted" style="font-size:var(--fs-xs);">接受后仅影响搜索别名，不改动展示名</span>
+              <button type="button" class="btn ${c.aliases > 0 ? 'btn-secondary' : 'btn-ghost'} btn-sm" data-open-queue="aliases" data-filter="all">
+                <span>进入中文别名</span>
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+              </button>
+            </div>
+          </article>`;
+      }
+
+      function renderRing2() {
+        const d = state.data;
+        const c = counts();
+        document.getElementById('ring2-count').textContent = `${c.tier2} 项`;
+        const grid = document.getElementById('tier2-grid');
+
+        const rgUnready = !d.rgReady;
+        grid.innerHTML = `
+          <div class="tier2-cell">
+            <div>
+              <div class="tier2-top">
+                <h3>发现 · 待确认对应</h3>
+                <span class="tier2-count${rgUnready || d.discovery.mapping === 0 ? ' is-zero' : ''}">${rgUnready ? '—' : d.discovery.mapping}</span>
+              </div>
+              <p class="tier2-desc">${rgUnready ? '发行组身份尚未就绪，重建后可核对 Bangumi 与 MusicBrainz 对应。' : 'Bangumi 关联音乐条目需确认 MusicBrainz 发行组后方可搜种获取。'}</p>
+            </div>
+            <button type="button" class="tier2-link" data-toast-nav="${rgUnready ? '前往控制台重建发行组身份 (/admin)' : '直达发现页待确认对应 (/admin/discover?mode=gapfill&filter=mapping)'}">
+              <span>${rgUnready ? '前往控制台重建身份' : '前往发现页筛选'}</span>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+            </button>
+          </div>
+
+          <div class="tier2-cell">
+            <div>
+              <div class="tier2-top">
+                <h3>发现 · 可能已有</h3>
+                <span class="tier2-count${rgUnready || d.discovery.possible === 0 ? ' is-zero' : ''}">${rgUnready ? '—' : d.discovery.possible}</span>
+              </div>
+              <p class="tier2-desc">${rgUnready ? '依赖发行组身份重建，未就绪期间暂不阻塞每日发掘与异常获取跟踪。' : '推荐发行与本地专辑高度相似，人工对比确认「是同一发行」或「不是」。'}</p>
+            </div>
+            <button type="button" class="tier2-link" data-toast-nav="${rgUnready ? '前往控制台重建发行组身份 (/admin)' : '直达发现页本地重复对比 (/admin/discover?mode=gapfill&filter=possible)'}">
+              <span>${rgUnready ? '查看重建进度' : '前往本地对比'}</span>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+            </button>
+          </div>
+
+          <div class="tier2-cell">
+            <div>
+              <div class="tier2-top">
+                <h3>获取任务异常</h3>
+                <span class="tier2-count${d.discovery.attention > 0 ? ' is-warn' : ' is-zero'}">${d.discovery.attention}</span>
+              </div>
+              <p class="tier2-desc">${d.discovery.attention > 0 ? 'Aimer - Walpurgis：下载完成后超期未自动识别入库，需手动关联本地专辑或检查状态。' : '当前所有获取与做种跟踪任务均无异常。'}</p>
+            </div>
+            <button type="button" class="tier2-link" data-toast-nav="直达获取中异常任务 (/admin/discover?mode=acquiring)">
+              <span>查看获取中任务</span>
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+            </button>
+          </div>`;
+      }
+
+      function renderRing3() {
+        const d = state.data;
+        const c = counts();
+        const section = document.getElementById('ring3-section');
+        if (c.tier3 === 0) {
+          section.hidden = true;
+          return;
+        }
+        section.hidden = false;
+        document.getElementById('ring3-count').textContent = `${c.tier3} 项`;
+        const rows = [];
+        if (d.ops.unreferencedWorks > 0) {
+          rows.push(`
+            <div class="ops-row">
+              <div class="ops-left">
+                <span class="ops-dot" aria-hidden="true"></span>
+                <div class="ops-copy">
+                  <span class="ops-title">受保护但无引用作品（${d.ops.unreferencedWorks} 部）</span>
+                  <span class="ops-sub">原位于作品浏览页顶部 · 已收拢至此便于集中复核删除或重新关联</span>
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs" data-toast-nav="前往作品页查看无引用作品 (/admin/works)">前往处理</button>
+            </div>`);
+        }
+        if (d.ops.missingFiles > 0) {
+          rows.push(`
+            <div class="ops-row">
+              <div class="ops-left">
+                <span class="ops-dot" aria-hidden="true"></span>
+                <div class="ops-copy">
+                  <span class="ops-title">缺失音频文件（${d.ops.missingFiles} 个）</span>
+                  <span class="ops-sub">对应曲目已对浏览页隐藏，放回文件重扫可恢复或手动清理</span>
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs" data-toast-nav="前往缺失文件与清理 (/admin/library/missing)">查看与清理</button>
+            </div>`);
+        }
+        if (d.ops.pipelineFailures > 0) {
+          rows.push(`
+            <div class="ops-row">
+              <div class="ops-left">
+                <span class="ops-dot is-danger" aria-hidden="true"></span>
+                <div class="ops-copy">
+                  <span class="ops-title">AI 打标连续失败（${d.ops.pipelineFailures} 首）</span>
+                  <span class="ops-sub">信息变化前不再自动重试，可在打标页查看错误并手动重试</span>
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs" data-toast-nav="前往 AI 打标失败列表 (/admin/ai-tagging)">查看失败</button>
+            </div>`);
+        }
+        if (d.ops.syncErrors > 0) {
+          rows.push(`
+            <div class="ops-row">
+              <div class="ops-left">
+                <span class="ops-dot is-danger" aria-hidden="true"></span>
+                <div class="ops-copy">
+                  <span class="ops-title">Last.fm 红心同步异常（${d.ops.syncErrors} 首重试中）</span>
+                  <span class="ops-sub">最近错误：HTTP 503 Service Unavailable，已放慢退避重试</span>
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs" data-toast-nav="前往数据来源与同步 (/admin/settings/metadata#playback-sync)">检查同步</button>
+            </div>`);
+        }
+        document.getElementById('ops-list').innerHTML = rows.join('');
+      }
+
+      function renderSubWorkbench() {
+        const container = document.getElementById('view-sub');
+        const q = state.subQueue;
+        const d = state.data;
+        let title = '';
+        let urlPreview = '';
+        let chips = [];
+        let items = [];
+
+        if (q === 'work-review') {
+          title = '作品关联审核';
+          const tab = state.subTab || 'albums';
+          urlPreview = `/admin/work-review?tab=${tab}${state.subFilter !== 'all' ? `&ai=${state.subFilter}` : ''}`;
+          const tabCounts = {
+            albums: d.workReview.filter((x) => x.tab === 'albums').length,
+            tracks: d.workReview.filter((x) => x.tab === 'tracks').length,
+            works: d.workReview.filter((x) => x.tab === 'works').length,
+            series: d.workReview.filter((x) => x.tab === 'series').length
+          };
+          chips = [
+            { id: 'tab:albums', label: `专辑候选 (${tabCounts.albums})`, active: tab === 'albums' },
+            { id: 'tab:tracks', label: `曲目候选 (${tabCounts.tracks})`, active: tab === 'tracks' },
+            { id: 'tab:works', label: `作品对齐 (${tabCounts.works})`, active: tab === 'works' },
+            { id: 'tab:series', label: `系列建议 (${tabCounts.series})`, active: tab === 'series' },
+            { id: 'f:all', label: 'AI: 全部', active: state.subFilter === 'all' },
+            { id: 'f:recommended', label: 'AI 推荐接受', active: state.subFilter === 'recommended' },
+            { id: 'f:reject', label: 'AI 建议拒绝', active: state.subFilter === 'reject' }
+          ];
+          items = d.workReview.filter((x) => x.tab === tab && (state.subFilter === 'all' || x.ai === state.subFilter));
+        } else if (q === 'identity') {
+          title = '艺术家身份与冲突';
+          urlPreview = `/admin/matches?tab=identity${state.subFilter !== 'all' ? `&ai=${state.subFilter}` : ''}`;
+          const fAll = d.identity.length;
+          const fConf = d.identity.filter((x) => x.ai === 'conflict').length;
+          const fAcc = d.identity.filter((x) => x.ai === 'accept').length;
+          const fUnc = d.identity.filter((x) => x.ai === 'uncertain').length;
+          chips = [
+            { id: 'f:all', label: `全部 (${fAll})`, active: state.subFilter === 'all' },
+            { id: 'f:conflict', label: `存在身份冲突 (${fConf})`, active: state.subFilter === 'conflict' },
+            { id: 'f:accept', label: `AI 推荐采纳 (${fAcc})`, active: state.subFilter === 'accept' },
+            { id: 'f:uncertain', label: `不确定 / 未评估 (${fUnc})`, active: state.subFilter === 'uncertain' }
+          ];
+          items = d.identity.filter((x) => state.subFilter === 'all' || x.ai === state.subFilter);
+        } else if (q === 'credits') {
+          title = '复合署名拆分';
+          urlPreview = `/admin/matches?tab=credits`;
+          chips = [
+            { id: 'f:all', label: `全部 (${d.credits.length})`, active: state.subFilter === 'all' },
+            { id: 'f:split', label: `高置信建议拆分 (${d.credits.filter((x) => x.highConf).length})`, active: state.subFilter === 'split' },
+            { id: 'f:single', label: `疑似单一组合 (${d.credits.filter((x) => x.kind === 'single').length})`, active: state.subFilter === 'single' }
+          ];
+          items = d.credits.filter((x) => state.subFilter === 'all' || (state.subFilter === 'split' ? x.highConf : x.kind === state.subFilter));
+        } else if (q === 'avatars') {
+          title = '待审头像';
+          urlPreview = `/admin/matches?tab=avatars${state.subFilter !== 'all' ? `&filter=${state.subFilter}` : ''}`;
+          chips = [
+            { id: 'f:all', label: `全部 (${d.avatars.length})`, active: state.subFilter === 'all' },
+            { id: 'f:replacement', label: `新图待对比 (${d.avatars.filter((x) => x.state === 'replacement').length})`, active: state.subFilter === 'replacement' },
+            { id: 'f:unsearched', label: `未搜过 (${d.avatars.filter((x) => x.state === 'unsearched').length})`, active: state.subFilter === 'unsearched' },
+            { id: 'f:failed', label: `搜图失败 (${d.avatars.filter((x) => x.state === 'failed').length})`, active: state.subFilter === 'failed' }
+          ];
+          items = d.avatars.filter((x) => state.subFilter === 'all' || x.state === state.subFilter);
+        } else if (q === 'aliases') {
+          title = '中文别名补全';
+          urlPreview = `/admin/artist-aliases?status=pending`;
+          chips = [{ id: 'f:all', label: `待审核 (${d.aliases.length})`, active: true }];
+          items = d.aliases;
+        }
+
+        const queueTotal = q === 'work-review' ? d.workReview.length
+          : q === 'identity' ? d.identity.length
+          : q === 'credits' ? d.credits.length
+          : q === 'avatars' ? d.avatars.length
+          : d.aliases.length;
+
+        const nextQ = nextNonEmptyQueue(q);
+        const remCore = counts().core;
+
+        let bodyHTML = '';
+        if (queueTotal === 0) {
+          bodyHTML = `
+            <div class="zero-state">
+              <div class="zero-ic"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></div>
+              <h2>「${escapeHTML(title)}」已全部清空</h2>
+              <p>${nextQ ? `你刚刚清空了这个队列，全站核心内容审核还剩 ${remCore} 项待处理，可以直接接力进入下一队列。` : '全站所有核心内容审核队列均已全部清零！'}</p>
+              <div class="zero-actions">
+                ${nextQ ? `<button type="button" class="btn btn-primary" data-relay-next="${nextQ.key}">下一待审队列：${escapeHTML(nextQ.label)} (${nextQ.count}) <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-right"></use></svg></button>` : ''}
+                <button type="button" class="btn btn-secondary" data-go="hub">返回待审总览</button>
+              </div>
+            </div>`;
+        } else if (items.length === 0) {
+          bodyHTML = `
+            <div class="zero-state">
+              <h3>当前筛选条件下已清空</h3>
+              <p>本队列其余筛选分组还有 ${queueTotal} 项待审，可切换上方筛选或查看全部。</p>
+              <div class="zero-actions">
+                <button type="button" class="btn btn-secondary" data-sub-chip="f:all">显示本队列全部 (${queueTotal})</button>
+                <button type="button" class="btn btn-ghost" data-go="hub">返回待审总览</button>
+              </div>
+            </div>`;
+        } else {
+          bodyHTML = `<div class="sub-list">${items.map((item) => renderSubItem(q, item)).join('')}</div>`;
+        }
+
+        container.innerHTML = `
+          <div class="sub-breadcrumb">
+            <div class="crumb-left">
+              <button type="button" class="crumb-back" data-go="hub">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#i-arrow-left"></use></svg>
+                <span>返回待审总览</span>
+              </button>
+              <span class="url-pill">${escapeHTML(urlPreview)}</span>
+            </div>
+            ${queueTotal > 0 ? `<button type="button" class="btn btn-secondary btn-xs" data-clear-current-queue>快速模拟清空本队列（体验连续通关）</button>` : ''}
+          </div>
+          <header class="page-header">
+            <div class="page-title-wrap">
+              <div class="page-title-row">
+                <h1>${escapeHTML(title)}</h1>
+                <span class="title-count-pill ${queueTotal > 0 ? 'has-items' : 'is-clear'}">${queueTotal > 0 ? `剩余 ${queueTotal} 项` : '已清空'}</span>
+              </div>
+              <p class="page-subtitle">此处模拟既有专业工作台的 URL 参数直达与清零接力体验；点击任一审批按钮可实时观察左侧多级角标联动。</p>
+            </div>
+          </header>
+          <div class="filter-chips" role="group" aria-label="队列筛选">
+            ${chips.map((ch) => `<button type="button" class="filter-chip${ch.active ? ' active' : ''}" data-sub-chip="${ch.id}">${escapeHTML(ch.label)}</button>`).join('')}
+          </div>
+          ${bodyHTML}`;
+      }
+
+      function renderSubItem(q, item) {
+        if (q === 'work-review') {
+          const badge = item.ai === 'recommended' ? `<span class="sig-pill is-accent">AI 推荐接受 · ${item.conf}%</span>`
+            : item.ai === 'reject' ? `<span class="sig-pill is-danger">AI 建议拒绝 · ${item.conf}%</span>`
+            : `<span class="sig-pill">待人工核对 · ${item.conf}%</span>`;
+          return `
+            <article class="sub-item">
+              <div class="sub-item-left">
+                ${item.cover ? `<img class="sub-thumb" src="${item.cover}" alt="" width="48" height="48">` : ''}
+                <div class="sub-item-info">
+                  <div class="sub-item-head"><strong>${escapeHTML(item.title)}</strong>${badge}</div>
+                  <p class="sub-item-sub">${escapeHTML(item.sub)} → ${escapeHTML(item.target)}</p>
+                </div>
+              </div>
+              <div class="sub-item-actions">
+                <button type="button" class="btn btn-primary btn-sm" data-resolve-item="work-review:${item.id}:接受">接受</button>
+                <button type="button" class="btn btn-danger-ghost btn-sm" data-resolve-item="work-review:${item.id}:拒绝">拒绝</button>
+              </div>
+            </article>`;
+        }
+        if (q === 'identity') {
+          const badge = item.ai === 'conflict' ? `<span class="sig-pill is-warn">身份冲突 · 并入《${escapeHTML(item.conflictTarget)}》</span>`
+            : item.ai === 'accept' ? `<span class="sig-pill is-accent">AI 推荐采纳 · ${item.conf}%</span>`
+            : `<span class="sig-pill">不确定 · ${item.conf}%</span>`;
+          return `
+            <article class="sub-item">
+              <div class="sub-item-left">
+                <div class="sub-item-info">
+                  <div class="sub-item-head"><strong>${escapeHTML(item.name)}</strong>${badge}</div>
+                  <p class="sub-item-sub">${escapeHTML(item.stats)} · 候选：${escapeHTML(item.candidate)} · ${escapeHTML(item.reason)}</p>
+                </div>
+              </div>
+              <div class="sub-item-actions">
+                <button type="button" class="btn btn-primary btn-sm" data-resolve-item="identity:${item.id}:${item.ai === 'conflict' ? '并入对方' : '确认身份'}">${item.ai === 'conflict' ? '并入对方' : '确认身份'}</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-resolve-item="identity:${item.id}:拒绝">拒绝</button>
+              </div>
+            </article>`;
+        }
+        if (q === 'credits') {
+          const badge = item.kind === 'single'
+            ? `<span class="sig-pill is-ok">AI 判定单一组合 · ${item.conf}%</span>`
+            : `<span class="sig-pill ${item.highConf ? 'is-accent' : ''}">AI 建议拆分 · ${item.conf}%</span>`;
+          return `
+            <article class="sub-item">
+              <div class="sub-item-left">
+                <div class="sub-item-info">
+                  <div class="sub-item-head"><strong>${escapeHTML(item.name)}</strong>${badge}</div>
+                  <p class="sub-item-sub">${escapeHTML(item.stats)} · ${escapeHTML(item.roles)}${item.parts ? ` · 拆分结果：${escapeHTML(item.parts)}` : ''}</p>
+                </div>
+              </div>
+              <div class="sub-item-actions">
+                ${item.kind === 'single'
+                  ? `<button type="button" class="btn btn-primary btn-sm" data-resolve-item="credits:${item.id}:确认为单一艺人">确认为单一艺人</button>`
+                  : `<button type="button" class="btn btn-primary btn-sm" data-resolve-item="credits:${item.id}:应用拆分">一键应用拆分</button>
+                     <button type="button" class="btn btn-secondary btn-sm" data-resolve-item="credits:${item.id}:非复合放行">非复合</button>`}
+              </div>
+            </article>`;
+        }
+        if (q === 'avatars') {
+          const isRep = item.kind === 'replacement';
+          return `
+            <article class="sub-item">
+              <div class="sub-item-left">
+                <img class="sub-thumb" src="${item.oldImg}" alt="" width="48" height="48">
+                ${isRep ? `<span class="muted" aria-hidden="true">→</span><img class="sub-thumb" src="${item.newImg}" alt="" width="48" height="48">` : ''}
+                <div class="sub-item-info">
+                  <div class="sub-item-head">
+                    <strong>${escapeHTML(item.name)}</strong>
+                    <span class="sig-pill ${isRep ? 'is-accent' : item.state === 'failed' ? 'is-danger' : ''}">${isRep ? `已找到新图 · ${escapeHTML(item.source)}` : escapeHTML(item.issue)}</span>
+                  </div>
+                  <p class="sub-item-sub">${escapeHTML(item.issue)} · 置信度 ${item.conf}%</p>
+                </div>
+              </div>
+              <div class="sub-item-actions">
+                ${isRep
+                  ? `<button type="button" class="btn btn-primary btn-sm" data-resolve-item="avatars:${item.id}:采纳替换">采纳替换</button>
+                     <button type="button" class="btn btn-secondary btn-sm" data-resolve-item="avatars:${item.id}:保留原图">保留原图</button>`
+                  : `<button type="button" class="btn btn-secondary btn-sm" data-resolve-item="avatars:${item.id}:保留原图">保留原图</button>
+                     <button type="button" class="btn btn-danger-ghost btn-sm" data-resolve-item="avatars:${item.id}:清空头像">清空头像</button>`}
+              </div>
+            </article>`;
+        }
+        return `
+          <article class="sub-item">
+            <div class="sub-item-left">
+              <div class="sub-item-info">
+                <div class="sub-item-head"><strong>${escapeHTML(item.artist)} → ${escapeHTML(item.value)}</strong><span class="sig-pill">${escapeHTML(item.source)}</span></div>
+                <p class="sub-item-sub">${escapeHTML(item.reason)}</p>
+              </div>
+            </div>
+            <div class="sub-item-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-resolve-item="aliases:${item.id}:接受并生效">接受并生效</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-resolve-item="aliases:${item.id}:拒绝">拒绝</button>
+            </div>
+          </article>`;
+      }
+
+      function renderAll(bumpBadges) {
+        document.getElementById('view-hub').hidden = state.view !== 'hub';
+        document.getElementById('view-sub').hidden = state.view !== 'sub';
+        if (state.view === 'hub') {
+          renderQuickWins();
+          renderCoreGrid();
+          renderRing2();
+          renderRing3();
+        } else {
+          renderSubWorkbench();
+        }
+        syncBadges(!!bumpBadges);
+        syncSidebarMode();
+        syncActiveNav();
+      }
+
+      function stopAIRun(silent) {
+        if (state.aiRun && state.aiRun.timer) clearInterval(state.aiRun.timer);
+        state.aiRun = null;
+        if (!silent) showToast('已停止 AI 预审任务', 'info');
+        renderAll(false);
+      }
+
+      function startAIRun(scope) {
+        stopAIRun(true);
+        const isWorks = scope === 'works';
+        const pool = isWorks ? state.data.workReview : state.data.identity.filter((x) => x.ai !== 'conflict');
+        if (pool.length === 0) {
+          showToast('当前范围没有待评估项目', 'info');
+          return;
+        }
+        state.aiRun = {
+          scope,
+          label: isWorks ? '全部作品关联待审' : '待审艺术家身份与署名',
+          total: pool.length,
+          processed: 0,
+          autoApplied: 0,
+          recommended: 0,
+          paused: false,
+          timer: null
+        };
+        const step = () => {
+          const r = state.aiRun;
+          if (!r || r.paused) return;
+          r.processed += 1;
+          // Auto-apply every second high-confidence item to demonstrate live badge decrement & undo capture
+          if (r.processed % 2 === 1) {
+            if (isWorks && state.data.workReview.length > 0) {
+              const idx = state.data.workReview.findIndex((x) => x.ai === 'recommended');
+              if (idx >= 0) {
+                const [removed] = state.data.workReview.splice(idx, 1);
+                r.autoApplied += 1;
+                state.data.undoHistory.unshift({
+                  id: 'u-' + Date.now() + '-' + r.processed,
+                  kind: '作品关联',
+                  title: `${removed.title} -> ${removed.target}`,
+                  conf: removed.conf || 95,
+                  reason: 'AI 存量预审自动确认',
+                  revertType: 'work-review',
+                  payload: removed
+                });
+              } else {
+                r.recommended += 1;
+              }
+            } else if (!isWorks && state.data.identity.length > 0) {
+              const idx = state.data.identity.findIndex((x) => x.ai === 'accept');
+              if (idx >= 0) {
+                const [removed] = state.data.identity.splice(idx, 1);
+                r.autoApplied += 1;
+                state.data.undoHistory.unshift({
+                  id: 'u-' + Date.now() + '-' + r.processed,
+                  kind: '艺术家身份',
+                  title: `${removed.name} -> ${removed.candidate}`,
+                  conf: removed.conf || 91,
+                  reason: 'AI 消歧高置信自动绑定',
+                  revertType: 'identity',
+                  payload: removed
+                });
+              } else {
+                r.recommended += 1;
+              }
+            }
+          } else {
+            r.recommended += 1;
+          }
+          if (r.processed >= r.total) {
+            const doneApplied = r.autoApplied;
+            clearInterval(r.timer);
+            state.aiRun = null;
+            showToast(`AI 预审完成：自动确认 ${doneApplied} 项，已同步更新角标与撤销记录`);
+            renderAll(true);
+            return;
+          }
+          renderAll(true);
+        };
+        state.aiRun.timer = setInterval(step, 520);
+        renderAll(false);
+      }
+
+      function openSubQueue(queueKey, filter, tab) {
+        if (queueKey === 'relations') {
+          state.view = 'hub';
+          renderAll(false);
+          document.getElementById('inline-relations-panel')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+        pulsePjax();
+        state.view = 'sub';
+        state.subQueue = queueKey;
+        state.subFilter = filter || 'all';
+        if (tab) state.subTab = tab;
+        else if (queueKey === 'work-review') {
+          const firstTab = ['albums', 'tracks', 'works', 'series'].find((t) => state.data.workReview.some((x) => x.tab === t));
+          state.subTab = firstTab || 'albums';
+        }
+        renderAll(false);
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
+
+      function toggleTheme() {
+        const html = document.documentElement;
+        const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        html.setAttribute('data-theme', next);
+        const isDark = next === 'dark';
+        document.getElementById('theme-icon').innerHTML = `<use href="#${isDark ? 'i-sun' : 'i-moon'}"></use>`;
+        document.getElementById('btn-theme-inline').textContent = isDark ? '切换浅色' : '切换深色';
+      }
+
+      // Event delegation
+      document.addEventListener('click', (e) => {
+        const target = e.target.closest('button, a');
+        if (!target) return;
+
+        // Close mobile sheet on click outside
+        const sheet = document.getElementById('mobile-more-sheet');
+        if (target.id === 'btn-mobile-more') {
+          const open = sheet.hidden;
+          sheet.hidden = !open;
+          target.setAttribute('aria-expanded', String(open));
+          return;
+        }
+        if (!sheet.hidden && !target.closest('#mobile-more-sheet')) {
+          sheet.hidden = true;
+          document.getElementById('btn-mobile-more').setAttribute('aria-expanded', 'false');
+        }
+
+        if (target.id === 'btn-theme' || target.id === 'btn-theme-inline' || target.id === 'btn-mobile-theme') {
+          toggleTheme();
+          sheet.hidden = true;
+          return;
+        }
+
+        if (target.id === 'btn-play-toggle') {
+          state.playing = !state.playing;
+          document.getElementById('play-icon').innerHTML = `<use href="#${state.playing ? 'i-pause' : 'i-play'}"></use>`;
+          return;
+        }
+
+        if (target.id === 'btn-reset-demo') {
+          stopAIRun(true);
+          state.data = clone(PRESETS[state.preset]);
+          state.view = 'hub';
+          state.inlineConfirm = null;
+          showToast('已重置当前场景演示数据', 'info');
+          renderAll(true);
+          return;
+        }
+
+        if (target.id === 'btn-refresh-hub') {
+          pulsePjax();
+          showToast('已刷新全站三圈待审统计', 'info');
+          return;
+        }
+
+        if (target.id === 'btn-start-relay') {
+          const nq = nextNonEmptyQueue(null);
+          if (nq) openSubQueue(nq.key, 'all');
+          return;
+        }
+
+        if (target.id === 'btn-clear-ops') {
+          state.data.ops = { unreferencedWorks: 0, missingFiles: 0, pipelineFailures: 0, syncErrors: 0 };
+          showToast('所有曲库整理与运维提醒已清空，第三圈自动隐藏');
+          renderAll(false);
+          return;
+        }
+
+        const preset = target.getAttribute('data-preset');
+        if (preset && PRESETS[preset]) {
+          stopAIRun(true);
+          state.preset = preset;
+          state.data = clone(PRESETS[preset]);
+          state.view = 'hub';
+          state.inlineConfirm = null;
+          document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b.getAttribute('data-preset') === preset));
+          pulsePjax();
+          renderAll(true);
+          return;
+        }
+
+        const sbMode = target.getAttribute('data-sidebar-mode');
+        if (sbMode) {
+          state.sidebarMode = sbMode;
+          if (sbMode === 'admin') state.view = 'hub';
+          renderAll(false);
+          showToast(sbMode === 'library' ? '已切换至音乐库侧栏：可观察左下角「管理后台」统一角标与主页底部预览' : '已返回管理工作区侧栏', 'info');
+          return;
+        }
+
+        if (target.getAttribute('data-go') === 'hub') {
+          e.preventDefault();
+          pulsePjax();
+          state.view = 'hub';
+          renderAll(false);
+          return;
+        }
+
+        const openQ = target.getAttribute('data-open-queue');
+        if (openQ) {
+          sheet.hidden = true;
+          openSubQueue(openQ, target.getAttribute('data-filter') || 'all', target.getAttribute('data-tab') || null);
+          return;
+        }
+
+        const relayNext = target.getAttribute('data-relay-next');
+        if (relayNext) {
+          openSubQueue(relayNext, 'all');
+          return;
+        }
+
+        const toastNav = target.getAttribute('data-toast-nav');
+        if (toastNav) {
+          showToast(`原型演示：真实页面将通过 PJAX 跳转至 ${toastNav}`, 'info');
+          return;
+        }
+
+        // Quick Wins actions
+        const qw = target.getAttribute('data-qw');
+        if (qw) {
+          if (qw === 'converge-arm') { state.inlineConfirm = 'converge'; renderQuickWins(); return; }
+          if (qw === 'split-arm') { state.inlineConfirm = 'batch-split'; renderQuickWins(); return; }
+          if (qw === 'cancel-confirm') { state.inlineConfirm = null; renderQuickWins(); return; }
+          if (qw === 'converge-exec') {
+            const removed = state.data.identity.filter((x) => x.convergeable);
+            state.data.identity = state.data.identity.filter((x) => !x.convergeable);
+            state.inlineConfirm = null;
+            state.data.undoHistory.unshift({
+              id: 'u-conv-' + Date.now(),
+              kind: '身份合并',
+              title: `一键收敛 ${removed.length} 位同 MBID 重复艺人`,
+              conf: 100,
+              reason: removed.map((x) => x.name).join('、'),
+              revertType: 'identity-batch',
+              payload: removed
+            });
+            showToast(`已一键收敛 ${removed.length} 位重复艺人，并同步更新角标`);
+            renderAll(true);
+            return;
+          }
+          if (qw === 'split-exec') {
+            const removed = state.data.credits.filter((x) => x.highConf);
+            state.data.credits = state.data.credits.filter((x) => !x.highConf);
+            state.inlineConfirm = null;
+            state.data.undoHistory.unshift({
+              id: 'u-split-' + Date.now(),
+              kind: '复合署名',
+              title: `批量拆分 ${removed.length} 位高置信合作署名`,
+              conf: 96,
+              reason: removed.map((x) => x.name).join('、'),
+              revertType: 'credits-batch',
+              payload: removed
+            });
+            showToast(`已批量拆分 ${removed.length} 位高置信复合署名`);
+            renderAll(true);
+            return;
+          }
+          if (qw === 'ai-works') { startAIRun('works'); return; }
+          if (qw === 'ai-artists') { startAIRun('artists'); return; }
+        }
+
+        const aiCtrl = target.getAttribute('data-ai-ctrl');
+        if (aiCtrl && state.aiRun) {
+          if (aiCtrl === 'pause') { state.aiRun.paused = true; renderQuickWins(); return; }
+          if (aiCtrl === 'resume') { state.aiRun.paused = false; renderQuickWins(); return; }
+          if (aiCtrl === 'stop') { stopAIRun(false); return; }
+        }
+
+        // Unified Undo revert
+        const undoId = target.getAttribute('data-undo-id');
+        if (undoId) {
+          const idx = state.data.undoHistory.findIndex((x) => x.id === undoId);
+          if (idx >= 0) {
+            const [item] = state.data.undoHistory.splice(idx, 1);
+            if (item.revertType === 'identity-batch' && Array.isArray(item.payload)) {
+              state.data.identity.unshift(...item.payload);
+            } else if (item.revertType === 'credits-batch' && Array.isArray(item.payload)) {
+              state.data.credits.unshift(...item.payload);
+            } else if (item.revertType === 'work-review') {
+              state.data.workReview.unshift(item.payload || { id: 'w-rev-' + Date.now(), tab: 'albums', title: item.title, sub: '撤销退回待审', target: '需人工复核', ai: 'uncertain', conf: item.conf, cover: 'assets/gentou.jpg' });
+            } else if (item.revertType === 'identity') {
+              state.data.identity.unshift(item.payload || { id: 'id-rev-' + Date.now(), name: item.title, stats: '撤销退回', candidate: '待复核', ai: 'uncertain', conf: item.conf, reason: '已从自动绑定撤销' });
+            } else if (item.revertType === 'avatars') {
+              state.data.avatars.unshift({ id: 'av-rev-' + Date.now(), name: item.title.split(' · ')[0], kind: 'replacement', state: 'replacement', issue: '已撤销自动替换，恢复原旧图并退回待审', conf: item.conf, oldImg: 'assets/iv.jpg', newImg: 'assets/lander.jpg', source: '撤销快照' });
+            } else if (item.revertType === 'credits') {
+              state.data.credits.unshift({ id: 'cr-rev-' + Date.now(), name: item.title.split(' -> ')[0], stats: '撤销退回', roles: '主唱', parts: item.title.split(' -> ')[1] || '', highConf: true, conf: item.conf, kind: 'split' });
+            }
+            showToast(`已撤销「${item.title}」并退回待审队列`, 'info');
+            renderAll(true);
+          }
+          return;
+        }
+
+        // Inline artist relation decision
+        const relAct = target.getAttribute('data-rel-action');
+        if (relAct) {
+          const id = target.getAttribute('data-rel-id');
+          const idx = state.data.relations.findIndex((x) => x.id === id);
+          if (idx >= 0) {
+            const [rel] = state.data.relations.splice(idx, 1);
+            showToast(`${relAct === 'accept' ? '已确认关系' : '已拒绝关系'}：${rel.artist} → ${rel.related}`);
+            renderAll(true);
+          }
+          return;
+        }
+
+        // Sub-workbench chips
+        const subChip = target.getAttribute('data-sub-chip');
+        if (subChip) {
+          if (subChip.startsWith('tab:')) state.subTab = subChip.slice(4);
+          else if (subChip.startsWith('f:')) state.subFilter = subChip.slice(2);
+          renderSubWorkbench();
+          return;
+        }
+
+        // Sub-workbench item resolve
+        const res = target.getAttribute('data-resolve-item');
+        if (res) {
+          const [queueKey, id, actionLabel] = res.split(':');
+          const arrMap = {
+            'work-review': state.data.workReview,
+            identity: state.data.identity,
+            credits: state.data.credits,
+            avatars: state.data.avatars,
+            aliases: state.data.aliases
+          };
+          const arr = arrMap[queueKey];
+          if (arr) {
+            const idx = arr.findIndex((x) => x.id === id);
+            if (idx >= 0) {
+              arr.splice(idx, 1);
+              showToast(`已${actionLabel}，侧边栏角标已实时同步`);
+              renderAll(true);
+            }
+          }
+          return;
+        }
+
+        // Fast clear current queue demo button
+        if (target.hasAttribute('data-clear-current-queue')) {
+          const q = state.subQueue;
+          if (q === 'work-review') state.data.workReview = [];
+          else if (q === 'identity') state.data.identity = [];
+          else if (q === 'credits') state.data.credits = [];
+          else if (q === 'avatars') state.data.avatars = [];
+          else if (q === 'aliases') state.data.aliases = [];
+          showToast('已模拟清空本队列，请查看连续通关接力引导');
+          renderAll(true);
+        }
+      });
+
+      renderAll(false);
+    })();
+  </script>
+</body>
+</html>
