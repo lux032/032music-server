@@ -26,15 +26,28 @@ type ArtistBiography struct {
 	Selected                                                bool
 }
 
+// ArtistBiographySearchStatus summarizes persisted biography lookup records
+// across the canonical artist and any merged-in source artists so detail pages
+// can distinguish "never searched", "found in another language/source", and
+// "searched with no match".
+type ArtistBiographySearchStatus struct {
+	State             string // "found" | "found_other_language" | "web_not_found" | "structured_not_found" | "never"
+	LastSearchedAt    string
+	StructuredSources []string
+	WebSearchedAt     string
+}
+
 // ArtistBiographyAnchor carries confirmed library metadata used to anchor AI
 // web-search biography summarization and prevent homonymous artist conflation.
 type ArtistBiographyAnchor struct {
-	Name        string
-	Aliases     []string
-	Country     string
-	ArtistType  string
-	KnownAlbums []string
-	KnownTracks []string
+	Name              string
+	Aliases           []string
+	Country           string
+	ArtistType        string
+	CreditRoles       []string
+	HasPerformerWorks bool
+	KnownAlbums       []string
+	KnownTracks       []string
 }
 
 func (s *Store) BiographySettings(ctx context.Context) (BiographySettings, error) {
@@ -128,31 +141,139 @@ func (s *Store) SetArtistBiographyPreference(ctx context.Context, artistID int64
 }
 
 func (s *Store) ArtistBiographies(ctx context.Context, artistID int64) ([]ArtistBiography, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT source,language,biography,page_url,origin_source,origin_language,model,status,fetched_at FROM artist_biographies WHERE (artist_id=? OR artist_id IN (SELECT id FROM artists WHERE merged_into_artist_id=?)) AND status='found' AND biography<>'' ORDER BY fetched_at DESC`, artistID, artistID)
+	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE m(id) AS (SELECT ? UNION SELECT a.id FROM artists a JOIN m ON a.merged_into_artist_id=m.id) SELECT source,language,biography,page_url,origin_source,origin_language,model,status,fetched_at FROM artist_biographies WHERE artist_id IN (SELECT id FROM m) AND status='found' AND biography<>'' ORDER BY fetched_at DESC`, artistID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	type bioKey struct{ source, language string }
+	seen := map[bioKey]bool{}
 	var values []ArtistBiography
 	for rows.Next() {
 		var value ArtistBiography
 		if err = rows.Scan(&value.Source, &value.Language, &value.Biography, &value.PageURL, &value.OriginSource, &value.OriginLanguage, &value.Model, &value.Status, &value.FetchedAt); err != nil {
 			return nil, err
 		}
+		key := bioKey{source: value.Source, language: value.Language}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		values = append(values, value)
 	}
 	return values, rows.Err()
 }
 
+type biographySourceSummary struct {
+	LatestFetchedAt string
+	LatestFoundAt   string
+	HasFound        bool
+}
+
+func (s *Store) artistBiographySummaryBySource(ctx context.Context, artistID int64) (map[string]biographySourceSummary, bool, error) {
+	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE m(id) AS (SELECT ? UNION SELECT a.id FROM artists a JOIN m ON a.merged_into_artist_id=m.id) SELECT source, COALESCE(MAX(fetched_at), ''), COALESCE(MAX(CASE WHEN status='found' AND biography<>'' THEN fetched_at ELSE '' END), ''), MAX(CASE WHEN status='found' AND biography<>'' THEN 1 ELSE 0 END) FROM artist_biographies WHERE artist_id IN (SELECT id FROM m) GROUP BY source`, artistID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	bySource := map[string]biographySourceSummary{}
+	hasAnyFound := false
+	for rows.Next() {
+		var source, fetchedAt, foundAt string
+		var found int
+		if err = rows.Scan(&source, &fetchedAt, &foundAt, &found); err != nil {
+			return nil, false, err
+		}
+		bySource[source] = biographySourceSummary{
+			LatestFetchedAt: strings.TrimSpace(fetchedAt),
+			LatestFoundAt:   strings.TrimSpace(foundAt),
+			HasFound:        found != 0,
+		}
+		if found != 0 {
+			hasAnyFound = true
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return bySource, hasAnyFound, nil
+}
+
+// ArtistBiographySearchSummary inspects persisted artist_biographies records
+// (both found and missing) for the artist and its merged-in sources, returning
+// the derived search status and latest fetched_at timestamps.
+func (s *Store) ArtistBiographySearchSummary(ctx context.Context, artistID int64) (ArtistBiographySearchStatus, error) {
+	bySource, hasAnyFound, err := s.artistBiographySummaryBySource(ctx, artistID)
+	if err != nil {
+		return ArtistBiographySearchStatus{}, err
+	}
+	return buildArtistBiographySearchStatus(hasAnyFound, hasAnyFound, "", bySource), nil
+}
+
+func buildArtistBiographySearchStatus(hasSelectedBiography, hasAnyFound bool, selectedFetchedAt string, bySource map[string]biographySourceSummary) ArtistBiographySearchStatus {
+	var out ArtistBiographySearchStatus
+	latestOverall := strings.TrimSpace(selectedFetchedAt)
+	latestFound := ""
+	for _, info := range bySource {
+		ts := strings.TrimSpace(info.LatestFetchedAt)
+		if ts != "" && (latestOverall == "" || ts > latestOverall) {
+			latestOverall = ts
+		}
+		fts := strings.TrimSpace(info.LatestFoundAt)
+		if info.HasFound && fts != "" && (latestFound == "" || fts > latestFound) {
+			latestFound = fts
+		}
+	}
+	webInfo, hasWeb := bySource["ai_web"]
+	if hasWeb {
+		out.WebSearchedAt = strings.TrimSpace(webInfo.LatestFetchedAt)
+	}
+	for _, src := range []string{"wikipedia", "lastfm"} {
+		if _, ok := bySource[src]; ok {
+			out.StructuredSources = append(out.StructuredSources, src)
+		}
+	}
+	switch {
+	case hasSelectedBiography:
+		out.State = "found"
+		if strings.TrimSpace(selectedFetchedAt) != "" {
+			out.LastSearchedAt = strings.TrimSpace(selectedFetchedAt)
+		} else if latestFound != "" {
+			out.LastSearchedAt = latestFound
+		} else {
+			out.LastSearchedAt = latestOverall
+		}
+	case hasAnyFound:
+		out.State = "found_other_language"
+		out.LastSearchedAt = latestFound
+	case hasWeb:
+		out.State = "web_not_found"
+		out.LastSearchedAt = out.WebSearchedAt
+	case len(out.StructuredSources) > 0:
+		out.State = "structured_not_found"
+		for _, src := range out.StructuredSources {
+			if ts := strings.TrimSpace(bySource[src].LatestFetchedAt); ts != "" && (out.LastSearchedAt == "" || ts > out.LastSearchedAt) {
+				out.LastSearchedAt = ts
+			}
+		}
+	default:
+		out.State = "never"
+	}
+	return out
+}
+
 // ArtistBiographyAnchor loads confirmed identity context (name, aliases,
-// country, artist type, representative albums and tracks) for an artist and
-// any merged-in source artists.
+// country, artist type, credit roles, representative albums and tracks) for an
+// artist and any merged-in source artists. Performing releases/tracks take
+// priority; behind-the-scenes credit works backfill up to the cap so pure
+// credit creators retain reliable identity anchors.
 func (s *Store) ArtistBiographyAnchor(ctx context.Context, artistID int64) (ArtistBiographyAnchor, error) {
 	var out ArtistBiographyAnchor
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(user_display_name,display_name),COALESCE(country,''),COALESCE(artist_type,'') FROM artists WHERE id=?`, artistID).Scan(&out.Name, &out.Country, &out.ArtistType); err != nil {
 		return out, err
 	}
-	aliasRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT value FROM artist_names WHERE artist_id=? OR artist_id IN (SELECT id FROM artists WHERE merged_into_artist_id=?) ORDER BY value LIMIT 12`, artistID, artistID)
+	const mergeChainCTE = `WITH RECURSIVE m(id) AS (SELECT ? UNION SELECT a.id FROM artists a JOIN m ON a.merged_into_artist_id=m.id) `
+	aliasRows, err := s.db.QueryContext(ctx, mergeChainCTE+`SELECT DISTINCT value FROM artist_names WHERE artist_id IN (SELECT id FROM m) ORDER BY value LIMIT 12`, artistID)
 	if err == nil {
 		for aliasRows.Next() {
 			var v string
@@ -162,30 +283,136 @@ func (s *Store) ArtistBiographyAnchor(ctx context.Context, artistID int64) (Arti
 		}
 		aliasRows.Close()
 	}
-	albumRows, err := s.db.QueryContext(ctx, `SELECT COALESCE(al.user_title,al.title) FROM albums al WHERE (EXISTS(SELECT 1 FROM album_artists aa WHERE aa.album_id=al.id AND (aa.artist_id=? OR aa.artist_id IN (SELECT id FROM artists WHERE merged_into_artist_id=?))) OR EXISTS(SELECT 1 FROM tracks t JOIN track_artists ta ON ta.track_id=t.id WHERE t.album_id=al.id AND ta.role IN ('primary','featured') AND (ta.artist_id=? OR ta.artist_id IN (SELECT id FROM artists WHERE merged_into_artist_id=?)) AND `+trackVisibleSQL("t.id")+`)) AND `+albumVisibleSQL("al.id")+` ORDER BY EXISTS(SELECT 1 FROM album_artists aa WHERE aa.album_id=al.id AND (aa.artist_id=? OR aa.artist_id IN (SELECT id FROM artists WHERE merged_into_artist_id=?))) DESC, COALESCE(al.user_release_year,al.release_year) DESC, COALESCE(al.user_title,al.title) ASC LIMIT 6`, artistID, artistID, artistID, artistID, artistID, artistID)
+	roleRows, err := s.db.QueryContext(ctx, mergeChainCTE+`SELECT ta.role FROM track_artists ta WHERE ta.artist_id IN (SELECT id FROM m) AND ta.role IN ('composer','lyricist','arranger','producer') AND `+trackVisibleSQL("ta.track_id")+` GROUP BY ta.role ORDER BY COUNT(DISTINCT ta.track_id) DESC, CASE ta.role WHEN 'composer' THEN 1 WHEN 'lyricist' THEN 2 WHEN 'arranger' THEN 3 WHEN 'producer' THEN 4 ELSE 5 END`, artistID)
 	if err == nil {
-		seenAlbums := map[string]bool{}
+		for roleRows.Next() {
+			var role string
+			if roleRows.Scan(&role) == nil && strings.TrimSpace(role) != "" {
+				out.CreditRoles = append(out.CreditRoles, strings.TrimSpace(role))
+			}
+		}
+		roleRows.Close()
+	}
+
+	const maxAnchorAlbums = 6
+	const maxAnchorTracks = 8
+	seenAlbums := map[string]bool{}
+	appendAlbum := func(v string) bool {
+		v = strings.TrimSpace(v)
+		if v == "" || len(out.KnownAlbums) >= maxAnchorAlbums {
+			return len(out.KnownAlbums) >= maxAnchorAlbums
+		}
+		key := strings.ToLower(v)
+		if seenAlbums[key] {
+			return false
+		}
+		seenAlbums[key] = true
+		out.KnownAlbums = append(out.KnownAlbums, v)
+		return len(out.KnownAlbums) >= maxAnchorAlbums
+	}
+	// Drive performer albums from the artist's own album/track credits, rank each
+	// album edition individually (direct album credit first, then release year, then title),
+	// and deduplicate Unicode-normalized titles in Go before stopping at maxAnchorAlbums.
+	albumRows, err := s.db.QueryContext(ctx, mergeChainCTE+`, perf_albums AS (
+		SELECT album_id, MAX(is_album_artist) AS is_album_artist FROM (
+			SELECT aa.album_id, 1 AS is_album_artist FROM album_artists aa WHERE aa.artist_id IN (SELECT id FROM m)
+			UNION ALL
+			SELECT t.album_id, 0 AS is_album_artist FROM track_artists ta JOIN tracks t ON t.id=ta.track_id WHERE ta.artist_id IN (SELECT id FROM m) AND ta.role IN ('primary','featured') AND `+trackVisibleSQL("t.id")+`
+		) GROUP BY album_id
+	)
+	SELECT COALESCE(al.user_title,al.title) AS title
+	FROM perf_albums pa
+	JOIN albums al ON al.id=pa.album_id
+	WHERE `+albumVisibleSQL("al.id")+`
+	ORDER BY pa.is_album_artist DESC, COALESCE(al.user_release_year,al.release_year) DESC, title ASC`, artistID)
+	if err == nil {
 		for albumRows.Next() {
 			var v string
-			if albumRows.Scan(&v) == nil {
-				v = strings.TrimSpace(v)
-				if v != "" && !seenAlbums[strings.ToLower(v)] {
-					seenAlbums[strings.ToLower(v)] = true
-					out.KnownAlbums = append(out.KnownAlbums, v)
-				}
+			if albumRows.Scan(&v) == nil && appendAlbum(v) {
+				break
 			}
 		}
 		albumRows.Close()
 	}
-	trackRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT t.title FROM tracks t JOIN track_artists ta ON ta.track_id=t.id WHERE (ta.artist_id=? OR ta.artist_id IN (SELECT id FROM artists WHERE merged_into_artist_id=?)) AND ta.role IN ('primary','featured') AND `+trackVisibleSQL("t.id")+` ORDER BY t.title ASC LIMIT 8`, artistID, artistID)
+	if len(out.KnownAlbums) > 0 {
+		out.HasPerformerWorks = true
+	}
+
+	seenTracks := map[string]bool{}
+	appendTrack := func(v string) bool {
+		v = strings.TrimSpace(v)
+		if v == "" || len(out.KnownTracks) >= maxAnchorTracks {
+			return len(out.KnownTracks) >= maxAnchorTracks
+		}
+		key := strings.ToLower(v)
+		if seenTracks[key] {
+			return false
+		}
+		seenTracks[key] = true
+		out.KnownTracks = append(out.KnownTracks, v)
+		return len(out.KnownTracks) >= maxAnchorTracks
+	}
+	trackRows, err := s.db.QueryContext(ctx, mergeChainCTE+`SELECT DISTINCT COALESCE(t.user_title,t.title) AS title
+	FROM track_artists ta
+	JOIN tracks t ON t.id=ta.track_id
+	WHERE ta.artist_id IN (SELECT id FROM m) AND ta.role IN ('primary','featured') AND `+trackVisibleSQL("t.id")+`
+	ORDER BY title ASC`, artistID)
 	if err == nil {
 		for trackRows.Next() {
 			var v string
-			if trackRows.Scan(&v) == nil && strings.TrimSpace(v) != "" {
-				out.KnownTracks = append(out.KnownTracks, strings.TrimSpace(v))
+			if trackRows.Scan(&v) == nil && appendTrack(v) {
+				break
 			}
 		}
 		trackRows.Close()
+	}
+	if len(out.KnownTracks) > 0 {
+		out.HasPerformerWorks = true
+	}
+
+	if len(out.CreditRoles) > 0 && len(out.KnownAlbums) < maxAnchorAlbums {
+		// Drive credit albums from the artist's visible credit tracks rather than scanning all albums,
+		// and deduplicate Unicode-normalized titles in Go before stopping at maxAnchorAlbums.
+		creditAlbumRows, cErr := s.db.QueryContext(ctx, mergeChainCTE+`, credit_albums AS (
+			SELECT DISTINCT t.album_id
+			FROM track_artists ta
+			JOIN tracks t ON t.id=ta.track_id
+			WHERE ta.artist_id IN (SELECT id FROM m)
+			  AND ta.role IN ('composer','lyricist','arranger','producer')
+			  AND `+trackVisibleSQL("t.id")+`
+		)
+		SELECT COALESCE(al.user_title,al.title) AS title
+		FROM credit_albums ca
+		JOIN albums al ON al.id=ca.album_id
+		WHERE `+albumVisibleSQL("al.id")+`
+		ORDER BY COALESCE(al.user_release_year,al.release_year) DESC, title ASC`, artistID)
+		if cErr == nil {
+			for creditAlbumRows.Next() {
+				var v string
+				if creditAlbumRows.Scan(&v) == nil && appendAlbum(v) {
+					break
+				}
+			}
+			creditAlbumRows.Close()
+		}
+	}
+	if len(out.CreditRoles) > 0 && len(out.KnownTracks) < maxAnchorTracks {
+		creditTrackRows, cErr := s.db.QueryContext(ctx, mergeChainCTE+`SELECT DISTINCT COALESCE(t.user_title,t.title) AS title
+		FROM track_artists ta
+		JOIN tracks t ON t.id=ta.track_id
+		WHERE ta.artist_id IN (SELECT id FROM m)
+		  AND ta.role IN ('composer','lyricist','arranger','producer')
+		  AND `+trackVisibleSQL("t.id")+`
+		ORDER BY title ASC`, artistID)
+		if cErr == nil {
+			for creditTrackRows.Next() {
+				var v string
+				if creditTrackRows.Scan(&v) == nil && appendTrack(v) {
+					break
+				}
+			}
+			creditTrackRows.Close()
+		}
 	}
 	return out, nil
 }

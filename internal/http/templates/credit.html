@@ -17,6 +17,7 @@
 <div><p class="kicker">幕后人员</p><h1>{{.Artist.Name}}</h1><div class="album-facts">{{range .Roles}}<span>{{creditLabel .Role}} {{.Count}}</span>{{end}}{{if gt (len .Roles) 1}}<span>全部 {{.Artist.CreditTrackCount}} 首</span>{{end}}{{if .SelfCount}}<span>自唱 {{.SelfCount}} 首</span>{{end}}</div>
 <div class="artist-hero-actions">{{template "artist-favorite" (artistFavorite .Artist.ID .Artist.Name .Artist.IsFavorite .CSRFToken .ReturnTo "hero")}}{{if or .Artist.AlbumCount .Artist.PerformedTrackCount}}<a class="secondary-button" href="/admin/artists/{{.Artist.ID}}">歌手页 →</a>{{end}}<a class="section-link" href="/admin/artists/{{.Artist.ID}}?view=profile">资料与身份管理</a></div></div>
 </section>
+{{template "artist-biography" (artistBiographyCard .Artist "人物简介" .CSRFToken .ReturnTo true)}}
 <section id="credits" class="artist-tracks-section">
 <div class="section-head"><h2>幕后作品</h2><span class="section-rule" aria-hidden="true"></span><a class="section-link" href="/admin/tracks?credit={{.FocusRole}}:{{.Artist.ID}}">在歌曲列表中筛选</a></div>
 {{if .Tabs}}<nav class="admin-tabs" aria-label="幕后角色">{{range .Tabs}}<a class="admin-tab {{if .Current}}active{{end}}" href="{{.URL}}" {{if .Current}}aria-current="page"{{end}}>{{.Value}}</a>{{end}}</nav>{{end}}

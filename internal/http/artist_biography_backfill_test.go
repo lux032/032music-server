@@ -237,3 +237,58 @@ func TestRefreshArtistBiographiesNoLanguagesNotice(t *testing.T) {
 		t.Fatalf("notice=%q", notice)
 	}
 }
+
+func TestRefreshArtistBiographiesReturnTo(t *testing.T) {
+	_, s, handler, _, cookie, csrf := rateLimitTestApp(t)
+	ctx := context.Background()
+	artists, err := s.ArtistsForMatching(ctx)
+	if err != nil || len(artists) == 0 {
+		t.Fatalf("artists=%v err=%v", artists, err)
+	}
+	id := artists[0].ID
+	idStr := strconv.FormatInt(id, 10)
+	creditReturn := "/admin/credits/" + idStr + "?role=composer"
+
+	// Refresh with valid /admin/credits returnTo redirects back to credit page (stripping stale notice).
+	rec := postAdminForm(t, handler, cookie, csrf, "/admin/artists/"+idStr+"/biographies/refresh", url.Values{
+		"returnTo": {creditReturn + "&notice=stale"},
+	})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil || loc.Path != "/admin/credits/"+idStr || loc.Query().Get("role") != "composer" || !strings.Contains(loc.Query().Get("notice"), "未确认 MusicBrainz 身份") {
+		t.Fatalf("unexpected refresh credit returnTo location=%q err=%v", rec.Header().Get("Location"), err)
+	}
+
+	// Select biography version with valid /admin/credits returnTo stays on credit page.
+	rec = postAdminForm(t, handler, cookie, csrf, "/admin/artists/"+idStr+"/biography", url.Values{
+		"reset":    {"1"},
+		"returnTo": {creditReturn},
+	})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("select status=%d", rec.Code)
+	}
+	loc, err = url.Parse(rec.Header().Get("Location"))
+	if err != nil || loc.Path != "/admin/credits/"+idStr || loc.Query().Get("role") != "composer" || loc.Query().Get("notice") == "" {
+		t.Fatalf("unexpected select credit returnTo location=%q err=%v", rec.Header().Get("Location"), err)
+	}
+
+	// External / non-admin returnTo values must be rejected and fall back to artistProfilePath.
+	for _, bad := range []string{"https://evil.example/pwn", "//evil.example/pwn", "/api/v1/tracks"} {
+		for _, suffix := range []string{"/biographies/refresh", "/biography"} {
+			vals := url.Values{"returnTo": {bad}}
+			if suffix == "/biography" {
+				vals.Set("reset", "1")
+			}
+			rec = postAdminForm(t, handler, cookie, csrf, "/admin/artists/"+idStr+suffix, vals)
+			if rec.Code != http.StatusSeeOther {
+				t.Fatalf("bad returnTo %q on %s status=%d", bad, suffix, rec.Code)
+			}
+			loc, err = url.Parse(rec.Header().Get("Location"))
+			if err != nil || loc.Host != "" || loc.Path != "/admin/artists/"+idStr || loc.Query().Get("view") != "profile" {
+				t.Fatalf("bad returnTo %q on %s escaped fallback: %q", bad, suffix, rec.Header().Get("Location"))
+			}
+		}
+	}
+}

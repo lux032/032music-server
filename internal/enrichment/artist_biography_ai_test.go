@@ -2,10 +2,12 @@ package enrichment
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/lux032/032music-server/internal/metadata"
 	"github.com/lux032/032music-server/internal/storage"
 	"github.com/lux032/032music-server/internal/tagging"
 	"github.com/lux032/032music-server/internal/websearch"
@@ -20,11 +22,15 @@ func (f fakeBioChat) Complete(ctx context.Context, req tagging.ChatRequest) (tag
 }
 
 type fakeBioWeb struct {
-	results []websearch.SearchResult
-	pages   map[string]string
+	results     []websearch.SearchResult
+	pages       map[string]string
+	lastQueryFn func(string)
 }
 
-func (f fakeBioWeb) Search(_ context.Context, _ string) ([]websearch.SearchResult, error) {
+func (f fakeBioWeb) Search(_ context.Context, query string) ([]websearch.SearchResult, error) {
+	if f.lastQueryFn != nil {
+		f.lastQueryFn(query)
+	}
 	return f.results, nil
 }
 
@@ -256,5 +262,100 @@ func TestBiographyRetranslateModeReplacesExistingTranslationAndForeignMissStaysM
 	detail, err := manager.store.ArtistDetail(ctx, artist)
 	if err != nil || detail.Biography != "新模型重新翻译的完整歌手简介。" {
 		t.Fatalf("expected updated translation, got %q err=%v", detail.Biography, err)
+	}
+}
+
+func TestSynthesizeArtistBiographyFromWebCreditAndPerformerQueries(t *testing.T) {
+	ctx := context.Background()
+	bt := newBioTransport()
+	manager, singerID := bioBackfillManager(t, bt, "Main Singer")
+	configureBiographyAI(t, manager, false)
+
+	// Import a track with a pure behind-the-scenes composer/arranger.
+	library, err := manager.store.LibraryByRoot(ctx, "/music")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.ImportTrack(ctx, storage.ImportInput{
+		LibraryID:    library.ID,
+		RelativePath: "credit/theme.flac",
+		FileSize:     128,
+		ModifiedAtNS: 1,
+		Metadata: metadata.AudioMetadata{
+			Title:        "Celestial Aria",
+			Album:        "Fantasy OST",
+			Artists:      []string{"Main Singer"},
+			AlbumArtists: []string{"Main Singer"},
+			Composer:     "Kajiura Credit",
+			Arranger:     "Kajiura Credit",
+			DiscNumber:   1,
+			TrackNumber:  1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	artists, err := manager.store.ArtistsForMatching(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var creditID int64
+	for _, a := range artists {
+		if a.Name == "Kajiura Credit" {
+			creditID = a.ID
+			break
+		}
+	}
+	if creditID == 0 {
+		t.Fatal("credit artist not found after import")
+	}
+
+	const pageURL = "https://example.com/kajiura-credit"
+	var creditQuery string
+	var creditPayload map[string]any
+	manager.SetBiographyWebFactory(func(storage.ArtistAliasSettings, storage.AISettings) (websearch.Client, error) {
+		return fakeBioWeb{
+			results:     []websearch.SearchResult{{URL: pageURL, Content: strings.Repeat("Kajiura Credit composed Celestial Aria for Fantasy OST. ", 4)}},
+			lastQueryFn: func(q string) { creditQuery = q },
+		}, nil
+	})
+	manager.SetAIChatFactory(func(storage.AISettings) (tagging.Chat, error) {
+		return fakeBioChat{fn: func(_ context.Context, req tagging.ChatRequest) (tagging.ChatResult, error) {
+			if err := json.Unmarshal([]byte(req.User), &creditPayload); err != nil {
+				return tagging.ChatResult{}, err
+			}
+			return tagging.ChatResult{Content: `{"sameArtist":true,"confidence":"high","evidencePages":[0],"reason":"credit match","biography":"Kajiura Credit 是一位活跃于动画与原声带领域的作曲家与编曲家，代表作包括《Celestial Aria》。"}`}, nil
+		}}, nil
+	})
+
+	if err := manager.RefreshArtistBiographiesWithOptions(ctx, creditID, true, BiographyRefreshOptions{AllowWebFallback: true}); err != nil {
+		t.Fatalf("credit web bio failed: %v", err)
+	}
+	if !strings.Contains(creditQuery, `"Kajiura Credit"`) || !strings.Contains(creditQuery, `"Celestial Aria"`) || !strings.Contains(creditQuery, "music composer bio") {
+		t.Fatalf("unexpected credit search query: %q", creditQuery)
+	}
+	if len([]rune(creditQuery)) > 128 {
+		t.Fatalf("credit query exceeded 128 runes: %d (%q)", len([]rune(creditQuery)), creditQuery)
+	}
+	artistMap, _ := creditPayload["artist"].(map[string]any)
+	roles, _ := artistMap["creditRoles"].([]any)
+	tracks, _ := artistMap["knownTracks"].([]any)
+	albums, _ := artistMap["knownAlbums"].([]any)
+	if len(roles) != 2 || roles[0] != "composer" || len(tracks) == 0 || tracks[0] != "Celestial Aria" || len(albums) == 0 || albums[0] != "Fantasy OST" {
+		t.Fatalf("unexpected credit LLM anchor payload: %#v", artistMap)
+	}
+
+	// Performer should keep album-first + "music artist bio" search query.
+	var singerQuery string
+	manager.SetBiographyWebFactory(func(storage.ArtistAliasSettings, storage.AISettings) (websearch.Client, error) {
+		return fakeBioWeb{
+			results:     []websearch.SearchResult{{URL: "https://example.com/main-singer", Content: strings.Repeat("Main Singer is a Japanese vocalist who sang Fantasy OST. ", 4)}},
+			lastQueryFn: func(q string) { singerQuery = q },
+		}, nil
+	})
+	if err := manager.RefreshArtistBiographiesWithOptions(ctx, singerID, true, BiographyRefreshOptions{AllowWebFallback: true}); err != nil {
+		t.Fatalf("performer web bio failed: %v", err)
+	}
+	if !strings.Contains(singerQuery, `"Main Singer"`) || !strings.Contains(singerQuery, "music artist bio") {
+		t.Fatalf("unexpected performer search query: %q", singerQuery)
 	}
 }

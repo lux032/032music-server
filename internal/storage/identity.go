@@ -67,10 +67,11 @@ type ArtistDetail struct {
 	// holds that source artist's name when the image is inherited.
 	HasCustomImage  bool
 	CustomImageFrom string
-	Aliases         []string
-	Profiles        []ExternalArtistProfile
-	Candidates      []ArtistCandidate
-	Biographies     []ArtistBiography
+	Aliases               []string
+	Profiles              []ExternalArtistProfile
+	Candidates            []ArtistCandidate
+	Biographies           []ArtistBiography
+	BiographySearchStatus ArtistBiographySearchStatus
 }
 
 const (
@@ -838,9 +839,21 @@ func (s *Store) ArtistDetail(ctx context.Context, id int64) (ArtistDetail, error
 			if p.Biography != "" {
 				d.Biography = p.Biography
 				d.BiographySource = p.Source
+				if d.BiographyFetchedAt == "" {
+					d.BiographyFetchedAt = p.FetchedAt
+				}
 				break
 			}
 		}
+	}
+	if bySource, hasAnyFound, sumErr := s.artistBiographySummaryBySource(ctx, id); sumErr == nil {
+		d.BiographySearchStatus = buildArtistBiographySearchStatus(d.Biography != "", hasAnyFound || len(d.Biographies) > 0, d.BiographyFetchedAt, bySource)
+	} else if d.Biography != "" {
+		d.BiographySearchStatus = ArtistBiographySearchStatus{State: "found", LastSearchedAt: d.BiographyFetchedAt}
+	} else if len(d.Biographies) > 0 {
+		d.BiographySearchStatus = ArtistBiographySearchStatus{State: "found_other_language", LastSearchedAt: d.Biographies[0].FetchedAt}
+	} else {
+		d.BiographySearchStatus = ArtistBiographySearchStatus{State: "never"}
 	}
 	return d, nil
 }

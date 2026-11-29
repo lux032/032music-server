@@ -4900,9 +4900,21 @@ h1, h2, h3, .browser-header h1, .admin-header h1, .library-header h1,
 .album-track-table .playlist-action-cell { display: flex; }
 .album-track-table .track-credits:empty { display: none; }
 .album-track-table .format-pill { justify-self: start; }
+.artist-bio-card { margin: 0 0 28px; }
 .artist-editorial { display: grid; gap: 28px; margin-top: 24px; }
 .artist-editorial > *, .artist-editorial .artist-discography { min-width: 0; margin: 0; }
+.status-badge.neutral { border-color: var(--line-strong); color: var(--text-secondary); background: var(--bg-soft); }
+.artist-bio-head { flex-wrap: wrap; align-items: flex-start; gap: 12px 20px; }
+.artist-bio-heading { min-width: 0; flex: 1 1 260px; }
+.artist-bio-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.artist-bio-title-row .card-title { margin: 0; }
+.artist-bio-time { color: var(--muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.artist-bio-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.artist-bio-actions form { margin: 0; }
 .artist-bio-card .artist-bio { margin: 0; max-width: none; line-height: 1.7; }
+.artist-bio-card .artist-bio.artist-bio-empty { color: var(--muted); font-size: var(--fs-sm); }
+.artist-bio-card .biography-switcher { flex-wrap: wrap; gap: 10px 16px; }
+.artist-bio-card .biography-switcher .chip-row { flex-wrap: wrap; }
 .artist-bio-card .biography-versions { margin: 13px 0 0; }
 .artist-bio-card .biography-versions article { margin-top: 8px; }
 .artist-bio-card .biography-versions p { margin-block: 5px; }

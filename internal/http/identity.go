@@ -616,6 +616,11 @@ func (a *App) handleRefreshArtistBiographies(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	id := parseInt64(r.PathValue("id"))
+	returnTo := safeAdminReturnTo(r.FormValue("returnTo"), artistProfilePath(id))
+	if a.enrichment == nil {
+		redirectWithNotice(w, r, returnTo, "简介服务不可用")
+		return
+	}
 	allowWeb := r.FormValue("web_fallback") == "1"
 	var refreshErr error
 	if allowWeb {
@@ -626,33 +631,33 @@ func (a *App) handleRefreshArtistBiographies(w http.ResponseWriter, r *http.Requ
 	if err := refreshErr; err != nil {
 		if errors.Is(err, enrichment.ErrNoBiographyLanguages) {
 			// P2-6：语言配置为空与“未确认身份”明确区分。
-			redirectWithNotice(w, r, artistProfilePath(id), "未配置简介语言，请在数据来源设置中配置简介语言")
+			redirectWithNotice(w, r, returnTo, "未配置简介语言，请在数据来源设置中配置简介语言")
 			return
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			// M3：无已确认 MusicBrainz 身份（含合并继承）时给出安全文案，
 			// 不回显原始 sql.ErrNoRows。
-			redirectWithNotice(w, r, artistProfilePath(id), "未确认 MusicBrainz 身份，无法刷新简介")
+			redirectWithNotice(w, r, returnTo, "未确认 MusicBrainz 身份，无法刷新简介")
 			return
 		}
 		if errors.Is(err, storage.ErrArtistBiographyBackfillState) {
-			redirectWithNotice(w, r, artistProfilePath(id), "身份或任务状态已变化，简介未写入，请重试")
+			redirectWithNotice(w, r, returnTo, "身份或任务状态已变化，简介未写入，请重试")
 			return
 		}
 		if notice, ok := enrichment.RateLimitNotice(err); ok {
-			redirectWithNotice(w, r, artistProfilePath(id), notice)
+			redirectWithNotice(w, r, returnTo, notice)
 			return
 		}
-		redirectWithNotice(w, r, artistProfilePath(id), "简介刷新失败："+enrichment.RedactSourceError(err).Error())
+		redirectWithNotice(w, r, returnTo, "简介刷新失败："+enrichment.RedactSourceError(err).Error())
 		return
 	}
 	if allowWeb {
 		if detail, dErr := a.store.ArtistDetail(r.Context(), id); dErr == nil && detail.Biography == "" {
-			redirectWithNotice(w, r, artistProfilePath(id), "未能从公开网页确认该歌手的可靠简介资料")
+			redirectWithNotice(w, r, returnTo, "未能从公开网页确认该歌手的可靠简介资料")
 			return
 		}
 	}
-	redirectWithNotice(w, r, artistProfilePath(id), "简介缓存已刷新")
+	redirectWithNotice(w, r, returnTo, "简介缓存已刷新")
 }
 
 func (a *App) handleSelectArtistBiography(w http.ResponseWriter, r *http.Request) {
@@ -661,6 +666,7 @@ func (a *App) handleSelectArtistBiography(w http.ResponseWriter, r *http.Request
 		return
 	}
 	id := parseInt64(r.PathValue("id"))
+	returnTo := safeAdminReturnTo(r.FormValue("returnTo"), artistProfilePath(id))
 	source := r.FormValue("source")
 	language := r.FormValue("language")
 	if r.FormValue("reset") != "" {
@@ -674,7 +680,7 @@ func (a *App) handleSelectArtistBiography(w http.ResponseWriter, r *http.Request
 	if source == "" {
 		message = "已恢复全局简介优先级"
 	}
-	redirectWithNotice(w, r, artistProfilePath(id), message)
+	redirectWithNotice(w, r, returnTo, message)
 }
 
 func (a *App) handleRejectArtistMatch(w http.ResponseWriter, r *http.Request) {

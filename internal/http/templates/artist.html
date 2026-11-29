@@ -76,56 +76,7 @@
         </section>
         {{end}}
 
-      <section class="card artist-bio-card" aria-labelledby="artist-biography-title">
-        <header class="card-head">
-          <div><h2 class="card-title" id="artist-biography-title">歌手简介</h2>
-          {{if .Artist.BiographySource}}<p class="card-desc">{{biographyOriginLabel .Artist.BiographySource .Artist.BiographyLanguage .Artist.BiographyOriginSource .Artist.BiographyOriginLanguage}}{{if .Artist.BiographyModel}} · {{.Artist.BiographyModel}}{{end}}</p>{{end}}
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <form method="post" action="/admin/artists/{{.Artist.ID}}/biographies/refresh">
-              <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
-              <button class="secondary-button">刷新简介</button>
-            </form>
-            {{if not .Artist.Biography}}
-            <form method="post" action="/admin/artists/{{.Artist.ID}}/biographies/refresh">
-              <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
-              <input type="hidden" name="web_fallback" value="1">
-              <button class="secondary-button">AI 联网生成</button>
-            </form>
-            {{end}}
-          </div>
-        </header>
-        {{if .Artist.BiographyURL}}<p class="biography-origin"><a href="{{.Artist.BiographyURL}}" target="_blank" rel="noreferrer">{{biographyLinkLabel .Artist.BiographySource}} <svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg></a></p>{{end}}
-        <p class="artist-bio">{{if .Artist.Biography}}{{.Artist.Biography}}{{else}}尚无简介。确认 MusicBrainz 身份后刷新简介，或点击「AI 联网生成」尝试基于公开资料整理。{{end}}</p>
-        {{if eq .Artist.BiographySource "ai_web"}}<p class="field-hint">此简介由 AI 基于公开网络资料整理生成，如信息有误可通过「编辑歌手」手工覆盖。</p>{{end}}
-
-        {{if .Artist.Biographies}}
-        <footer class="card-foot biography-switcher">
-          <div class="chip-row">
-            <span class="muted">可用简介版本（{{len .Artist.Biographies}}）</span>
-            {{range .Artist.Biographies}}
-            <form method="post" action="/admin/artists/{{$.Artist.ID}}/biography">
-                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
-                <input type="hidden" name="source" value="{{.Source}}">
-                <input type="hidden" name="language" value="{{.Language}}">
-                <button class="chip{{if .Selected}} active{{end}}" aria-pressed="{{.Selected}}">{{biographyOriginLabel .Source .Language .OriginSource .OriginLanguage}}</button>
-                {{if .PageURL}}<a href="{{.PageURL}}" target="_blank" rel="noreferrer">原文 <svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg></a>{{end}}
-              </form>
-            {{end}}
-          </div>
-          <form method="post" action="/admin/artists/{{.Artist.ID}}/biography">
-              <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
-              <button class="secondary-button" name="reset" value="1">恢复全局优先级</button>
-            </form>
-        </footer>
-        <details class="disclosure biography-versions">
-          <summary>预览简介版本</summary>
-          {{range .Artist.Biographies}}
-          <article><strong>{{biographyOriginLabel .Source .Language .OriginSource .OriginLanguage}}</strong>{{if .Model}} <small>{{.Model}}</small>{{end}}<p>{{.Biography}}</p></article>
-          {{end}}
-        </details>
-        {{end}}
-      </section>
+      {{template "artist-biography" (artistBiographyCard .Artist "歌手简介" .CSRFToken .ReturnTo false)}}
 
         {{if .ReleaseGroups}}<div class="artist-discography">
           <div class="section-head"><h2>发行目录</h2><span class="muted">最新优先</span><span class="section-rule" aria-hidden="true"></span>

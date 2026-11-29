@@ -282,3 +282,132 @@ func TestCreditDetailStaleOffsetFallsBackToLastPage(t *testing.T) {
 		t.Fatal("notice must survive the offset correction")
 	}
 }
+
+func TestCreditDetailBiographyStatesAndCard(t *testing.T) {
+	ctx := context.Background()
+	app, s, _ := setupTestApp(t)
+	if err := s.EnsureLibrary(ctx, "BioCredits", "/biocredits"); err != nil {
+		t.Fatal(err)
+	}
+	lib, _ := s.LibraryByRoot(ctx, "/biocredits")
+	if err := s.ImportTrack(ctx, storage.ImportInput{
+		LibraryID: lib.ID, RelativePath: "01.flac", FileSize: 1, ModifiedAtNS: 1,
+		Metadata: metadata.AudioMetadata{
+			Title: "Theme", Album: "OST", Artists: []string{"Vocalist"}, AlbumArtists: []string{"Vocalist"},
+			Composer: "BioComposer", DiscNumber: 1, TrackNumber: 1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	options, _ := s.ListArtistOptions(ctx, "all", "BioComposer", 10)
+	if len(options) != 1 {
+		t.Fatalf("expected BioComposer, got %+v", options)
+	}
+	composerID := options[0].ID
+
+	db, err := sql.Open("sqlite", httpTestDBPath[s])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	login := httptest.NewRecorder()
+	app.sessions.create(login, "admin")
+	cookie := login.Result().Cookies()[0]
+	get := func(path string) string {
+		t.Helper()
+		r := httptest.NewRequest("GET", path, nil)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		app.Handler().ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("GET %s = %d", path, w.Code)
+		}
+		return w.Body.String()
+	}
+
+	creditPath := fmt.Sprintf("/admin/credits/%d?role=composer", composerID)
+	profilePath := fmt.Sprintf("/admin/artists/%d?view=profile", composerID)
+
+	// 1. never searched
+	body := get(creditPath)
+	for _, want := range []string{
+		`人物简介`,
+		`data-bio-search-state="never"`,
+		`未搜索`,
+		`刷新简介`,
+		`AI 联网生成`,
+		fmt.Sprintf(`name="returnTo" value="%s"`, creditPath),
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("never credit page missing %q", want)
+		}
+	}
+	if strings.Index(body, `id="artist-biography-title"`) > strings.Index(body, `id="credits"`) {
+		t.Fatal("biography card must render before #credits section")
+	}
+
+	// 2. structured_not_found
+	if _, err := db.ExecContext(ctx, `INSERT INTO artist_biographies(artist_id,source,language,biography,status,fetched_at) VALUES(?,'wikipedia','zh','','missing','2026-11-28T03:00:00.000Z')`, composerID); err != nil {
+		t.Fatal(err)
+	}
+	body = get(creditPath)
+	for _, want := range []string{`data-bio-search-state="structured_not_found"`, `已查百科 · 未收录`, `data-local-time`, `AI 联网生成`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("structured_not_found credit page missing %q", want)
+		}
+	}
+
+	// 3. web_not_found
+	if _, err := db.ExecContext(ctx, `INSERT INTO artist_biographies(artist_id,source,language,biography,status,fetched_at) VALUES(?,'ai_web','zh-Hans','','missing','2026-11-29T04:00:00.000Z')`, composerID); err != nil {
+		t.Fatal(err)
+	}
+	body = get(creditPath)
+	for _, want := range []string{`data-bio-search-state="web_not_found"`, `已 AI 联网检索 · 未找到`, `此前已执行 AI 联网搜索`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("web_not_found credit page missing %q", want)
+		}
+	}
+
+	// 3b. unselected found biography in another language must show 已有其他版本, not 未找到
+	if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO artist_biographies(artist_id,source,language,biography,page_url,status,fetched_at) VALUES(?,'wikipedia','ko','한국어 소개입니다.','https://ko.wikipedia.org/wiki/Bio','found','2026-11-29T04:15:00.000Z')`, composerID); err != nil {
+		t.Fatal(err)
+	}
+	body = get(creditPath)
+	for _, want := range []string{`data-bio-search-state="found_other_language"`, `已有其他版本`, `可用简介版本（1）`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("found_other_language credit page missing %q", want)
+		}
+	}
+
+	// 4. found with multiple versions: credit page & artist profile page both show found badge + versions
+	if _, err := db.ExecContext(ctx, `DELETE FROM artist_biographies WHERE artist_id=? AND language='ko'`, composerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO artist_biographies(artist_id,source,language,biography,page_url,status,fetched_at) VALUES(?,'ai_web','zh-Hans','这是作曲家的测试人物简介。','https://example.com/bio','found','2026-11-29T05:00:00.000Z'),(?, 'wikipedia', 'ja', '作曲家の紹介です。', 'https://ja.wikipedia.org/wiki/Bio', 'found', '2026-11-29T04:30:00.000Z')`, composerID, composerID); err != nil {
+		t.Fatal(err)
+	}
+	body = get(creditPath)
+	for _, want := range []string{
+		`data-bio-search-state="found"`,
+		`已有简介`,
+		`作曲家の紹介です。`,
+		`可用简介版本（2）`,
+		`恢复全局优先级`,
+		fmt.Sprintf(`name="returnTo" value="%s"`, creditPath),
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("found credit page missing %q", want)
+		}
+	}
+	if strings.Contains(body, `AI 联网生成`) {
+		t.Fatal("AI 联网生成 button should be hidden when biography is present")
+	}
+
+	profileBody := get(profilePath)
+	for _, want := range []string{`歌手简介`, `data-bio-search-state="found"`, `已有简介`, `可用简介版本（2）`} {
+		if !strings.Contains(profileBody, want) {
+			t.Fatalf("artist profile page missing %q", want)
+		}
+	}
+}

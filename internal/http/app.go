@@ -353,6 +353,7 @@ func NewApp(cfg config.Config, store *storage.Store, scannerManager *scanner.Man
 		"artistLinks":          artistLinks,
 		"albumSelectionBar":    albumSelectionBarContext,
 		"artistFavorite":       artistFavoriteContext,
+		"artistBiographyCard":  artistBiographyCardContext,
 		"albumKindLabel":       albumKindLabel,
 		"formatDurationMillis": formatDurationMillis,
 		"pct":                  func(v float64) string { return strconv.Itoa(int(math.Round(v*100))) + "%" },
