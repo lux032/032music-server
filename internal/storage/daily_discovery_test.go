@@ -90,7 +90,7 @@ func TestMigration097PreservesExistingAcquisitionsAndIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settings: %v", err)
 	}
-	if st.Enabled || st.LBUsername != "" || st.LBServerURL != "" || st.FeedSet || st.ScheduleHourUTC != -1 || st.DailyQuota != 0 {
+	if st.Enabled || st.LBUsername != "" || st.LBServerURL != "" || st.FeedSet || st.ScheduleHourUTC != -1 || st.TZOffsetMinutes != nil || st.TimezoneName != "" || st.DailyQuota != 0 {
 		t.Fatalf("expected strictly blank zero-default settings, got %+v", st)
 	}
 }
@@ -318,5 +318,69 @@ func TestDailyDiscoveryStorageLifecycleAndBackupCredentials(t *testing.T) {
 	gotCreds, err := reopened.DailyDiscoveryCredentials(ctx)
 	if err != nil || gotCreds.MusicButlerFeedURL != "https://www.musicbutler.io/users/feeds/current-secret/" {
 		t.Fatalf("expected current feed URL preserved across restore, got %+v err=%v", gotCreds, err)
+	}
+}
+
+func TestDailyDiscoveryTimezonePersistenceAndBackfill(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(filepath.Join(t.TempDir(), "dd_tz.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	// Out-of-range offset or invalid timezone name must be rejected.
+	badOff := 999
+	if err := store.UpdateDailyDiscoverySettings(ctx, DailyDiscoverySettingsUpdate{
+		ScheduleHourUTC: 23, TZOffsetMinutes: &badOff,
+	}); err != ErrInvalidDailyDiscoverySettings {
+		t.Fatalf("expected ErrInvalidDailyDiscoverySettings for offset 999, got %v", err)
+	}
+	if err := store.UpdateDailyDiscoverySettings(ctx, DailyDiscoverySettingsUpdate{
+		ScheduleHourUTC: 23, TimezoneName: "../etc/passwd",
+	}); err != ErrInvalidDailyDiscoverySettings {
+		t.Fatalf("expected ErrInvalidDailyDiscoverySettings for bad tz name, got %v", err)
+	}
+
+	// Backfill populates timezone only when currently unset.
+	off480 := 480
+	if err := store.BackfillDailyDiscoveryTimezone(ctx, &off480, "Asia/Shanghai"); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	st, err := store.DailyDiscoverySettings(ctx)
+	if err != nil || st.TZOffsetMinutes == nil || *st.TZOffsetMinutes != 480 || st.TimezoneName != "Asia/Shanghai" {
+		t.Fatalf("after backfill: %+v err=%v", st, err)
+	}
+	// Second backfill with different offset must NOT overwrite existing timezone.
+	offMinus300 := -300
+	if err := store.BackfillDailyDiscoveryTimezone(ctx, &offMinus300, "America/New_York"); err != nil {
+		t.Fatalf("second backfill: %v", err)
+	}
+	st, _ = store.DailyDiscoverySettings(ctx)
+	if st.TZOffsetMinutes == nil || *st.TZOffsetMinutes != 480 || st.TimezoneName != "Asia/Shanghai" {
+		t.Fatalf("backfill must not overwrite saved timezone: %+v", st)
+	}
+	// Updating settings without tz fields preserves saved timezone.
+	if err := store.UpdateDailyDiscoverySettings(ctx, DailyDiscoverySettingsUpdate{
+		Enabled: true, LBUsername: "lux032", ScheduleHourUTC: 23, DailyQuota: 3,
+	}); err != nil {
+		t.Fatalf("update preserving tz: %v", err)
+	}
+	st, _ = store.DailyDiscoverySettings(ctx)
+	if st.TZOffsetMinutes == nil || *st.TZOffsetMinutes != 480 || st.TimezoneName != "Asia/Shanghai" {
+		t.Fatalf("update without tz fields wiped timezone: %+v", st)
+	}
+	// Explicit update overrides timezone.
+	if err := store.UpdateDailyDiscoverySettings(ctx, DailyDiscoverySettingsUpdate{
+		Enabled: true, LBUsername: "lux032", ScheduleHourUTC: 12, TZOffsetMinutes: &offMinus300, TimezoneName: "America/New_York", DailyQuota: 3,
+	}); err != nil {
+		t.Fatalf("explicit tz update: %v", err)
+	}
+	st, _ = store.DailyDiscoverySettings(ctx)
+	if st.TZOffsetMinutes == nil || *st.TZOffsetMinutes != -300 || st.TimezoneName != "America/New_York" {
+		t.Fatalf("explicit tz update failed: %+v", st)
 	}
 }

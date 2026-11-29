@@ -112,11 +112,15 @@ func TestDailyDiscoveryHTTPAuthSettingsWatchlistAndNonRGAcquisition(t *testing.T
 		}
 	}
 
-	// Save valid public MusicButler feed URL; verify write-only masking (raw URL/UUID never returned).
+	// Save valid public MusicButler feed URL + timezone; verify write-only masking (raw URL/UUID never returned).
 	const secretFeed = "https://www.musicbutler.io/users/feeds/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/"
-	w = req("POST", "/admin/discover/daily/settings", fmt.Sprintf(`{"enabled":true,"lbUsername":"alice","musicbutlerFeedUrl":%q,"scheduleHourUtc":2,"dailyQuota":3}`, secretFeed), csrf, true)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"feedSet":true`) || strings.Contains(w.Body.String(), "aaaaaaaa-bbbb") {
+	w = req("POST", "/admin/discover/daily/settings", fmt.Sprintf(`{"enabled":true,"lbUsername":"alice","musicbutlerFeedUrl":%q,"scheduleHourUtc":23,"tzOffsetMinutes":480,"timezoneName":"Asia/Shanghai","dailyQuota":3}`, secretFeed), csrf, true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"feedSet":true`) || !strings.Contains(w.Body.String(), `"tzOffsetMinutes":480`) || !strings.Contains(w.Body.String(), `"timezoneName":"Asia/Shanghai"`) || strings.Contains(w.Body.String(), "aaaaaaaa-bbbb") {
 		t.Fatalf("settings save failed or leaked secret: %d %s", w.Code, w.Body.String())
+	}
+	// Reject invalid timezone offset.
+	if wBad := req("POST", "/admin/discover/daily/settings", `{"enabled":true,"lbUsername":"alice","scheduleHourUtc":23,"tzOffsetMinutes":999,"dailyQuota":3}`, csrf, true); wBad.Code != 400 {
+		t.Fatalf("expected 400 for invalid tzOffsetMinutes, got %d %s", wBad.Code, wBad.Body.String())
 	}
 
 	// 3. Alias group CRUD.

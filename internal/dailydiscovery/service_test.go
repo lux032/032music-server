@@ -476,3 +476,180 @@ func TestAlbumAuditWithHeardSingleWatchlistListensFailMoreCapAndCoverExt(t *test
 		t.Fatalf("expected path-traversal cover_ext to be rejected, got path=%q err=%v", p, err)
 	}
 }
+
+// Regression test for UTC+8 early-morning schedule (e.g. 07:00 CST = 23:00 UTC previous day):
+// 1. A manual refresh on 2026-11-28 evening CST must NOT steal the 3-item quota of the
+//    2026-11-29 07:00 CST scheduled run (whose UTC timestamp is still 2026-11-28 23:00Z).
+// 2. The 2026-11-29 07:00 CST scheduled run must archive under edition_date "2026-11-29"
+//    and treat a 2026-11-29 release as due today (not future).
+// 3. If the server was down at 07:00 CST and starts at 08:30 CST (00:30 UTC where 0 < 23),
+//    maybeRunScheduled must still catch up for that local day.
+func TestDailyDiscoveryUTCPlus8MorningScheduleDoesNotCollideWithPreviousDay(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	store, err := storage.Open(filepath.Join(dataDir, "dd_tz_sched.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/1/stats/user/tester/artists":
+			if r.URL.Query().Get("range") == "all_time" {
+				artists := make([]listenbrainz.ArtistStat, 0, 42)
+				for i := 0; i < 30; i++ {
+					artists = append(artists, listenbrainz.ArtistStat{ArtistName: fmt.Sprintf("TopArtist%02d", i), ListenCount: 500 - i})
+				}
+				for i := 0; i < 12; i++ {
+					artists = append(artists, listenbrainz.ArtistStat{ArtistName: fmt.Sprintf("PoolArtist%02d", i), ListenCount: 60 - i})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"payload": map[string]any{"artists": artists, "total_artist_count": len(artists)}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"payload": map[string]any{"artists": []listenbrainz.ArtistStat{}}})
+		case r.URL.Path == "/1/user/tester/listens":
+			_ = json.NewEncoder(w).Encode(map[string]any{"payload": map[string]any{"listens": []any{}}})
+		case r.URL.Path == "/search":
+			term := r.URL.Query().Get("term")
+			if r.URL.Query().Get("entity") == "musicArtist" && strings.HasPrefix(term, "PoolArtist") {
+				var idx int
+				_, _ = fmt.Sscanf(strings.TrimPrefix(term, "PoolArtist"), "%d", &idx)
+				_ = json.NewEncoder(w).Encode(itunesResponse{ResultCount: 1, Results: []itunesResult{{WrapperType: "artist", ArtistID: int64(500 + idx), ArtistName: term}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(itunesResponse{ResultCount: 0})
+		case r.URL.Path == "/lookup":
+			id := r.URL.Query().Get("id")
+			var artistID int
+			if r.URL.Query().Get("entity") == "album" && func() bool { _, err := fmt.Sscanf(id, "%d", &artistID); return err == nil && artistID >= 500 && artistID < 520 }() {
+				idx := artistID - 500
+				relDate := "2026-11-20T00:00:00Z"
+				if idx == 3 {
+					// Released on 2026-11-29 local date: must NOT be deferred as future at 2026-11-29 07:00+08:00 (2026-11-28 23:00Z).
+					relDate = "2026-11-29T00:00:00Z"
+				}
+				_ = json.NewEncoder(w).Encode(itunesResponse{ResultCount: 1, Results: []itunesResult{{
+					WrapperType:       "collection",
+					CollectionID:      int64(6000 + idx),
+					ArtistID:          int64(artistID),
+					ArtistName:        fmt.Sprintf("PoolArtist%02d", idx),
+					CollectionName:    fmt.Sprintf("Track%d - Single", idx),
+					ReleaseDate:       relDate,
+					TrackCount:        1,
+					CollectionViewURL: fmt.Sprintf("https://music.apple.com/jp/album/%d", 6000+idx),
+				}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(itunesResponse{ResultCount: 0})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	off480 := 480 // UTC+8 (Asia/Shanghai), scheduled 07:00 CST => scheduleHourUtc = 23
+	if err := store.UpdateDailyDiscoverySettings(ctx, storage.DailyDiscoverySettingsUpdate{
+		Enabled:         true,
+		LBUsername:      "tester",
+		LBServerURL:     srv.URL,
+		ScheduleHourUTC: 23,
+		TZOffsetMinutes: &off480,
+		TimezoneName:    "Asia/Shanghai",
+		DailyQuota:      3,
+	}); err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+
+	var nowMu sync.Mutex
+	curNow := time.Date(2026, 11, 28, 13, 0, 0, 0, time.UTC) // 2026-11-28 21:00 UTC+8
+	setNow := func(ts time.Time) {
+		nowMu.Lock()
+		curNow = ts
+		nowMu.Unlock()
+	}
+	getNow := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curNow
+	}
+
+	gate := sourcegate.New(sourcegate.Options{Intervals: map[string]time.Duration{"listenbrainz": 0, "itunes": 0}})
+	itClient := NewITunesClient(gate)
+	itClient.HTTP = srv.Client()
+	itClient.BaseURL = srv.URL
+	svc := New(store, slog.New(slog.NewTextHandler(io.Discard, nil)), Options{
+		Gate:    gate,
+		DataDir: dataDir,
+		LBClientFactory: func(serverURL string) *listenbrainz.Client {
+			c := listenbrainz.NewClient(serverURL)
+			c.HTTP = srv.Client()
+			c.Gate = gate
+			return c
+		},
+		ITunes: itClient,
+		Now:    getNow,
+	})
+
+	// Step 1: Manual run on 2026-11-28 21:00 CST (13:00 UTC) consumes 3/3 quota for 2026-11-28.
+	res1, err := svc.RunOnce(ctx, "manual")
+	if err != nil {
+		t.Fatalf("manual run 11/28: %v", err)
+	}
+	if res1.EditionDate != "2026-11-28" || res1.NewCount != 3 {
+		t.Fatalf("expected 2026-11-28 with 3 items, got %+v", res1)
+	}
+
+	// Step 2: 2026-11-29 06:59 CST (2026-11-28 22:59 UTC) — before 07:00 CST, must NOT run yet.
+	setNow(time.Date(2026, 11, 28, 22, 59, 0, 0, time.UTC))
+	svc.maybeRunScheduled(ctx)
+	if eds, _ := store.ListDailyDiscoveryEditions(ctx, "all", 10, 0); len(eds) != 1 {
+		t.Fatalf("scheduled run fired before 07:00 CST: %+v", eds)
+	}
+
+	// Step 3: 2026-11-29 07:00 CST (2026-11-28 23:00 UTC) — MUST fire for 2026-11-29 with:
+	// - 1 graduated watchlist release (PoolArtist3 Track3, released 2026-11-29, does not consume quota)
+	// - 3 full shared-quota backlog items (NOT 0 from 2026-11-28!)
+	setNow(time.Date(2026, 11, 28, 23, 0, 0, 0, time.UTC))
+	svc.maybeRunScheduled(ctx)
+	eds, err := store.ListDailyDiscoveryEditions(ctx, "all", 10, 0)
+	if err != nil || len(eds) != 2 {
+		t.Fatalf("expected 2 editions (2026-11-29 and 2026-11-28), got %d err=%v", len(eds), err)
+	}
+	if eds[0].EditionDate != "2026-11-29" || len(eds[0].Items) != 4 {
+		t.Fatalf("expected 2026-11-29 edition with 4 items (1 graduated + 3 quota), got date=%s items=%d", eds[0].EditionDate, len(eds[0].Items))
+	}
+	graduatedCount, quotaCount := 0, 0
+	for _, it := range eds[0].Items {
+		if it.Lane == "new_release" && it.Title == "Track3" {
+			graduatedCount++
+		} else if it.Lane == "backlog" || it.Lane == "explore" {
+			quotaCount++
+		}
+	}
+	if graduatedCount != 1 || quotaCount != 3 {
+		t.Fatalf("expected 1 graduated Track3 + 3 shared-quota items on 2026-11-29, got graduated=%d quota=%d", graduatedCount, quotaCount)
+	}
+	// Verify the 2026-11-29 release graduated out of pending watchlist at 07:00 CST (23:00Z prev UTC day).
+	if watch, _ := store.ListDailyDiscoveryWatchlist(ctx, "pending"); len(watch) != 0 {
+		t.Fatalf("expected 2026-11-29 release graduated at 07:00 CST, got watchlist=%+v", watch)
+	}
+
+	// Step 4: 2026-11-29 08:30 CST (2026-11-29 00:30 UTC) — already ran for 2026-11-29, must NOT double-run.
+	setNow(time.Date(2026, 11, 29, 0, 30, 0, 0, time.UTC))
+	svc.maybeRunScheduled(ctx)
+	if edsAfter, _ := store.ListDailyDiscoveryEditions(ctx, "all", 10, 0); len(edsAfter) != 2 || len(edsAfter[0].Items) != 4 {
+		t.Fatalf("expected no duplicate run at 08:30 CST, got %+v", edsAfter)
+	}
+
+	// Step 5: Server wakes up late at 2026-11-30 08:30 CST (2026-11-30 00:30 UTC, where UTC hour 0 < 23) — MUST catch up!
+	setNow(time.Date(2026, 11, 30, 0, 30, 0, 0, time.UTC))
+	svc.maybeRunScheduled(ctx)
+	eds3, err := store.ListDailyDiscoveryEditions(ctx, "all", 10, 0)
+	if err != nil || len(eds3) != 3 || eds3[0].EditionDate != "2026-11-30" || len(eds3[0].Items) != 3 {
+		t.Fatalf("expected late catch-up edition for 2026-11-30 with 3 items, got %+v err=%v", eds3, err)
+	}
+}

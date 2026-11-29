@@ -28,7 +28,9 @@ type DailyDiscoverySettings struct {
 	LBServerURL     string   `json:"lbServerUrl"`
 	FeedSet         bool     `json:"feedSet"`
 	ScheduleHourUTC int      `json:"scheduleHourUtc"` // -1 means unset
-	DailyQuota      int      `json:"dailyQuota"`      // 0 means unset (runtime defaults to 3)
+	TZOffsetMinutes *int     `json:"tzOffsetMinutes,omitempty"`
+	TimezoneName    string   `json:"timezoneName,omitempty"`
+	DailyQuota      int      `json:"dailyQuota"` // 0 means unset (runtime defaults to 3)
 	LastRunAt       string   `json:"lastRunAt"`
 	LastStatus      string   `json:"lastStatus"`
 	LastGaps        []string `json:"lastGaps"`
@@ -50,8 +52,10 @@ type DailyDiscoverySettingsUpdate struct {
 	LBServerURL        string
 	MusicButlerFeedURL string `json:"-"`
 	ClearFeed          bool
-	ScheduleHourUTC    int // -1 means unset
-	DailyQuota         int // 0 means unset
+	ScheduleHourUTC    int    // -1 means unset
+	TZOffsetMinutes    *int   // nil preserves existing timezone offset
+	TimezoneName       string // optional IANA timezone name (updated together with TZOffsetMinutes or when non-empty)
+	DailyQuota         int    // 0 means unset
 }
 
 func (DailyDiscoverySettingsUpdate) String() string   { return "[daily discovery settings update]" }
@@ -188,21 +192,26 @@ func NormalizeDailyDiscoveryKey(raw string) string {
 func (s *Store) DailyDiscoverySettings(ctx context.Context) (DailyDiscoverySettings, error) {
 	var v DailyDiscoverySettings
 	var enabled, feedSet int
+	var tzOffset sql.NullInt64
 	var gapsJSON string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT enabled, lb_username, lb_server_url, musicbutler_feed_url<>'',
-		       schedule_hour_utc, daily_quota, COALESCE(last_run_at,''), last_status,
-		       last_gaps_json, updated_at
+		       schedule_hour_utc, tz_offset_minutes, timezone_name, daily_quota,
+		       COALESCE(last_run_at,''), last_status, last_gaps_json, updated_at
 		FROM daily_discovery_settings WHERE id=1`).Scan(
 		&enabled, &v.LBUsername, &v.LBServerURL, &feedSet,
-		&v.ScheduleHourUTC, &v.DailyQuota, &v.LastRunAt, &v.LastStatus,
-		&gapsJSON, &v.UpdatedAt,
+		&v.ScheduleHourUTC, &tzOffset, &v.TimezoneName, &v.DailyQuota,
+		&v.LastRunAt, &v.LastStatus, &gapsJSON, &v.UpdatedAt,
 	)
 	if err != nil {
 		return v, err
 	}
 	v.Enabled = enabled != 0
 	v.FeedSet = feedSet != 0
+	if tzOffset.Valid {
+		off := int(tzOffset.Int64)
+		v.TZOffsetMinutes = &off
+	}
 	v.LastGaps = []string{}
 	_ = json.Unmarshal([]byte(gapsJSON), &v.LastGaps)
 	return v, nil
@@ -214,10 +223,40 @@ func (s *Store) DailyDiscoveryCredentials(ctx context.Context) (DailyDiscoveryCr
 	return v, err
 }
 
+func validDailyDiscoveryTimezoneName(tz string) bool {
+	if tz == "" {
+		return true
+	}
+	if len(tz) > 64 || strings.Contains(tz, "..") {
+		return false
+	}
+	for i := 0; i < len(tz); i++ {
+		c := tz[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '/' || c == '-' || c == '+' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Store) UpdateDailyDiscoverySettings(ctx context.Context, v DailyDiscoverySettingsUpdate) error {
 	if v.ScheduleHourUTC < -1 || v.ScheduleHourUTC > 23 || v.DailyQuota < 0 || v.DailyQuota > 20 {
 		return ErrInvalidDailyDiscoverySettings
 	}
+	tzName := strings.TrimSpace(v.TimezoneName)
+	if !validDailyDiscoveryTimezoneName(tzName) {
+		return ErrInvalidDailyDiscoverySettings
+	}
+	var tzOffsetArg any
+	updateTZ := false
+	if v.TZOffsetMinutes != nil {
+		if *v.TZOffsetMinutes < -720 || *v.TZOffsetMinutes > 840 {
+			return ErrInvalidDailyDiscoverySettings
+		}
+		tzOffsetArg = *v.TZOffsetMinutes
+		updateTZ = true
+	}
+	updateTZName := updateTZ || tzName != ""
 	lbUser := strings.TrimSpace(v.LBUsername)
 	lbURL := strings.TrimRight(strings.TrimSpace(v.LBServerURL), "/")
 	feedURL := strings.TrimSpace(v.MusicButlerFeedURL)
@@ -228,12 +267,45 @@ func (s *Store) UpdateDailyDiscoverySettings(ctx context.Context, v DailyDiscove
 		    lb_server_url=?,
 		    musicbutler_feed_url=CASE WHEN ? THEN '' WHEN ?<>'' THEN ? ELSE musicbutler_feed_url END,
 		    schedule_hour_utc=?,
+		    tz_offset_minutes=CASE WHEN ? THEN ? ELSE tz_offset_minutes END,
+		    timezone_name=CASE WHEN ? THEN ? ELSE timezone_name END,
 		    daily_quota=?,
 		    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
 		WHERE id=1`,
 		boolInt(v.Enabled), lbUser, lbURL,
 		boolInt(v.ClearFeed), feedURL, feedURL,
-		v.ScheduleHourUTC, v.DailyQuota,
+		v.ScheduleHourUTC,
+		boolInt(updateTZ), tzOffsetArg,
+		boolInt(updateTZName), tzName,
+		v.DailyQuota,
+	)
+	return err
+}
+
+// BackfillDailyDiscoveryTimezone records the browser timezone only when no timezone
+// has been stored yet, preserving any explicitly saved preference.
+func (s *Store) BackfillDailyDiscoveryTimezone(ctx context.Context, tzOffsetMinutes *int, timezoneName string) error {
+	tzName := strings.TrimSpace(timezoneName)
+	if !validDailyDiscoveryTimezoneName(tzName) {
+		return ErrInvalidDailyDiscoverySettings
+	}
+	if tzOffsetMinutes == nil && tzName == "" {
+		return nil
+	}
+	var tzOffsetArg any
+	if tzOffsetMinutes != nil {
+		if *tzOffsetMinutes < -720 || *tzOffsetMinutes > 840 {
+			return ErrInvalidDailyDiscoverySettings
+		}
+		tzOffsetArg = *tzOffsetMinutes
+	}
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE daily_discovery_settings
+		SET tz_offset_minutes=COALESCE(tz_offset_minutes, ?),
+		    timezone_name=CASE WHEN timezone_name='' THEN ? ELSE timezone_name END,
+		    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+		WHERE id=1 AND tz_offset_minutes IS NULL AND timezone_name=''`,
+		tzOffsetArg, tzName,
 	)
 	return err
 }

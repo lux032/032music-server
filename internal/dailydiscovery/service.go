@@ -176,6 +176,32 @@ func (s *Service) Running() bool {
 	return s.running
 }
 
+func (s *Service) resolveLocation(st storage.DailyDiscoverySettings) *time.Location {
+	if tz := strings.TrimSpace(st.TimezoneName); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil && loc != nil {
+			return loc
+		}
+	}
+	if st.TZOffsetMinutes != nil && *st.TZOffsetMinutes >= -720 && *st.TZOffsetMinutes <= 840 {
+		return time.FixedZone("LOCAL", *st.TZOffsetMinutes*60)
+	}
+	if loc := s.now().Location(); loc != nil {
+		return loc
+	}
+	return time.UTC
+}
+
+func (s *Service) localScheduleMinute(st storage.DailyDiscoverySettings, nowLocal time.Time) int {
+	var offsetMin int
+	if st.TZOffsetMinutes != nil && *st.TZOffsetMinutes >= -720 && *st.TZOffsetMinutes <= 840 {
+		offsetMin = *st.TZOffsetMinutes
+	} else {
+		_, offSec := nowLocal.Zone()
+		offsetMin = offSec / 60
+	}
+	return ((st.ScheduleHourUTC*60+offsetMin)%1440 + 1440) % 1440
+}
+
 func (s *Service) maybeRunScheduled(ctx context.Context) {
 	st, err := s.store.DailyDiscoverySettings(ctx)
 	if err != nil || !st.Enabled || st.ScheduleHourUTC < 0 {
@@ -188,11 +214,12 @@ func (s *Service) maybeRunScheduled(ctx context.Context) {
 	if strings.TrimSpace(st.LBUsername) == "" && strings.TrimSpace(creds.MusicButlerFeedURL) == "" {
 		return
 	}
-	nowUTC := s.now().UTC()
-	if nowUTC.Hour() < st.ScheduleHourUTC {
+	nowLocal := s.now().In(s.resolveLocation(st))
+	targetMin := s.localScheduleMinute(st, nowLocal)
+	if nowLocal.Hour()*60+nowLocal.Minute() < targetMin {
 		return
 	}
-	today := nowUTC.Format("2006-01-02")
+	today := nowLocal.Format("2006-01-02")
 	s.mu.Lock()
 	if s.lastSchedDate == today || s.running {
 		s.mu.Unlock()
@@ -282,14 +309,18 @@ func (s *Service) RunOnce(ctx context.Context, trigger string) (RunResult, error
 }
 
 func (s *Service) runLocked(ctx context.Context, trigger string) (RunResult, error) {
-	nowUTC := s.now().UTC()
-	todayDate := nowUTC.Format("2006-01-02")
-	res := RunResult{EditionDate: todayDate, Gaps: []string{}}
+	now := s.now()
+	nowUTC := now.UTC()
+	res := RunResult{EditionDate: nowUTC.Format("2006-01-02"), Gaps: []string{}}
 
 	settings, err := s.store.DailyDiscoverySettings(ctx)
 	if err != nil {
 		return res, err
 	}
+	nowLocal := now.In(s.resolveLocation(settings))
+	todayDate := nowLocal.Format("2006-01-02")
+	res.EditionDate = todayDate
+
 	creds, err := s.store.DailyDiscoveryCredentials(ctx)
 	if err != nil {
 		return res, err
@@ -589,8 +620,8 @@ func (s *Service) runLocked(ctx context.Context, trigger string) (RunResult, err
 		}
 	}
 	if allTimeVerified && listensVerified && effectiveQuota > 0 && ctx.Err() == nil {
-		backlogCands := s.collectBacklogCandidates(ctx, resolver, mergedStats, listenIdx, seenKeys, seenExtIDs, todayDate, nowUTC, releaseCoveredByListens, localOwnedCheck, effectiveQuota)
-		exploreCands := s.collectExploreCandidates(ctx, lbClient, resolver, mergedStats, mergedByKey, listenIdx, seenKeys, seenExtIDs, todayDate, nowUTC, artistOwnedLocally, localOwnedCheck, effectiveQuota)
+		backlogCands := s.collectBacklogCandidates(ctx, resolver, mergedStats, listenIdx, seenKeys, seenExtIDs, todayDate, nowLocal, nowUTC, releaseCoveredByListens, localOwnedCheck, effectiveQuota)
+		exploreCands := s.collectExploreCandidates(ctx, lbClient, resolver, mergedStats, mergedByKey, listenIdx, seenKeys, seenExtIDs, todayDate, nowLocal, artistOwnedLocally, localOwnedCheck, effectiveQuota)
 
 		selected := selectSharedQuotaItems(backlogCands, exploreCands, effectiveQuota)
 		for _, item := range selected {
@@ -764,13 +795,14 @@ func (s *Service) collectBacklogCandidates(
 	listenIdx *ListenIndex,
 	seenKeys, seenExtIDs map[string]string,
 	todayDate string,
+	nowLocal time.Time,
 	nowUTC time.Time,
 	releaseCoveredByListens func(releaseDate string) bool,
 	localOwnedCheck func(artist, title string) bool,
 	quota int,
 ) []storage.DailyDiscoveryItem {
 	checks, _ := s.store.DailyDiscoveryArtistChecks(ctx)
-	sixMonthsAgo := nowUTC.AddDate(0, -6, 0).Format("2006-01-02")
+	sixMonthsAgo := nowLocal.AddDate(0, -6, 0).Format("2006-01-02")
 
 	var pool []*MergedArtistStat
 	for _, st := range mergedStats {
@@ -910,7 +942,7 @@ func (s *Service) collectExploreCandidates(
 	listenIdx *ListenIndex,
 	seenKeys, seenExtIDs map[string]string,
 	todayDate string,
-	nowUTC time.Time,
+	nowLocal time.Time,
 	artistOwnedLocally func(artist string) bool,
 	localOwnedCheck func(artist, title string) bool,
 	quota int,
@@ -984,7 +1016,7 @@ func (s *Service) collectExploreCandidates(
 		}
 	}
 
-	threeMonthsAgo := nowUTC.AddDate(0, -3, 0).Format("2006-01-02")
+	threeMonthsAgo := nowLocal.AddDate(0, -3, 0).Format("2006-01-02")
 	var verified []storage.DailyDiscoveryItem
 	for _, cand := range candidates {
 		if ctx.Err() != nil || len(verified) >= quota*2 {

@@ -252,6 +252,8 @@ func (a *App) handleDailyDiscoveryJSON(w http.ResponseWriter, r *http.Request) {
 			MusicButlerFeedURL string `json:"musicbutlerFeedUrl"`
 			ClearFeed          bool   `json:"clearFeed"`
 			ScheduleHourUTC    *int   `json:"scheduleHourUtc"`
+			TZOffsetMinutes    *int   `json:"tzOffsetMinutes"`
+			TimezoneName       string `json:"timezoneName"`
 			DailyQuota         *int   `json:"dailyQuota"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&body); err != nil {
@@ -299,6 +301,8 @@ func (a *App) handleDailyDiscoveryJSON(w http.ResponseWriter, r *http.Request) {
 			MusicButlerFeedURL: feedURL,
 			ClearFeed:          body.ClearFeed,
 			ScheduleHourUTC:    hourUTC,
+			TZOffsetMinutes:    body.TZOffsetMinutes,
+			TimezoneName:       strings.TrimSpace(body.TimezoneName),
 			DailyQuota:         quota,
 		}); err != nil {
 			a.dailyDiscoveryError(w, err)
@@ -334,7 +338,9 @@ func (a *App) handleDailyDiscoveryJSON(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var body struct {
-			Trigger string `json:"trigger"`
+			Trigger         string `json:"trigger"`
+			TZOffsetMinutes *int   `json:"tzOffsetMinutes"`
+			TimezoneName    string `json:"timezoneName"`
 		}
 		if r.ContentLength != 0 {
 			if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
@@ -358,6 +364,9 @@ func (a *App) handleDailyDiscoveryJSON(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(st.LBUsername) == "" && !st.FeedSet {
 			writeAPIError(w, 400, "not_configured", "请先在每日发掘设置中填写 ListenBrainz 用户名或 MusicButler Feed 地址")
 			return
+		}
+		if st.TZOffsetMinutes == nil && st.TimezoneName == "" && (body.TZOffsetMinutes != nil || strings.TrimSpace(body.TimezoneName) != "") {
+			_ = a.store.BackfillDailyDiscoveryTimezone(ctx, body.TZOffsetMinutes, strings.TrimSpace(body.TimezoneName))
 		}
 		if err := a.dailyDiscovery.TriggerRefresh(trigger); err != nil {
 			a.dailyDiscoveryError(w, err)

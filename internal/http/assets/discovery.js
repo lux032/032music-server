@@ -117,6 +117,10 @@
     };
 
     const tzOffset = new Date().getTimezoneOffset(); // minutes, UTC = local + offset
+    const browserTzOffsetMinutes = -tzOffset; // minutes east of UTC (e.g. +480 for UTC+8)
+    const browserTimezoneName = (() => {
+      try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) { return ''; }
+    })();
     const toLocalHour = utc => (((Math.round((utc * 60 - tzOffset) / 60)) % 24) + 24) % 24;
     const toUtcHour = local => (((Math.round((local * 60 + tzOffset) / 60)) % 24) + 24) % 24;
 
@@ -741,6 +745,8 @@
           musicbutlerFeedUrl: f.musicbutlerFeedUrl.value.trim(),
           clearFeed: Boolean(f.clearFeed?.checked),
           scheduleHourUtc,
+          tzOffsetMinutes: browserTzOffsetMinutes,
+          timezoneName: browserTimezoneName,
           dailyQuota
         });
         f.musicbutlerFeedUrl.value = '';
@@ -1041,7 +1047,11 @@
         if (b.dataset.dailyAction === 'refresh' || b.dataset.dailyAction === 'more') {
           busy = true;
           b.disabled = true;
-          await request('daily/refresh', 'POST', { trigger: b.dataset.dailyAction === 'more' ? 'more' : 'manual' });
+          await request('daily/refresh', 'POST', {
+            trigger: b.dataset.dailyAction === 'more' ? 'more' : 'manual',
+            tzOffsetMinutes: browserTzOffsetMinutes,
+            timezoneName: browserTimezoneName
+          });
           dailyWasRunning = true;
           try {
             await loadDailyStatus();
