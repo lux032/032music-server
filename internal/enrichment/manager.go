@@ -81,6 +81,7 @@ type Manager struct {
 	bioBackfillRunID   int64
 	bioBackfillCancel  context.CancelFunc
 	bioBackfillDone    chan struct{}
+	autoBioQueue       *artistBiographyAutoQueueState
 	// posterFailed 记录最近补全失败的海报 URL 及失败时间（L3）：自动补全在
 	// posterFailureTTL 内跳过它们；手动“补全缺失海报”强制重试（清空本表）。
 	posterFailed map[string]time.Time
@@ -144,7 +145,7 @@ type MatchResult struct {
 }
 
 func New(baseCtx context.Context, store *storage.Store, logger *slog.Logger, dataDirectory string) *Manager {
-	manager := &Manager{now: time.Now, blockedUntil: map[string]time.Time{}, autoResumeTimers: map[string]*autoResumeEntry{}, baseCtx: baseCtx, store: store, logger: logger, client: &http.Client{Timeout: 20 * time.Second}, phaseEndpoints: bangumiEndpoints(sourcegate.BaseURLFromEnv(logger, "MUSIC_SERVER_BANGUMI_BASE_URL", "https://api.bgm.tv")), musicBrainzBase: sourcegate.BaseURLFromEnv(logger, "MUSIC_SERVER_MUSICBRAINZ_BASE_URL", "https://musicbrainz.org/ws/2"), bangumiPace: BangumiIntervalFromEnv(logger), imageDirectory: filepath.Join(dataDirectory, "artist-images"), sleep: sleepContext, posterFailed: map[string]time.Time{}, webSearch: websearch.NewRegistry(), imageSearchQueue: newArtistImageSearchQueue(), autoImageQueue: newArtistImageAutoQueueState()}
+	manager := &Manager{now: time.Now, blockedUntil: map[string]time.Time{}, autoResumeTimers: map[string]*autoResumeEntry{}, baseCtx: baseCtx, store: store, logger: logger, client: &http.Client{Timeout: 20 * time.Second}, phaseEndpoints: bangumiEndpoints(sourcegate.BaseURLFromEnv(logger, "MUSIC_SERVER_BANGUMI_BASE_URL", "https://api.bgm.tv")), musicBrainzBase: sourcegate.BaseURLFromEnv(logger, "MUSIC_SERVER_MUSICBRAINZ_BASE_URL", "https://musicbrainz.org/ws/2"), bangumiPace: BangumiIntervalFromEnv(logger), imageDirectory: filepath.Join(dataDirectory, "artist-images"), sleep: sleepContext, posterFailed: map[string]time.Time{}, webSearch: websearch.NewRegistry(), imageSearchQueue: newArtistImageSearchQueue(), autoImageQueue: newArtistImageAutoQueueState(), autoBioQueue: newArtistBiographyAutoQueueState()}
 	manager.gate = sourcegate.New(sourcegate.Options{Intervals: map[string]time.Duration{"musicbrainz": mbIntervalFromEnv(logger), "bangumi": manager.bangumiPace}, Now: func() time.Time { return manager.clockNow() }, Sleep: func(c context.Context, d time.Duration) error { return manager.sleep(c, d) }})
 
 	if _, err := store.RecoverDurableEnrichmentRuns(context.Background()); err != nil {
@@ -177,6 +178,11 @@ func New(baseCtx context.Context, store *storage.Store, logger *slog.Logger, dat
 		logger.Error("recover interrupted artist image auto queue", "error", err)
 	} else if recovered > 0 {
 		logger.Info("recovered interrupted artist image auto queue", "count", recovered)
+	}
+	if recovered, err := store.RecoverArtistBiographyAutoQueue(context.Background()); err != nil {
+		logger.Error("recover interrupted artist biography auto queue", "error", err)
+	} else if recovered > 0 {
+		logger.Info("recovered interrupted artist biography auto queue", "count", recovered)
 	}
 	return manager
 }
@@ -1276,7 +1282,15 @@ func (m *Manager) refreshArtistBiographies(ctx context.Context, artistID int64, 
 		lastFMNeeded = lastFMNeeded && m.biographySourceNeedsRefresh(ctx, canonicalID, "lastfm", languages, settings.CacheDays)
 		if aiTranslateNeeded && !opts.cachedTranslationOnly {
 			fresh, _ := m.store.ArtistBiographyFresh(ctx, canonicalID, "ai_translated", targetTag, settings.CacheDays)
-			aiTranslateNeeded = !fresh
+			if fresh {
+				aiTranslateNeeded = false
+			} else if !wikipediaNeeded && !lastFMNeeded {
+				hasSource, hasErr := m.store.ArtistHasTranslatableBiography(ctx, canonicalID)
+				if hasErr != nil {
+					return hasErr
+				}
+				aiTranslateNeeded = hasSource
+			}
 		}
 		if aiWebNeeded && !opts.AllowWebFallback {
 			fresh, _ := m.store.ArtistBiographyFresh(ctx, canonicalID, "ai_web", targetTag, settings.CacheDays)
@@ -1312,8 +1326,15 @@ func (m *Manager) refreshArtistBiographies(ctx context.Context, artistID int64, 
 			// Wikipedia lookup relies on MusicBrainz url-rels -> Wikidata; when only
 			// a Last.fm identity is confirmed, restrict to anchored Last.fm bios.
 			wikipediaNeeded = false
+			if !force && aiTranslateNeeded && !opts.cachedTranslationOnly && !lastFMNeeded {
+				hasSource, hasErr := m.store.ArtistHasTranslatableBiography(ctx, canonicalID)
+				if hasErr != nil {
+					return hasErr
+				}
+				aiTranslateNeeded = hasSource
+			}
 			if !lastFMNeeded && !aiTranslateNeeded && !aiWebNeeded {
-				if lastFMErr == nil && lastFMSetting.Enabled && lastFMSetting.APIKey != "" {
+				if (lastFMErr == nil && lastFMSetting.Enabled && lastFMSetting.APIKey != "") || settings.AIWebFallbackEnabled || opts.AllowWebFallback {
 					return nil
 				}
 				return sql.ErrNoRows
@@ -1538,11 +1559,16 @@ func (m *Manager) refreshArtistBiographies(ctx context.Context, artistID int64, 
 	}
 
 	if !resolved {
+		if !wikipediaNeeded && !lastFMNeeded && !aiWebNeeded && aiTranslateNeeded && !hasBest && !opts.cachedTranslationOnly {
+			_ = m.store.ClearFailedArtistBiographyAutoQueueItem(context.WithoutCancel(ctx), canonicalID)
+			return nil
+		}
 		if webFallbackErr != nil {
 			return webFallbackErr
 		}
 		return errors.New("all enabled biography sources failed")
 	}
+	_ = m.store.ClearFailedArtistBiographyAutoQueueItem(context.WithoutCancel(ctx), canonicalID)
 	return nil
 }
 

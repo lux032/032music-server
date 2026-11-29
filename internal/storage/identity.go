@@ -440,32 +440,52 @@ func upsertExternalArtistProfile(ctx context.Context, executor interface {
 }
 
 func (s *Store) ConfirmArtistCandidate(ctx context.Context, artistID, candidateID int64) error {
-	return withBusyRetry(ctx, func() error { return s.confirmArtistCandidate(ctx, artistID, candidateID) })
+	return withBusyRetry(ctx, func() error {
+		_, err := s.confirmArtistCandidate(ctx, artistID, candidateID, false)
+		return err
+	})
 }
 
-func (s *Store) confirmArtistCandidate(ctx context.Context, artistID, candidateID int64) error {
+// ConfirmArtistCandidateAndQueueBiography commits the confirmed external
+// identity and atomically persists a force-refresh entry in
+// artist_biography_auto_queue in the same SQLite transaction so a client
+// disconnect or crash after confirmation cannot lose the biography refresh.
+func (s *Store) ConfirmArtistCandidateAndQueueBiography(ctx context.Context, artistID, candidateID int64) (bool, error) {
+	var queued bool
+	err := withBusyRetry(ctx, func() error {
+		ok, err := s.confirmArtistCandidate(ctx, artistID, candidateID, true)
+		if err != nil {
+			return err
+		}
+		queued = ok
+		return nil
+	})
+	return queued, err
+}
+
+func (s *Store) confirmArtistCandidate(ctx context.Context, artistID, candidateID int64, queueBio bool) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	var localName string
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(user_display_name,display_name) FROM artists WHERE id=?`, artistID).Scan(&localName); err != nil {
-		return err
+		return false, err
 	}
 	var p ExternalArtistProfile
 	var aliases, tags, raw string
 	err = tx.QueryRowContext(ctx, `SELECT source,external_id,display_name,COALESCE(sort_name,''),COALESCE(json_extract(payload_json,'$.pageUrl'),''),COALESCE(json_extract(payload_json,'$.imageUrl'),''),COALESCE(json_extract(payload_json,'$.biography'),''),COALESCE(country,''),COALESCE(artist_type,''),COALESCE(disambiguation,''),COALESCE(json_extract(payload_json,'$.aliases'),'[]'),COALESCE(json_extract(payload_json,'$.tags'),'[]'),payload_json FROM artist_match_candidates WHERE id=? AND artist_id=? AND status IN ('candidate','confirmed','rejected')`, candidateID, artistID).Scan(&p.Source, &p.ExternalID, &p.DisplayName, &p.SortName, &p.PageURL, &p.RemoteImageURL, &p.Biography, &p.Country, &p.ArtistType, &p.Disambiguation, &aliases, &tags, &raw)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if composite, cErr := isCompositeArtistTx(ctx, tx, artistID, localName); cErr != nil {
-		return cErr
+		return false, cErr
 	} else if composite {
-		return ErrCompositeArtistIdentity
+		return false, ErrCompositeArtistIdentity
 	}
 	if err = artistIdentityOwnerCheck(ctx, tx, artistID, p.Source, p.ExternalID); err != nil {
-		return err
+		return false, err
 	}
 	_ = json.Unmarshal([]byte(aliases), &p.Aliases)
 	_ = json.Unmarshal([]byte(tags), &p.Tags)
@@ -477,20 +497,30 @@ func (s *Store) confirmArtistCandidate(ctx context.Context, artistID, candidateI
 		// Preserve BUSY_SNAPSHOT so the entire transaction is retried.
 		if !isBusyError(err) {
 			if conflictErr := artistIdentityOwnerCheck(ctx, tx, artistID, p.Source, p.ExternalID); conflictErr != nil {
-				return conflictErr
+				return false, conflictErr
 			}
 		}
-		return err
+		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE artist_match_candidates SET status=CASE WHEN id=? THEN 'confirmed' ELSE 'rejected' END WHERE artist_id=?`, candidateID, artistID); err != nil {
-		return err
+		return false, err
 	}
 	if p.Source == "musicbrainz" {
 		if _, err = applyCanonicalDisplayNameTx(ctx, tx, artistID); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return tx.Commit()
+	queuedBio := false
+	if queueBio {
+		queuedBio, err = enqueueArtistBiographyAutoQueueTx(ctx, tx, artistID, "manual_confirm", true)
+		if err != nil {
+			return false, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return queuedBio, nil
 }
 
 func (s *Store) RejectArtistCandidate(ctx context.Context, artistID, candidateID int64) error {

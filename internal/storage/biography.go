@@ -102,6 +102,15 @@ func (s *Store) ArtistBiographyFresh(ctx context.Context, artistID int64, source
 	return fresh, err
 }
 
+// ArtistHasTranslatableBiography reports whether the canonical artist or any
+// merged-in source artist currently holds a non-empty wikipedia or lastfm
+// biography row that can serve as source text for AI translation.
+func (s *Store) ArtistHasTranslatableBiography(ctx context.Context, artistID int64) (bool, error) {
+	var has bool
+	err := s.db.QueryRowContext(ctx, `WITH RECURSIVE m(id) AS (SELECT ? UNION SELECT a.id FROM artists a JOIN m ON a.merged_into_artist_id=m.id) SELECT EXISTS(SELECT 1 FROM artist_biographies WHERE artist_id IN (SELECT id FROM m) AND status='found' AND biography<>'' AND source IN ('wikipedia','lastfm'))`, artistID).Scan(&has)
+	return has, err
+}
+
 func (s *Store) UpsertArtistBiography(ctx context.Context, artistID int64, value ArtistBiography) error {
 	value.Source = strings.ToLower(strings.TrimSpace(value.Source))
 	value.Language = normalizeBiographyLanguage(value.Source, value.Language)

@@ -397,6 +397,7 @@ func NewApp(cfg config.Config, store *storage.Store, scannerManager *scanner.Man
 		"artistImageIssueLabel":  artistImageIssueLabel,
 		"tavilyKeyStateLabel":    tavilyKeyStateLabel,
 		"artistBioModeLabel":     artistBioModeLabel,
+		"artistBioScopeLabel":    artistBioScopeLabel,
 		"pauseReasonLabel":       pauseReasonLabel,
 		"enrichmentScopeLabel":   enrichmentScopeLabel,
 		"percentDone":            percentDone,
@@ -876,6 +877,7 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("POST /admin/matches/biographies/runs/{id}/resume", a.requireAdmin(http.HandlerFunc(a.handleResumeArtistBiographyBackfill)))
 	mux.Handle("POST /admin/matches/biographies/runs/{id}/cancel", a.requireAdmin(http.HandlerFunc(a.handleCancelArtistBiographyBackfill)))
 	mux.Handle("GET /admin/matches/biographies/runs/active.json", a.requireAdmin(http.HandlerFunc(a.handleActiveArtistBiographyBackfill)))
+	mux.Handle("GET /admin/matches/biographies/auto-queue.json", a.requireAdminJSON(http.HandlerFunc(a.handleArtistBiographyAutoQueueStatus)))
 
 	mux.Handle("GET /admin/review", a.requireAdmin(http.HandlerFunc(a.handleReviewHub)))
 	mux.Handle("GET /admin/matches", a.requireAdmin(http.HandlerFunc(a.handleMatchReview)))
@@ -1442,7 +1444,7 @@ func (a *App) logRequests(next http.Handler) http.Handler {
 // quietAccessLogPath keeps high-frequency asset, artwork and polling
 // requests out of the Info log so real events stay visible.
 func quietAccessLogPath(path string) bool {
-	if strings.HasPrefix(path, "/admin/assets/") || strings.HasPrefix(path, "/api/v1/artwork/") || path == "/admin/status" || path == "/api/v1/health" || path == "/api/v1/playback/events" || path == "/admin/matches/runs/active.json" || path == "/admin/matches/images/runs/active.json" || path == "/admin/matches/images/search-queue.json" || path == "/admin/matches/images/auto-queue.json" || path == "/admin/matches/biographies/runs/active.json" || path == "/admin/enrichment/runs/active.json" || path == "/admin/ai-review/runs/active.json" {
+	if strings.HasPrefix(path, "/admin/assets/") || strings.HasPrefix(path, "/api/v1/artwork/") || path == "/admin/status" || path == "/api/v1/health" || path == "/api/v1/playback/events" || path == "/admin/matches/runs/active.json" || path == "/admin/matches/images/runs/active.json" || path == "/admin/matches/images/search-queue.json" || path == "/admin/matches/images/auto-queue.json" || path == "/admin/matches/biographies/runs/active.json" || path == "/admin/matches/biographies/auto-queue.json" || path == "/admin/enrichment/runs/active.json" || path == "/admin/ai-review/runs/active.json" {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/v1/playlists/") && strings.HasSuffix(path, "/artwork") {

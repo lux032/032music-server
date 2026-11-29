@@ -170,7 +170,7 @@ func (m *Manager) executeArtistRun(ctx context.Context, runID int64) bool {
 				if !m.QueueAutoConfirmedArtistImage(ctx, targetID, "auto_match") {
 					m.cacheAutoMatchedArtistImage(ctx, targetID)
 				}
-				m.refreshAutoMatchedArtistBiographies(ctx, targetID)
+				m.QueueAutoConfirmedArtistBiography(ctx, targetID, "auto_match")
 			}
 			break
 		}

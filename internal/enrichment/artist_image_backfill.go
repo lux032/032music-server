@@ -130,7 +130,7 @@ func (m *Manager) EnrichAutoConfirmedArtist(ctx context.Context, artistID int64)
 			m.cacheAutoMatchedArtistImage(ctx, artistID)
 		}
 	}
-	m.refreshAutoMatchedArtistBiographies(ctx, artistID)
+	m.QueueAutoConfirmedArtistBiography(ctx, artistID, "inline_ai")
 }
 
 // cacheAutoMatchedArtistImage fills a missing avatar after the identity commits.

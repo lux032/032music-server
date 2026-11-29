@@ -35,27 +35,16 @@ func (m *Manager) SetArtistBiographyBackfillTestHook(hook func(artistID int64)) 
 	m.testBioBackfillHook = hook
 }
 
-// refreshAutoMatchedArtistBiographies 在自动匹配或 AI 自动确认成功绑定身份后尽力补
-// 简介（包含歌手与纯幕后人员）。相关来源冷却期内直接短路；所有错误只记日志——绝不传播
-// 进身份匹配 run 的限流/失败通道（H3），绝不撤销已提交的身份。瞬时失败留
-// 下的缺口由 /admin/matches 的简介补全持久化任务兜底。
-func (m *Manager) refreshAutoMatchedArtistBiographies(ctx context.Context, artistID int64) {
-	for _, source := range []string{"musicbrainz", "wikidata", "wikipedia", "lastfm"} {
-		if m.checkSourceCooldown(source) != nil {
-			return
-		}
-	}
-	bioCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	if err := m.RefreshArtistBiographies(bioCtx, artistID, false); err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, ErrNoBiographyLanguages) {
-		m.logger.Warn("refresh biographies after automatic match", "artistId", artistID, "error", RedactSourceError(err))
-	}
-}
-
 // ArtistBiographyBackfillStats 统计未合并歌手总数与其中缺简介（候选口径）
 // 的数量。只读 DB，不访问网络。
 func (m *Manager) ArtistBiographyBackfillStats(ctx context.Context) (missing, total int, err error) {
 	return m.store.ArtistBiographyBackfillCounts(ctx)
+}
+
+// ArtistBiographyBackfillScopeStats 按歌手与纯幕后互斥口径统计总数与缺简介数。
+// 只读 DB，不访问网络。
+func (m *Manager) ArtistBiographyBackfillScopeStats(ctx context.Context) (storage.ArtistBiographyScopeCounts, error) {
+	return m.store.ArtistBiographyBackfillCountsByScope(ctx)
 }
 
 // StartArtistBiographyBackfill 启动一轮持久化歌手简介补全：候选为未合并、
@@ -63,13 +52,21 @@ func (m *Manager) ArtistBiographyBackfillStats(ctx context.Context) (missing, to
 // 歌手。已有活动或暂停中的补全任务时返回
 // storage.ErrArtistBiographyBackfillState。
 func (m *Manager) StartArtistBiographyBackfill(ctx context.Context) (int64, error) {
-	return m.StartArtistBiographyBackfillWithMode(ctx, "missing")
+	return m.StartArtistBiographyBackfillWithOptions(ctx, "missing", "performers")
 }
 
-// StartArtistBiographyBackfillWithMode 按指定模式启动简介补全或重扫任务：
-// missing（仅缺口）、retranslate（复用已有缓存重译）、rescan_all（全量按新策略强制重扫）。
+// StartArtistBiographyBackfillWithMode 按指定模式启动演唱歌手简介补全或重扫任务
+// （向后兼容 performers 范围）。
 func (m *Manager) StartArtistBiographyBackfillWithMode(ctx context.Context, mode string) (int64, error) {
+	return m.StartArtistBiographyBackfillWithOptions(ctx, mode, "performers")
+}
+
+// StartArtistBiographyBackfillWithOptions 按指定模式与人员范围启动简介补全或重扫任务：
+// mode: missing（仅缺口）、retranslate（复用已有缓存重译）、rescan_all（全量按新策略强制重扫）；
+// scope: all（全部人员：歌手 + 幕后）、performers（仅演唱歌手）、credits（仅幕后人员）。
+func (m *Manager) StartArtistBiographyBackfillWithOptions(ctx context.Context, mode, scope string) (int64, error) {
 	mode = storage.NormalizeArtistBiographyBackfillMode(mode)
+	scope = storage.NormalizeArtistBiographyBackfillScope(scope)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.bioBackfillRunning {
@@ -85,14 +82,14 @@ func (m *Manager) StartArtistBiographyBackfillWithMode(ctx context.Context, mode
 		return 0, err
 	}
 	targetTag := resolveTargetLanguageTag(settings)
-	items, err := m.store.ArtistBiographyBackfillCandidatesForMode(ctx, mode, targetTag)
+	items, err := m.store.ArtistBiographyBackfillCandidatesForModeAndScope(ctx, mode, scope, targetTag)
 	if err != nil {
 		return 0, err
 	}
 	if len(items) == 0 {
 		return 0, ErrNoArtistBiographyBackfillCandidates
 	}
-	runID, err := m.store.CreateArtistBiographyBackfillRunWithMode(ctx, mode, items)
+	runID, err := m.store.CreateArtistBiographyBackfillRunWithOptions(ctx, mode, scope, items)
 	if err != nil {
 		return 0, err
 	}
@@ -132,10 +129,19 @@ func (m *Manager) artistBiographyBackfillFailure(runID int64, err error) {
 }
 
 func (m *Manager) executeArtistBiographyBackfill(ctx context.Context, runID int64) {
-	runMode := "missing"
-	if run, err := m.store.DurableArtistBiographyBackfillRun(ctx, runID); err == nil {
-		runMode = storage.NormalizeArtistBiographyBackfillMode(run.Mode)
+	run, err := m.store.DurableArtistBiographyBackfillRun(ctx, runID)
+	if err != nil {
+		if ctx.Err() != nil && m.baseCtx.Err() != nil {
+			m.pauseArtistBiographyBackfillShutdown(runID)
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			m.artistBiographyBackfillFailure(runID, err)
+		}
+		return
 	}
+	runMode := storage.NormalizeArtistBiographyBackfillMode(run.Mode)
+	runScope := storage.NormalizeArtistBiographyBackfillScope(run.Scope)
 	for {
 		if ctx.Err() != nil {
 			if m.baseCtx.Err() != nil {
@@ -159,7 +165,7 @@ func (m *Manager) executeArtistBiographyBackfill(ctx context.Context, runID int6
 		checkpoint := storage.ArtistBiographyBackfillCheckpoint{RunID: runID, ItemID: item.ID, ClaimToken: item.ClaimToken}
 		rateAttempts := 0
 		for {
-			outcome, errText, rate := m.processArtistBiographyBackfillItem(ctx, checkpoint, item, runMode)
+			outcome, errText, rate := m.processArtistBiographyBackfillItem(ctx, checkpoint, item, runMode, runScope)
 			if ctx.Err() != nil {
 				if m.baseCtx.Err() != nil {
 					m.pauseArtistBiographyBackfillShutdown(runID)
@@ -221,12 +227,13 @@ func (m *Manager) pauseArtistBiographyBackfillShutdown(runID int64) {
 // skipped_no_mbid 且零网络；抓取主体复用 refreshArtistBiographies 的
 // force=false 变体并以 checkpoint+身份快照 guarded 落库。限流以
 // RateLimitError 返回供 run 循环等待重试，其余失败归入各终态 outcome。
-func (m *Manager) processArtistBiographyBackfillItem(ctx context.Context, checkpoint storage.ArtistBiographyBackfillCheckpoint, item storage.ArtistBiographyBackfillItem, runMode string) (outcome, errText string, rate *RateLimitError) {
+func (m *Manager) processArtistBiographyBackfillItem(ctx context.Context, checkpoint storage.ArtistBiographyBackfillCheckpoint, item storage.ArtistBiographyBackfillItem, runMode, runScope string) (outcome, errText string, rate *RateLimitError) {
 	runMode = storage.NormalizeArtistBiographyBackfillMode(runMode)
+	runScope = storage.NormalizeArtistBiographyBackfillScope(runScope)
 	if runMode == "missing" {
-		if _, err := m.store.ArtistBiographyBackfillSubject(ctx, item.ArtistID); errors.Is(err, sql.ErrNoRows) {
-			if _, retryErr := m.store.ArtistBiographyBackfillRetrySubject(ctx, item.ArtistID); errors.Is(retryErr, sql.ErrNoRows) {
-				return "skipped_state", "状态已变化（已合并/已有简介或人工简介/不再是歌手）", nil
+		if _, err := m.store.ArtistBiographyBackfillSubjectForScope(ctx, item.ArtistID, runScope); errors.Is(err, sql.ErrNoRows) {
+			if _, retryErr := m.store.ArtistBiographyBackfillRetrySubjectForScope(ctx, item.ArtistID, runScope); errors.Is(retryErr, sql.ErrNoRows) {
+				return "skipped_state", "状态已变化（已合并/已有简介或人工简介/不在当前补全范围内）", nil
 			} else if retryErr != nil {
 				return "failed", retryErr.Error(), nil
 			}
@@ -234,8 +241,8 @@ func (m *Manager) processArtistBiographyBackfillItem(ctx context.Context, checkp
 			return "failed", err.Error(), nil
 		}
 	} else {
-		if _, retryErr := m.store.ArtistBiographyBackfillRetrySubject(ctx, item.ArtistID); errors.Is(retryErr, sql.ErrNoRows) {
-			return "skipped_state", "状态已变化（已合并/已有人工简介/不再是歌手）", nil
+		if _, retryErr := m.store.ArtistBiographyBackfillRetrySubjectForScope(ctx, item.ArtistID, runScope); errors.Is(retryErr, sql.ErrNoRows) {
+			return "skipped_state", "状态已变化（已合并/已有人工简介/不在当前补全范围内）", nil
 		} else if retryErr != nil {
 			return "failed", retryErr.Error(), nil
 		}
@@ -290,7 +297,17 @@ func (m *Manager) processArtistBiographyBackfillItem(ctx context.Context, checkp
 			aiTranslateNeeded = true
 		} else {
 			fresh, _ := m.store.ArtistBiographyFresh(ctx, item.ArtistID, "ai_translated", targetTag, settings.CacheDays)
-			aiTranslateNeeded = !fresh
+			if !fresh {
+				if wikipediaNeeded || lastFMNeeded {
+					aiTranslateNeeded = true
+				} else {
+					hasSource, hasErr := m.store.ArtistHasTranslatableBiography(ctx, item.ArtistID)
+					if hasErr != nil {
+						return "failed", hasErr.Error(), nil
+					}
+					aiTranslateNeeded = hasSource
+				}
+			}
 		}
 	}
 	aiWebNeeded := false

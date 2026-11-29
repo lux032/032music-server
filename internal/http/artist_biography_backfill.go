@@ -3,19 +3,22 @@ package httpapi
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/lux032/032music-server/internal/enrichment"
 	"github.com/lux032/032music-server/internal/storage"
 )
 
-// 歌手简介补全的页面视图与管理路由。复用匹配任务 run-card 标记与 admin.js
+// 人物简介补全的页面视图与管理路由。复用匹配任务 run-card 标记与 admin.js
 // 轮询约定（data-run-kind="artistBio"）。
 
 type artistBiographyRunView struct {
 	ID           int64  `json:"id"`
 	Status       string `json:"status"`
 	Mode         string `json:"mode"`
+	Scope        string `json:"scope"`
 	Total        int    `json:"total"`
 	Processed    int    `json:"processed"`
 	Filled       int    `json:"filled"`
@@ -32,15 +35,17 @@ type artistBiographyRunView struct {
 }
 
 func artistBiographyRunDTO(r storage.ArtistBiographyBackfillRun) artistBiographyRunView {
-	return artistBiographyRunView{ID: r.ID, Status: r.Status, Mode: r.Mode, Total: r.Total, Processed: r.Processed, Filled: r.Filled, Missing: r.Missing, Skipped: r.Skipped, Failed: r.Failed, Current: r.Current, ErrorMessage: r.ErrorMessage, PauseReason: r.PauseReason, WaitSource: r.WaitSource, WaitingUntil: r.WaitingUntil, WaitTotalMS: r.WaitTotalMS, Resumable: r.Status == "paused"}
+	return artistBiographyRunView{ID: r.ID, Status: r.Status, Mode: r.Mode, Scope: storage.NormalizeArtistBiographyBackfillScope(r.Scope), Total: r.Total, Processed: r.Processed, Filled: r.Filled, Missing: r.Missing, Skipped: r.Skipped, Failed: r.Failed, Current: r.Current, ErrorMessage: r.ErrorMessage, PauseReason: r.PauseReason, WaitSource: r.WaitSource, WaitingUntil: r.WaitingUntil, WaitTotalMS: r.WaitTotalMS, Resumable: r.Status == "paused"}
 }
 
-// artistBiographyBackfillView 是 /admin/matches 页“歌手简介补全”区块的
-// 数据：统计（只读 DB）与活动/最近任务。
+// artistBiographyBackfillView 是 /admin/matches 页“人物简介补全”区块的
+// 数据：歌手/幕后分项与汇总统计（只读 DB）以及活动/最近任务。
 type artistBiographyBackfillView struct {
-	Missing, Total int
-	Active         *artistBiographyRunView
-	Last           *artistBiographyRunView
+	Missing, Total                   int
+	PerformerMissing, PerformerTotal int
+	CreditMissing, CreditTotal       int
+	Active                           *artistBiographyRunView
+	Last                             *artistBiographyRunView
 }
 
 func (a *App) artistBiographyRunError(w http.ResponseWriter, err error) {
@@ -67,11 +72,16 @@ func (a *App) handleStartArtistBiographyBackfill(w http.ResponseWriter, r *http.
 		return
 	}
 	mode := storage.NormalizeArtistBiographyBackfillMode(r.FormValue("mode"))
-	if _, err := a.enrichment.StartArtistBiographyBackfillWithMode(r.Context(), mode); err != nil {
+	rawScope := strings.TrimSpace(r.FormValue("scope"))
+	if rawScope == "" {
+		rawScope = "all"
+	}
+	scope := storage.NormalizeArtistBiographyBackfillScope(rawScope)
+	if _, err := a.enrichment.StartArtistBiographyBackfillWithOptions(r.Context(), mode, scope); err != nil {
 		message := "启动补全失败，请稍后重试"
 		switch {
 		case errors.Is(err, enrichment.ErrNoArtistBiographyBackfillCandidates):
-			message = "没有需要补全简介的歌手"
+			message = "没有需要补全简介的人员"
 		case errors.Is(err, storage.ErrArtistBiographyBackfillState) || errors.Is(err, enrichment.ErrRunNotActive):
 			message = "已有活动或暂停中的补全任务，请查看任务并手动继续"
 			if run, e := a.store.UnfinishedArtistBiographyBackfillRun(r.Context()); e == nil && storage.ArtistBiographyBackfillAutoResumeEligible(run) {
@@ -83,12 +93,13 @@ func (a *App) handleStartArtistBiographyBackfill(w http.ResponseWriter, r *http.
 		redirectWithNotice(w, r, returnTo, message)
 		return
 	}
-	notice := "歌手简介补全任务已启动"
+	scopeLabel := artistBioScopeLabel(scope)
+	notice := fmt.Sprintf("人物简介补全任务已启动（%s）", scopeLabel)
 	switch mode {
 	case "retranslate":
-		notice = "已有简介重译任务已启动（复用本地缓存）"
+		notice = fmt.Sprintf("已有简介重译任务已启动（%s，复用本地缓存）", scopeLabel)
 	case "rescan_all":
-		notice = "歌手简介全量重扫任务已启动（按新策略重新抓取并翻译）"
+		notice = fmt.Sprintf("人物简介全量重扫任务已启动（%s，按新策略重新抓取并翻译）", scopeLabel)
 	}
 	redirectWithNotice(w, r, returnTo, notice)
 }
@@ -154,4 +165,12 @@ func (a *App) handleActiveArtistBiographyBackfill(w http.ResponseWriter, r *http
 		return
 	}
 	writeArtistJSON(w, map[string]any{"run": artistBiographyRunDTO(run)})
+}
+
+func (a *App) handleArtistBiographyAutoQueueStatus(w http.ResponseWriter, r *http.Request) {
+	if a.enrichment == nil {
+		writeArtistJSON(w, map[string]any{"autoQueue": enrichment.ArtistBiographyAutoQueueStatus{}})
+		return
+	}
+	writeArtistJSON(w, map[string]any{"autoQueue": a.enrichment.ArtistBiographyAutoQueueStatus(r.Context())})
 }

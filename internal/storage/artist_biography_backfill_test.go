@@ -421,3 +421,177 @@ func TestArtistBiographyBackfillRunStateMachine(t *testing.T) {
 		t.Fatalf("run=%+v", run)
 	}
 }
+
+func TestArtistBiographyBackfillScopesAndTranslatable(t *testing.T) {
+	f := newBackfillFixture(t)
+	importTrack := func(path string, meta metadata.AudioMetadata) {
+		t.Helper()
+		meta.DiscNumber = 1
+		if meta.TrackNumber == 0 {
+			meta.TrackNumber = 1
+		}
+		if err := f.store.ImportTrack(f.ctx, ImportInput{
+			LibraryID: f.library, RelativePath: path, FileSize: 100, ModifiedAtNS: 1, Metadata: meta,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Performers: SingerOnly (missing), DualRole (singer + composer, missing), SingerWithBio (found)
+	importTrack("s/1.flac", metadata.AudioMetadata{
+		Title: "S1", Album: "A1", Artists: []string{"SingerOnly"}, AlbumArtists: []string{"SingerOnly"},
+		Composer: "CreditMissing", Lyricist: "CreditWithBio",
+	})
+	importTrack("s/2.flac", metadata.AudioMetadata{
+		Title: "S2", Album: "A2", Artists: []string{"DualRole"}, AlbumArtists: []string{"DualRole"},
+		Composer: "DualRole", Arranger: "CreditUserBio", Producer: "CreditForeignBio",
+	})
+	importTrack("s/3.flac", metadata.AudioMetadata{
+		Title: "S3", Album: "A3", Artists: []string{"SingerWithBio"}, AlbumArtists: []string{"SingerWithBio"},
+	})
+
+	singerOnly := f.artistID(t, "SingerOnly")
+	dualRole := f.artistID(t, "DualRole")
+	singerWithBio := f.artistID(t, "SingerWithBio")
+	creditMissing := f.artistID(t, "CreditMissing")
+	creditWithBio := f.artistID(t, "CreditWithBio")
+	creditUserBio := f.artistID(t, "CreditUserBio")
+	creditForeignBio := f.artistID(t, "CreditForeignBio")
+
+	if err := f.store.UpsertArtistBiography(f.ctx, singerWithBio, ArtistBiography{Source: "wikipedia", Language: "zh", Biography: "歌手中文简介"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.UpsertArtistBiography(f.ctx, creditWithBio, ArtistBiography{Source: "wikipedia", Language: "zh", Biography: "幕后中文简介"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.db.ExecContext(f.ctx, `UPDATE artists SET user_biography='手动幕后简介' WHERE id=?`, creditUserBio); err != nil {
+		t.Fatal(err)
+	}
+	// CreditForeignBio has a Japanese wiki bio (displayable under default zh,ja,en, and translatable).
+	if err := f.store.UpsertArtistBiography(f.ctx, creditForeignBio, ArtistBiography{Source: "wikipedia", Language: "ja", Biography: "日本の作曲家として多数の楽曲を手掛ける。"}); err != nil {
+		t.Fatal(err)
+	}
+	// CreditMissing only has fresh missing rows (not displayable, not translatable).
+	if err := f.store.UpsertArtistBiography(f.ctx, creditMissing, ArtistBiography{Source: "wikipedia", Language: "zh", Status: "missing"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.UpsertArtistBiography(f.ctx, creditMissing, ArtistBiography{Source: "ai_web", Language: "zh-Hans", Status: "missing"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Counts by scope must strictly partition performers (3 total, 2 missing) vs pure credits (4 total, 1 missing).
+	counts, err := f.store.ArtistBiographyBackfillCountsByScope(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.PerformerTotal != 3 || counts.PerformerMissing != 2 || counts.CreditTotal != 4 || counts.CreditMissing != 1 {
+		t.Fatalf("unexpected scope counts: %+v", counts)
+	}
+	if counts.AllTotal() != 7 || counts.AllMissing() != 3 {
+		t.Fatalf("unexpected combined counts: total=%d missing=%d", counts.AllTotal(), counts.AllMissing())
+	}
+
+	toSet := func(list []ArtistBiographyBackfillCandidate) map[int64]bool {
+		m := map[int64]bool{}
+		for _, c := range list {
+			m[c.ID] = true
+		}
+		return m
+	}
+
+	// missing mode across scopes
+	perfMissing, err := f.store.ArtistBiographyBackfillCandidatesForModeAndScope(f.ctx, "missing", "performers", "zh-Hans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := toSet(perfMissing)
+	if len(pm) != 2 || !pm[singerOnly] || !pm[dualRole] {
+		t.Fatalf("performers missing = %v", pm)
+	}
+
+	credMissing, err := f.store.ArtistBiographyBackfillCandidatesForModeAndScope(f.ctx, "missing", "credits", "zh-Hans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := toSet(credMissing)
+	if len(cm) != 1 || !cm[creditMissing] {
+		t.Fatalf("credits missing = %v", cm)
+	}
+
+	allMissing, err := f.store.ArtistBiographyBackfillCandidatesForModeAndScope(f.ctx, "missing", "all", "zh-Hans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	am := toSet(allMissing)
+	if len(am) != 3 || !am[singerOnly] || !am[dualRole] || !am[creditMissing] {
+		t.Fatalf("all missing = %v", am)
+	}
+
+	// retranslate mode for credits picks CreditForeignBio (ja bio, needs zh-Hans translation) and skips CreditWithBio (already zh) and CreditUserBio (user_biography).
+	credRetranslate, err := f.store.ArtistBiographyBackfillCandidatesForModeAndScope(f.ctx, "retranslate", "credits", "zh-Hans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rm := toSet(credRetranslate)
+	if len(rm) != 1 || !rm[creditForeignBio] {
+		t.Fatalf("credits retranslate = %v, want only CreditForeignBio(%d)", rm, creditForeignBio)
+	}
+
+	// rescan_all mode for credits picks all non-user-bio pure credits (3: CreditMissing, CreditWithBio, CreditForeignBio).
+	credRescan, err := f.store.ArtistBiographyBackfillCandidatesForModeAndScope(f.ctx, "rescan_all", "credits", "zh-Hans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsm := toSet(credRescan)
+	if len(rsm) != 3 || !rsm[creditMissing] || !rsm[creditWithBio] || !rsm[creditForeignBio] || rsm[creditUserBio] {
+		t.Fatalf("credits rescan_all = %v", rsm)
+	}
+
+	// Subject checks honor scope boundaries.
+	if _, err := f.store.ArtistBiographyBackfillSubjectForScope(f.ctx, creditMissing, "performers"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("performers scope must reject pure credit: %v", err)
+	}
+	if _, err := f.store.ArtistBiographyBackfillSubjectForScope(f.ctx, creditMissing, "credits"); err != nil {
+		t.Fatalf("credits scope must accept pure credit: %v", err)
+	}
+	if _, err := f.store.ArtistBiographyBackfillSubjectForScope(f.ctx, creditMissing, "all"); err != nil {
+		t.Fatalf("all scope must accept pure credit: %v", err)
+	}
+	if _, err := f.store.ArtistBiographyBackfillRetrySubjectForScope(f.ctx, creditWithBio, "credits"); err != nil {
+		t.Fatalf("credits retry subject must accept pure credit without user_biography: %v", err)
+	}
+	if _, err := f.store.ArtistBiographyBackfillRetrySubjectForScope(f.ctx, dualRole, "credits"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("credits retry subject must reject dual-role performer: %v", err)
+	}
+
+	// Run persistence preserves scope.
+	runID, err := f.store.CreateArtistBiographyBackfillRunWithOptions(f.ctx, "missing", "credits", credMissing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.store.DurableArtistBiographyBackfillRun(f.ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Scope != "credits" || run.Mode != "missing" {
+		t.Fatalf("durable run scope/mode = %q/%q, want credits/missing", run.Scope, run.Mode)
+	}
+
+	// ArtistHasTranslatableBiography checks found wikipedia/lastfm across merge chain.
+	hasTrans, err := f.store.ArtistHasTranslatableBiography(f.ctx, creditMissing)
+	if err != nil || hasTrans {
+		t.Fatalf("missing rows must not be translatable: (%v, %v)", hasTrans, err)
+	}
+	hasTrans, err = f.store.ArtistHasTranslatableBiography(f.ctx, creditForeignBio)
+	if err != nil || !hasTrans {
+		t.Fatalf("ja wikipedia row must be translatable: (%v, %v)", hasTrans, err)
+	}
+	// Merge creditForeignBio -> creditMissing so creditMissing inherits translatable bio.
+	if _, err := f.store.MergeArtists(f.ctx, creditForeignBio, creditMissing); err != nil {
+		t.Fatal(err)
+	}
+	hasTrans, err = f.store.ArtistHasTranslatableBiography(f.ctx, creditMissing)
+	if err != nil || !hasTrans {
+		t.Fatalf("merged source wikipedia row must be translatable: (%v, %v)", hasTrans, err)
+	}
+}

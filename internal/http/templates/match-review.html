@@ -81,6 +81,10 @@
       <span class="match-pulse-dot" aria-hidden="true"></span>
       <span data-auto-image-queue-text>新确认艺人头像自动质检补全中…</span>
     </div>
+    <div class="avatar-auto-queue-banner" data-auto-bio-queue-banner hidden role="status" aria-live="polite">
+      <span class="match-pulse-dot" aria-hidden="true"></span>
+      <span data-auto-bio-queue-text>新确认艺人简介自动补全中…</span>
+    </div>
 
     {{if .HasAnyActiveRun}}
     <section class="match-active-strip" aria-label="当前任务">
@@ -207,7 +211,7 @@
           <header class="match-active-head">
             <div class="match-active-title">
               <span class="match-pulse-dot" aria-hidden="true"></span>
-              <strong>简介补全任务 #{{.ID}}{{if .Mode}} · {{artistBioModeLabel .Mode}}{{end}}</strong>
+              <strong>简介补全任务 #{{.ID}}{{if .Scope}} · {{artistBioScopeLabel .Scope}}{{end}}{{if .Mode}} · {{artistBioModeLabel .Mode}}{{end}}</strong>
               <span class="run-status status-{{.Status}}" data-run-field="status" aria-live="polite">{{runStatusLabel .Status}}</span>
             </div>
             <div class="run-actions match-active-actions">
@@ -963,17 +967,17 @@
           </footer>
         </article>
 
-        <!-- Card 4: 歌手简介补全 -->
+        <!-- Card 4: 人物简介补全 -->
         <article class="card match-pipeline-card" data-pipeline-kind="artistBio"{{if not .BioBackfill.Active}} data-run-tasks data-active-url="/admin/matches/biographies/runs/active.json" data-run-kind="artistBio"{{end}}>
           <header class="card-head match-pipeline-head">
             <div>
-              <h2>歌手简介补全</h2>
-              <p class="muted">按已确认身份抓取 Wikipedia / Last.fm 简介，不覆盖人工填写版本，可在歌手页固定版本。</p>
+              <h2>人物简介补全</h2>
+              <p class="muted">按已确认身份抓取 Wikipedia / Last.fm / AI 简介（覆盖歌手与幕后人员），不覆盖人工填写版本，可在详情页固定版本。</p>
             </div>
             <span class="run-status {{if .BioBackfill.Active}}status-{{.BioBackfill.Active.Status}}{{else}}match-status-idle{{end}}" data-pipeline-status data-idle-label="{{.BioCoveragePercent}}%">{{if .BioBackfill.Active}}{{runStatusLabel .BioBackfill.Active.Status}}{{else}}{{.BioCoveragePercent}}%{{end}}</span>
           </header>
           <div class="match-coverage">
-            <p class="muted">歌手 {{.BioBackfill.Total}} 位 · 缺简介待补 {{.BioBackfill.Missing}}</p>
+            <p class="muted">共 {{.BioBackfill.Total}} 位 · 缺简介待补 {{.BioBackfill.Missing}}（歌手 {{.BioBackfill.PerformerTotal}} 缺 {{.BioBackfill.PerformerMissing}} · 幕后 {{.BioBackfill.CreditTotal}} 缺 {{.BioBackfill.CreditMissing}}）</p>
             <div class="progress"><span style="width:{{.BioCoveragePercent}}%"></span></div>
           </div>
           {{if .BioBackfill.Active}}
@@ -983,6 +987,11 @@
           <form method="post" action="/admin/matches/biographies/backfill" class="match-pipeline-form">
             <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
             <input type="hidden" name="returnTo" value="{{.TabReturnTo "tasks"}}" data-match-return-to="tasks">
+            <select name="scope" aria-label="简介补全范围">
+              <option value="all" selected>全部人员（歌手 + 幕后）</option>
+              <option value="performers">仅演唱歌手</option>
+              <option value="credits">仅幕后人员</option>
+            </select>
             <select name="mode" aria-label="简介补全模式">
               <option value="missing" selected>补全缺失简介</option>
               <option value="retranslate">重译已有简介（复用缓存）</option>
@@ -992,7 +1001,7 @@
           </form>
           {{end}}
           {{with .BioBackfill.Last}}
-          <p class="muted run-last match-last-run">最近补全：#{{.ID}} · {{runStatusLabel .Status}} · 处理 {{.Processed}} / {{.Total}} · 已补全 {{.Filled}} · 无简介 {{.Missing}} · 跳过 {{.Skipped}} · 失败 {{.Failed}}{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</p>
+          <p class="muted run-last match-last-run">最近补全：#{{.ID}}{{if .Scope}} · {{artistBioScopeLabel .Scope}}{{end}} · {{runStatusLabel .Status}} · 处理 {{.Processed}} / {{.Total}} · 已补全 {{.Filled}} · 无简介 {{.Missing}} · 跳过 {{.Skipped}} · 失败 {{.Failed}}{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</p>
           {{end}}
         </article>
       </div>

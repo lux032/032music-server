@@ -126,8 +126,21 @@ func TestConfirmArtistMatchRateLimitNotice(t *testing.T) {
 	manager.NoteRateLimited("musicbrainz", 5*time.Minute)
 	rec := postAdminForm(t, handler, cookie, csrf, "/admin/artists/"+strconv.FormatInt(artistID, 10)+"/confirm/"+strconv.FormatInt(candidates[0].ID, 10), nil)
 	notice := notice303Of(t, rec)
-	if !strings.Contains(notice, "已确认匹配；MusicBrainz 限流中") || !strings.Contains(notice, "手动刷新") {
+	if !strings.Contains(notice, "已确认匹配；MusicBrainz 限流中") || !strings.Contains(notice, "后台队列") || !strings.Contains(notice, "手动刷新") {
 		t.Fatalf("notice=%q", notice)
+	}
+	// Confirming during rate limit persists the artist in artist_biography_auto_queue for automatic retry after cooldown.
+	deadline := time.Now().Add(3 * time.Second)
+	var stats storage.ArtistBiographyAutoQueueStats
+	for time.Now().Before(deadline) {
+		stats, err = store.ArtistBiographyAutoQueueStats(ctx)
+		if err == nil && stats.Pending+stats.Running >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if stats.Pending+stats.Running < 1 {
+		t.Fatalf("expected artist queued in artist_biography_auto_queue after rate-limited confirm, got %+v", stats)
 	}
 }
 

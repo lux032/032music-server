@@ -1230,3 +1230,181 @@ func TestArtistBiographyBackfillConfirmedLastFMOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestArtistBiographyBackfillFreshMissingWithAITranslateSkipsNotFails(t *testing.T) {
+	bt := newBioTransport()
+	bt.mbBody = bioMBBody
+	bt.wikidataBody = bioWikidataBody
+	bt.wikiExtract = "should not be fetched"
+	manager, mbArtistID := bioBackfillManager(t, bt, "FreshMissingMB")
+	ctx := context.Background()
+
+	lfmArtistID := bioImportArtist(t, manager.store, "FreshMissingLastFM")
+	if err := manager.store.UpsertExternalArtistProfile(ctx, mbArtistID, storage.ExternalArtistProfile{
+		Source: "musicbrainz", ExternalID: "mbid-fresh-miss",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.UpsertExternalArtistProfile(ctx, lfmArtistID, storage.ExternalArtistProfile{
+		Source: "lastfm", ExternalID: "lfm-fresh-miss", DisplayName: "FreshMissingLastFM",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.store.SaveBiographySettings(ctx, storage.BiographySettings{
+		PreferredLanguages:   "zh,ja,en",
+		SourcePriority:       "wikipedia,lastfm",
+		WikipediaEnabled:     true,
+		EnglishFallback:      true,
+		CacheDays:            30,
+		TargetLanguage:       "zh-Hans",
+		AITranslateEnabled:   true,
+		AIWebFallbackEnabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed fresh missing rows matching production Run #9 (no found rows, no ai_translated row).
+	for _, lang := range []string{"zh", "ja", "en"} {
+		if err := manager.store.UpsertArtistBiography(ctx, mbArtistID, storage.ArtistBiography{
+			Source: "wikipedia", Language: lang, Status: "missing",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := manager.store.UpsertArtistBiography(ctx, mbArtistID, storage.ArtistBiography{
+		Source: "ai_web", Language: "zh-Hans", Status: "missing",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.UpsertArtistBiography(ctx, lfmArtistID, storage.ArtistBiography{
+		Source: "ai_web", Language: "zh-Hans", Status: "missing",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct non-forced refresh must return nil without error or network traffic.
+	if err := manager.RefreshArtistBiographies(ctx, mbArtistID, false); err != nil {
+		t.Fatalf("RefreshArtistBiographies(mbArtistID, false) = %v, want nil", err)
+	}
+	if err := manager.RefreshArtistBiographies(ctx, lfmArtistID, false); err != nil {
+		t.Fatalf("RefreshArtistBiographies(lfmArtistID, false) = %v, want nil", err)
+	}
+
+	// Batch missing backfill must mark both as skipped_fresh with 0 failures and 0 network calls.
+	runID, err := manager.StartArtistBiographyBackfillWithOptions(ctx, "missing", "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := waitBioBackfillRun(t, manager.store, runID)
+	manager.Wait()
+	if finished.Status != "completed" || finished.Skipped != 2 || finished.Failed != 0 || finished.Filled != 0 {
+		t.Fatalf("expected 2 skipped_fresh and 0 failed, got %+v", finished)
+	}
+	if bt.mbReqs.Load()+bt.wikidataReqs.Load()+bt.wikiReqs.Load()+bt.lastfmReqs.Load() != 0 {
+		t.Fatalf("expected zero network requests for fresh missing cache, got mb=%d wd=%d wiki=%d lfm=%d",
+			bt.mbReqs.Load(), bt.wikidataReqs.Load(), bt.wikiReqs.Load(), bt.lastfmReqs.Load())
+	}
+}
+
+func TestArtistBiographyBackfillCreditsScopeAndPauseResume(t *testing.T) {
+	bt := newBioTransport()
+	bt.mbBody = bioMBBody
+	bt.wikidataBody = bioWikidataBody
+	bt.wikiExtract = "幕后作曲家简介正文。"
+	manager, singerID := bioBackfillManager(t, bt, "MainVocal")
+	ctx := context.Background()
+
+	lib, err := manager.store.LibraryByRoot(ctx, "/music")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, composer := range []string{"CreditAlpha", "CreditBeta"} {
+		if err := manager.store.ImportTrack(ctx, storage.ImportInput{
+			LibraryID: lib.ID, RelativePath: fmt.Sprintf("credit/%d.flac", i+1), FileSize: 1, ModifiedAtNS: 1,
+			Metadata: metadata.AudioMetadata{
+				Title: fmt.Sprintf("Track %d", i+1), Album: "OST",
+				Artists: []string{"MainVocal"}, AlbumArtists: []string{"MainVocal"},
+				Composer: composer, DiscNumber: 1, TrackNumber: i + 1,
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	artists, err := manager.store.ArtistsForMatching(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]int64{}
+	for _, a := range artists {
+		byName[a.Name] = a.ID
+	}
+	creditAlpha := byName["CreditAlpha"]
+	creditBeta := byName["CreditBeta"]
+	if creditAlpha == 0 || creditBeta == 0 {
+		t.Fatalf("missing pure credit artists: %v", byName)
+	}
+	for id, mbid := range map[int64]string{
+		singerID:    "mbid-singer",
+		creditAlpha: "mbid-credit-a",
+		creditBeta:  "mbid-credit-b",
+	} {
+		if err := manager.store.UpsertExternalArtistProfile(ctx, id, storage.ExternalArtistProfile{
+			Source: "musicbrainz", ExternalID: mbid,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runIDCh := make(chan int64, 1)
+	var pausedOnce atomic.Bool
+	manager.SetArtistBiographyBackfillTestHook(func(artistID int64) {
+		if artistID == creditAlpha && pausedOnce.CompareAndSwap(false, true) {
+			id := <-runIDCh
+			_ = manager.PauseArtistBiographyBackfill(id)
+		}
+	})
+
+	startedID, err := manager.StartArtistBiographyBackfillWithOptions(ctx, "missing", "credits")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runIDCh <- startedID
+
+	// Wait until paused after hook fires on CreditAlpha.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		r, err := manager.store.DurableArtistBiographyBackfillRun(ctx, startedID)
+		if err == nil && r.Status == "paused" {
+			if r.Scope != "credits" || r.Total != 2 {
+				t.Fatalf("paused run = %+v, want scope=credits total=2", r)
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := manager.ResumeArtistBiographyBackfill(ctx, startedID); err != nil {
+		t.Fatalf("ResumeArtistBiographyBackfill: %v", err)
+	}
+	finished := waitBioBackfillRun(t, manager.store, startedID)
+	manager.Wait()
+	if finished.Status != "completed" || finished.Scope != "credits" || finished.Total != 2 || finished.Filled != 2 || finished.Skipped != 0 || finished.Failed != 0 {
+		t.Fatalf("credits run finished = %+v, want completed scope=credits total=2 filled=2", finished)
+	}
+	// Singer must remain untouched after credits-only run.
+	singerFound, err := manager.store.ArtistBiographyFoundExists(ctx, singerID)
+	if err != nil || singerFound {
+		t.Fatalf("singer should not be filled by credits scope: found=%v err=%v", singerFound, err)
+	}
+	// Now start scope=all -> fills remaining singer.
+	manager.SetArtistBiographyBackfillTestHook(nil)
+	allRunID, err := manager.StartArtistBiographyBackfillWithOptions(ctx, "missing", "all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allFinished := waitBioBackfillRun(t, manager.store, allRunID)
+	manager.Wait()
+	if allFinished.Status != "completed" || allFinished.Scope != "all" || allFinished.Total != 1 || allFinished.Filled != 1 {
+		t.Fatalf("all run finished = %+v, want completed scope=all total=1 filled=1", allFinished)
+	}
+}

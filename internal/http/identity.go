@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -446,6 +447,17 @@ func artistBioModeLabel(mode string) string {
 	}
 }
 
+func artistBioScopeLabel(scope string) string {
+	switch storage.NormalizeArtistBiographyBackfillScope(scope) {
+	case "all":
+		return "全部人员"
+	case "credits":
+		return "仅幕后人员"
+	default:
+		return "仅演唱歌手"
+	}
+}
+
 func (a *App) handleRunArtistMatching(w http.ResponseWriter, r *http.Request) {
 	if !a.validCSRF(r) {
 		http.Error(w, "invalid CSRF token", 403)
@@ -567,16 +579,23 @@ func (a *App) handleSearchArtistCandidates(w http.ResponseWriter, r *http.Reques
 
 func (a *App) confirmArtistCandidate(w http.ResponseWriter, r *http.Request, id, candidateID int64) {
 	returnTo := safeAdminReturnTo(r.FormValue("returnTo"), artistProfilePath(id))
-	if err := a.store.ConfirmArtistCandidate(r.Context(), id, candidateID); err != nil {
+	var queuedAutoBio bool
+	var confirmErr error
+	if a.enrichment != nil {
+		queuedAutoBio, confirmErr = a.store.ConfirmArtistCandidateAndQueueBiography(r.Context(), id, candidateID)
+	} else {
+		confirmErr = a.store.ConfirmArtistCandidate(r.Context(), id, candidateID)
+	}
+	if confirmErr != nil {
 		var conflict *storage.ArtistExternalIDConflictError
-		if errors.As(err, &conflict) {
+		if errors.As(confirmErr, &conflict) {
 			http.Redirect(w, r, artistProfilePath(id)+"&identityConflict="+strconv.FormatInt(candidateID, 10), http.StatusSeeOther)
-		} else if errors.Is(err, storage.ErrCompositeArtistIdentity) {
-			redirectWithNotice(w, r, returnTo, err.Error())
-		} else if errors.Is(err, sql.ErrNoRows) {
+		} else if errors.Is(confirmErr, storage.ErrCompositeArtistIdentity) {
+			redirectWithNotice(w, r, returnTo, confirmErr.Error())
+		} else if errors.Is(confirmErr, sql.ErrNoRows) {
 			redirectWithNotice(w, r, returnTo, "候选不存在或已变化，请重新匹配")
 		} else {
-			a.logger.Error("confirm artist identity", "artistId", id, "error", err)
+			a.logger.Error("confirm artist identity", "artistId", id, "error", confirmErr)
 			http.Error(w, "确认身份失败，请稍后重试", http.StatusInternalServerError)
 		}
 		return
@@ -584,7 +603,10 @@ func (a *App) confirmArtistCandidate(w http.ResponseWriter, r *http.Request, id,
 	rateLimitedSource := ""
 	queuedAutoImage := false
 	if a.enrichment != nil {
-		queuedAutoImage = a.enrichment.QueueAutoConfirmedArtistImage(r.Context(), id, "manual_confirm")
+		if queuedAutoBio {
+			a.enrichment.WakeAutoBiographyQueue()
+		}
+		queuedAutoImage = a.enrichment.QueueAutoConfirmedArtistImage(context.WithoutCancel(r.Context()), id, "manual_confirm")
 		if !queuedAutoImage {
 			if err := a.enrichment.RefreshConfirmedArtistImage(r.Context(), id); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				if source, ok := enrichment.RateLimitedSourceName(err); ok {
@@ -593,19 +615,32 @@ func (a *App) confirmArtistCandidate(w http.ResponseWriter, r *http.Request, id,
 				a.logger.Warn("cache confirmed artist image", "artistId", id, "error", enrichment.RedactSourceError(err))
 			}
 		}
-		if err := a.enrichment.RefreshArtistBiographies(r.Context(), id, true); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			if source, ok := enrichment.RateLimitedSourceName(err); ok && rateLimitedSource == "" {
+		if rateLimitedSource == "" && queuedAutoBio {
+			if source, ok := a.enrichment.ActiveBiographySourceCooldownForArtist(r.Context(), id); ok {
 				rateLimitedSource = source
 			}
-			a.logger.Warn("cache confirmed artist biographies", "artistId", id, "error", enrichment.RedactSourceError(err))
 		}
 	}
 	message := "外部身份已经人工确认"
-	if queuedAutoImage {
+	switch {
+	case queuedAutoImage && queuedAutoBio:
+		message = "外部身份已经人工确认，头像将在后台自动质检补全，简介将在后台自动补全"
+	case queuedAutoImage:
 		message = "外部身份已经人工确认，头像将在后台自动质检补全"
+	case queuedAutoBio:
+		message = "外部身份已经人工确认，简介将在后台自动补全"
 	}
 	if rateLimitedSource != "" {
-		message = fmt.Sprintf("已确认匹配；%s 限流中，头像可稍后在“艺术家匹配与审核”页用“已匹配艺术家头像补全”补齐，简介可稍后手动刷新", rateLimitedSource)
+		switch {
+		case queuedAutoImage && queuedAutoBio:
+			message = fmt.Sprintf("已确认匹配；%s 限流中，头像与简介已加入后台队列等待冷却后自动补全，也可稍后手动刷新", rateLimitedSource)
+		case queuedAutoBio:
+			message = fmt.Sprintf("已确认匹配；%s 限流中，简介已加入后台队列等待冷却后自动补全；头像可稍后在“艺术家匹配与审核”页用“已匹配艺术家头像补全”补齐，也可稍后手动刷新", rateLimitedSource)
+		case queuedAutoImage:
+			message = fmt.Sprintf("已确认匹配；%s 限流中，头像已加入后台队列等待冷却后自动补全，简介可稍后手动刷新", rateLimitedSource)
+		default:
+			message = fmt.Sprintf("已确认匹配；%s 限流中，头像可稍后在“艺术家匹配与审核”页用“已匹配艺术家头像补全”补齐，简介可稍后手动刷新", rateLimitedSource)
+		}
 	}
 	redirectWithNotice(w, r, returnTo, message)
 }
@@ -1161,10 +1196,15 @@ func (a *App) handleMatchReview(w http.ResponseWriter, r *http.Request) {
 	} else {
 		a.logger.Error("matches pending artist image candidates", "error", candErr)
 	}
-	// 歌手简介补全区块：统计只读 DB；失败只记日志，页面其余部分照常渲染。
+	// 人物简介补全区块：统计只读 DB（按歌手与纯幕后互斥分项）；失败只记日志，页面其余部分照常渲染。
 	if a.enrichment != nil {
-		if missing, total, statsErr := a.enrichment.ArtistBiographyBackfillStats(r.Context()); statsErr == nil {
-			data.BioBackfill.Missing, data.BioBackfill.Total = missing, total
+		if scopeStats, statsErr := a.enrichment.ArtistBiographyBackfillScopeStats(r.Context()); statsErr == nil {
+			data.BioBackfill.PerformerTotal = scopeStats.PerformerTotal
+			data.BioBackfill.PerformerMissing = scopeStats.PerformerMissing
+			data.BioBackfill.CreditTotal = scopeStats.CreditTotal
+			data.BioBackfill.CreditMissing = scopeStats.CreditMissing
+			data.BioBackfill.Total = scopeStats.AllTotal()
+			data.BioBackfill.Missing = scopeStats.AllMissing()
 		} else {
 			a.logger.Error("artist biography backfill stats", "error", statsErr)
 		}

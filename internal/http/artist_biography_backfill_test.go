@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lux032/032music-server/internal/metadata"
 	"github.com/lux032/032music-server/internal/storage"
 )
 
@@ -39,11 +40,11 @@ func TestMatchReviewPageBiographyBackfillUI(t *testing.T) {
 	}
 	body := adminGetBody(t, handler, cookie, "/admin/matches")
 	for _, want := range []string{
-		"歌手简介补全",
-		"歌手 1 位 · 缺简介待补 1",
+		"人物简介补全",
+		"共 1 位 · 缺简介待补 1（歌手 1 缺 1 · 幕后 0 缺 0）",
 		`data-active-url="/admin/matches/biographies/runs/active.json"`,
 		`data-run-kind="artistBio"`,
-		"简介补全任务 #" + strconv.FormatInt(run, 10),
+		"简介补全任务 #" + strconv.FormatInt(run, 10) + " · 仅演唱歌手",
 		"已暂停",
 		"暂停原因：同一对象连续限流",
 		"自动继续",
@@ -60,20 +61,23 @@ func TestMatchReviewPageBiographyBackfillUI(t *testing.T) {
 		t.Fatal("start button must hide while a run is unfinished")
 	}
 
-	// 取消后：启动按钮回归，最近任务行展示终态。
+	// 取消后：启动按钮回归（含 scope 下拉），最近任务行展示范围与终态。
 	if err = s.TransitionArtistBiographyBackfillRun(ctx, run, "cancel", "manual"); err != nil {
 		t.Fatal(err)
 	}
 	body = adminGetBody(t, handler, cookie, "/admin/matches")
-	if !strings.Contains(body, `action="/admin/matches/biographies/backfill"`) {
-		t.Fatal("start button must return after the run reaches a terminal state")
-	}
-	if !strings.Contains(body, "最近补全：#"+strconv.FormatInt(run, 10)) || !strings.Contains(body, "已停止") {
-		t.Fatalf("last run line missing: %s", body)
-	}
-	// P2-5：最近补全摘要行必须包含跳过数。
-	if !strings.Contains(body, "· 跳过 0 · 失败 0") {
-		t.Fatalf("last run line must include skipped count: %s", body)
+	for _, want := range []string{
+		`action="/admin/matches/biographies/backfill"`,
+		`name="scope"`,
+		`value="all" selected`,
+		`value="credits"`,
+		"最近补全：#" + strconv.FormatInt(run, 10) + " · 仅演唱歌手",
+		"已停止",
+		"· 跳过 0 · 失败 0",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q after cancel", want)
+		}
 	}
 }
 
@@ -108,7 +112,7 @@ func TestArtistBiographyBackfillRoutesFlow(t *testing.T) {
 	}
 
 	rec := postAdminForm(t, handler, cookie, csrf, "/admin/matches/biographies/backfill", nil)
-	if notice := notice303Of(t, rec); !strings.Contains(notice, "歌手简介补全任务已启动") {
+	if notice := notice303Of(t, rec); !strings.Contains(notice, "人物简介补全任务已启动（全部人员）") {
 		t.Fatalf("notice=%q", notice)
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -202,8 +206,111 @@ func TestArtistBiographyBackfillRoutesFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec = postAdminForm(t, handler, cookie, csrf, "/admin/matches/biographies/backfill", nil)
-	if notice := notice303Of(t, rec); !strings.Contains(notice, "没有需要补全简介的歌手") {
+	if notice := notice303Of(t, rec); !strings.Contains(notice, "没有需要补全简介的人员") {
 		t.Fatalf("notice=%q", notice)
+	}
+}
+
+func TestArtistBiographyBackfillScopeAndAutoQueueEndpoint(t *testing.T) {
+	_, s, handler, _, cookie, csrf := rateLimitTestApp(t)
+	ctx := context.Background()
+
+	lib, err := s.LibraryByRoot(ctx, "/music")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ImportTrack(ctx, storage.ImportInput{
+		LibraryID: lib.ID, RelativePath: "credit-http/01.flac", FileSize: 100, ModifiedAtNS: 1,
+		Metadata: metadata.AudioMetadata{
+			Title: "OST Track", Album: "OST Album",
+			Artists: []string{"Artist"}, AlbumArtists: []string{"Artist"},
+			Composer: "PureCreditComposer", DiscNumber: 1, TrackNumber: 1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Page displays mutually exclusive performer + credit stats.
+	body := adminGetBody(t, handler, cookie, "/admin/matches?tab=tasks")
+	if !strings.Contains(body, "共 2 位 · 缺简介待补 2（歌手 1 缺 1 · 幕后 1 缺 1）") {
+		t.Fatalf("missing dual-scope stats in match-review page")
+	}
+
+	// Start credits-only backfill run -> Total=1 (only PureCreditComposer), Scope=credits.
+	rec := postAdminForm(t, handler, cookie, csrf, "/admin/matches/biographies/backfill", url.Values{
+		"scope": {"credits"},
+		"mode":  {"missing"},
+	})
+	if notice := notice303Of(t, rec); !strings.Contains(notice, "人物简介补全任务已启动（仅幕后人员）") {
+		t.Fatalf("credits scope notice = %q", notice)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var run storage.ArtistBiographyBackfillRun
+	for time.Now().Before(deadline) {
+		run, err = s.LatestArtistBiographyBackfillRun(ctx)
+		if err == nil && run.Status != "running" && run.Status != "queued" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if run.Status != "completed" || run.Scope != "credits" || run.Total != 1 || run.Skipped != 1 {
+		t.Fatalf("credits run = %+v err=%v", run, err)
+	}
+
+	// Auto-queue JSON endpoint: unauthenticated -> 401; authenticated -> 200 with autoQueue payload.
+	unauthReq := httptest.NewRequest(http.MethodGet, "/admin/matches/biographies/auto-queue.json", nil)
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated auto-queue.json status=%d, want 401", unauthRec.Code)
+	}
+
+	if !quietAccessLogPath("/admin/matches/biographies/auto-queue.json") {
+		t.Fatal("expected /admin/matches/biographies/auto-queue.json in quietAccessLogPath")
+	}
+
+	// Enqueue PureCreditComposer (after confirming MBID) and check JSON response reflects backlog.
+	artists, err := s.ArtistsForMatching(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var creditID int64
+	for _, a := range artists {
+		if a.Name == "PureCreditComposer" {
+			creditID = a.ID
+		}
+	}
+	if creditID == 0 {
+		t.Fatal("PureCreditComposer not found")
+	}
+	if err := s.UpsertExternalArtistProfile(ctx, creditID, storage.ExternalArtistProfile{
+		Source: "musicbrainz", ExternalID: "mbid-credit-http",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.EnqueueArtistBiographyAutoQueue(ctx, creditID, "manual_confirm"); err != nil || !ok {
+		t.Fatalf("EnqueueArtistBiographyAutoQueue: (%v, %v)", ok, err)
+	}
+
+	aqReq := httptest.NewRequest(http.MethodGet, "/admin/matches/biographies/auto-queue.json", nil)
+	aqReq.AddCookie(cookie)
+	aqRec := httptest.NewRecorder()
+	handler.ServeHTTP(aqRec, aqReq)
+	if aqRec.Code != http.StatusOK {
+		t.Fatalf("authenticated auto-queue.json status=%d", aqRec.Code)
+	}
+	var aqPayload struct {
+		AutoQueue struct {
+			Pending int `json:"pending"`
+			Running int `json:"running"`
+			Failed  int `json:"failed"`
+		} `json:"autoQueue"`
+	}
+	if err := json.Unmarshal(aqRec.Body.Bytes(), &aqPayload); err != nil {
+		t.Fatalf("decode auto-queue.json: %v (%s)", err, aqRec.Body.String())
+	}
+	if aqPayload.AutoQueue.Pending != 1 {
+		t.Fatalf("expected pending=1 in auto-queue.json, got %+v", aqPayload.AutoQueue)
 	}
 }
 

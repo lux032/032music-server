@@ -126,6 +126,7 @@ async function assertBioCardLayout(page, label) {
     const doc = document.documentElement;
     const main = document.querySelector('#app-main');
     const card = document.querySelector('.artist-bio-card');
+    const titleRow = document.querySelector('.artist-bio-title-row');
     const badge = document.querySelector('[data-bio-status-badge]');
     const actions = document.querySelector('.artist-bio-actions');
     const credits = document.querySelector('#credits');
@@ -136,6 +137,7 @@ async function assertBioCardLayout(page, label) {
       ? window.innerWidth
       : np.getBoundingClientRect().left;
     const cardRect = card ? card.getBoundingClientRect() : null;
+    const titleRowRect = titleRow ? titleRow.getBoundingClientRect() : null;
     const badgeRect = badge ? badge.getBoundingClientRect() : null;
     const actionsRect = actions ? actions.getBoundingClientRect() : null;
     const creditsRect = credits ? credits.getBoundingClientRect() : null;
@@ -144,6 +146,9 @@ async function assertBioCardLayout(page, label) {
       badgeRect.right > actionsRect.left + 1 &&
       badgeRect.top < actionsRect.bottom - 1 &&
       badgeRect.bottom > actionsRect.top + 1);
+    const titleActionsGap = (!mobile && titleRowRect && actionsRect)
+      ? (actionsRect.left - titleRowRect.right)
+      : 0;
     const cardChildOverflow = card
       ? Math.max(0, ...[...card.querySelectorAll(':scope > *, [data-bio-status-badge], [data-bio-status-time], button, a, summary')].flatMap((el) => {
           const r = el.getBoundingClientRect();
@@ -159,6 +164,8 @@ async function assertBioCardLayout(page, label) {
       viewportWidth: window.innerWidth,
       cardChildOverflow,
       badgeActionsOverlap: overlap,
+      titleActionsGap,
+      mobile,
       bioBeforeCredits: !creditsRect || (cardRect && cardRect.bottom <= creditsRect.top + 1),
     };
   });
@@ -169,6 +176,10 @@ async function assertBioCardLayout(page, label) {
   expect(metrics.cardRight, `${label}: card within viewport`).toBeLessThanOrEqual(metrics.viewportWidth + 1);
   expect(metrics.cardChildOverflow, `${label}: card children within card`).toBeLessThanOrEqual(1);
   expect(metrics.badgeActionsOverlap, `${label}: status badge overlaps action buttons`).toBe(false);
+  if (!metrics.mobile) {
+    expect(metrics.titleActionsGap, `${label}: actions not left of title`).toBeGreaterThanOrEqual(-1);
+    expect(metrics.titleActionsGap, `${label}: actions kept near title/status on wide screens`).toBeLessThanOrEqual(480);
+  }
 }
 
 test.use({ baseURL: `http://127.0.0.1:${PORT}` });
@@ -238,5 +249,82 @@ test.describe('credit biography card, search status badges, layout and returnTo'
     await page.locator('.artist-bio-actions').getByRole('button', { name: '刷新简介' }).click();
     await expect(page.locator('.toast')).toContainText('未确认 MusicBrainz 身份');
     await expect(page).toHaveURL(new RegExp(`/admin/credits/${seededIDs.never}\\?role=composer($|&)`));
+  });
+
+  test('renders /admin/matches Card 4 with dual scope stats cleanly across viewports and runs credits-only backfill', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-chromium', '独立实例仅在 desktop-chromium 项目中启动，用例内覆盖多视口');
+    test.setTimeout(120_000);
+    await login(page);
+
+    for (const viewport of [
+      { width: 1280, height: 800 },
+      { width: 1920, height: 1080 },
+      { width: 2560, height: 1440 },
+      { width: 3840, height: 2160 },
+      { width: 375, height: 760 },
+    ]) {
+      await page.setViewportSize(viewport);
+      const res = await page.goto('/admin/matches?tab=tasks');
+      expect(res.status(), `/admin/matches?tab=tasks @ ${viewport.width}`).toBe(200);
+      const card = page.locator('[data-pipeline-kind="artistBio"]');
+      await expect(card).toBeVisible();
+      await expect(card.locator('h2')).toHaveText('人物简介补全');
+      await expect(card.locator('.match-coverage p')).toContainText('共 5 位 · 缺简介待补 4（歌手 1 缺 1 · 幕后 4 缺 3）');
+      await expect(card.locator('select[name="scope"]')).toHaveValue('all');
+
+      const layout = await page.evaluate(() => {
+        const doc = document.documentElement;
+        const main = document.querySelector('#app-main');
+        const cardEl = document.querySelector('[data-pipeline-kind="artistBio"]');
+        const np = document.querySelector('#now-playing');
+        const mobile = window.innerWidth <= 900;
+        const mainRect = main ? main.getBoundingClientRect() : null;
+        const edge = mobile || document.body.classList.contains('np-collapsed') || !np
+          ? window.innerWidth
+          : np.getBoundingClientRect().left;
+        const cardRect = cardEl ? cardEl.getBoundingClientRect() : null;
+        const childOverflow = cardEl
+          ? Math.max(0, ...[...cardEl.querySelectorAll('select, button, p')].flatMap((el) => {
+              const r = el.getBoundingClientRect();
+              if (r.width === 0 && r.height === 0) return [];
+              return [r.right - cardRect.right, cardRect.left - r.left, r.bottom - cardRect.bottom, cardRect.top - r.top];
+            }))
+          : 0;
+        return {
+          overflow: doc.scrollWidth - window.innerWidth,
+          mainRightGap: mainRect ? Math.abs(mainRect.right - edge) : 999,
+          cardChildOverflow: childOverflow,
+        };
+      });
+      expect(layout.overflow, `/admin/matches @ ${viewport.width}px horizontal overflow`).toBeLessThanOrEqual(1);
+      expect(layout.mainRightGap, `/admin/matches @ ${viewport.width}px main right gap`).toBeLessThanOrEqual(1.5);
+      expect(layout.cardChildOverflow, `/admin/matches Card 4 @ ${viewport.width}px child overflow`).toBeLessThanOrEqual(1);
+    }
+
+    // Verify auto-queue JSON endpoint responds cleanly.
+    const aqRes = await page.request.get('/admin/matches/biographies/auto-queue.json');
+    expect(aqRes.status()).toBe(200);
+    const aqJson = await aqRes.json();
+    expect(aqJson.autoQueue).toBeTruthy();
+    expect(aqJson.autoQueue.pending).toBe(0);
+
+    // Select credits-only scope and launch backfill; verify 3 missing pure credit artists processed.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/admin/matches?tab=tasks');
+    const card = page.locator('[data-pipeline-kind="artistBio"]');
+    await card.locator('select[name="scope"]').selectOption('credits');
+    await card.getByRole('button', { name: '启动简介补全' }).click();
+    await expect(page.locator('.toast')).toContainText('人物简介补全任务已启动（仅幕后人员）');
+
+    await expect.poll(async () => {
+      const r = await page.request.get('/admin/matches/biographies/runs/active.json');
+      const body = await r.json();
+      return body.run;
+    }, { timeout: 15_000 }).toBeNull();
+
+    await page.goto('/admin/matches?tab=tasks');
+    await expect(page.locator('[data-pipeline-kind="artistBio"] .match-last-run')).toContainText('仅幕后人员');
+    await expect(page.locator('[data-pipeline-kind="artistBio"] .match-last-run')).toContainText('已完成');
+    await expect(page.locator('[data-pipeline-kind="artistBio"] .match-last-run')).toContainText('处理 3 / 3');
   });
 });

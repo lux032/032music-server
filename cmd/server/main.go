@@ -210,6 +210,7 @@ func run() error {
 	app.SetAIReview(aiReviewService)
 	enrichmentManager.SetInlineAIReviewer(aiReviewService.EvaluateInline)
 	enrichmentManager.WakeAutoImageQueue()
+	enrichmentManager.WakeAutoBiographyQueue()
 
 	taggingService = tagging.New(db, logger, tagging.Options{
 		AudioActive: func(ctx context.Context) bool {

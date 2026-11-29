@@ -359,3 +359,73 @@ func TestSynthesizeArtistBiographyFromWebCreditAndPerformerQueries(t *testing.T)
 		t.Fatalf("unexpected performer search query: %q", singerQuery)
 	}
 }
+
+func TestArtistBiographyAITranslateCachedForeignBioStillRuns(t *testing.T) {
+	bt := newBioTransport()
+	bt.mbBody = bioMBBody
+	bt.wikidataBody = bioWikidataBody
+	manager, artistID := bioBackfillManager(t, bt, "CachedForeignArtist")
+	ctx := context.Background()
+
+	if err := manager.store.UpsertExternalArtistProfile(ctx, artistID, storage.ExternalArtistProfile{
+		Source: "musicbrainz", ExternalID: "mbid-cached-ja",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	configureBiographyAI(t, manager, true)
+	if err := manager.store.SaveBiographySettings(ctx, storage.BiographySettings{
+		PreferredLanguages:   "zh,ja,en",
+		SourcePriority:       "wikipedia,lastfm",
+		WikipediaEnabled:     true,
+		EnglishFallback:      true,
+		CacheDays:            30,
+		TargetLanguage:       "zh-Hans",
+		AITranslateEnabled:   true,
+		AIWebFallbackEnabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// All wikipedia preferred languages and ai_web are fresh; ja has a found bio while ai_translated is absent.
+	if err := manager.store.UpsertArtistBiography(ctx, artistID, storage.ArtistBiography{Source: "wikipedia", Language: "zh", Status: "missing"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.UpsertArtistBiography(ctx, artistID, storage.ArtistBiography{Source: "wikipedia", Language: "en", Status: "missing"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.UpsertArtistBiography(ctx, artistID, storage.ArtistBiography{
+		Source: "wikipedia", Language: "ja",
+		Biography: "日本の作曲家・編曲家。数多くのアニメ・ゲーム音楽を手掛け、高い評価を得ている。",
+		PageURL:   "https://ja.wikipedia.org/wiki/CachedForeignArtist",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.UpsertArtistBiography(ctx, artistID, storage.ArtistBiography{Source: "ai_web", Language: "zh-Hans", Status: "missing"}); err != nil {
+		t.Fatal(err)
+	}
+
+	translatedCalls := 0
+	manager.SetAIChatFactory(func(storage.AISettings) (tagging.Chat, error) {
+		return fakeBioChat{fn: func(_ context.Context, _ tagging.ChatRequest) (tagging.ChatResult, error) {
+			translatedCalls++
+			return tagging.ChatResult{Content: `{"biography":"日本作曲家、编曲家，创作过多部动漫与游戏音乐作品。"}`}, nil
+		}}, nil
+	})
+
+	if err := manager.RefreshArtistBiographies(ctx, artistID, false); err != nil {
+		t.Fatalf("RefreshArtistBiographies(false) = %v, want nil", err)
+	}
+	if translatedCalls != 1 {
+		t.Fatalf("expected 1 AI translation call for cached ja bio, got %d", translatedCalls)
+	}
+	if bt.mbReqs.Load()+bt.wikidataReqs.Load()+bt.wikiReqs.Load() != 0 {
+		t.Fatalf("expected zero Wikipedia/MB requests when wikipedia cache is fresh")
+	}
+	detail, err := manager.store.ArtistDetail(ctx, artistID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.BiographySource != "ai_translated" || !strings.Contains(detail.Biography, "日本作曲家") {
+		t.Fatalf("expected ai_translated bio stored, got source=%q bio=%q", detail.BiographySource, detail.Biography)
+	}
+}

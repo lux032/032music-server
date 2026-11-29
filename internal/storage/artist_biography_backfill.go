@@ -46,12 +46,32 @@ type ArtistBiographyBackfillRun struct {
 	ID                                    int64
 	Status                                string
 	Mode                                  string
+	Scope                                 string
 	Total, Processed                      int
 	Filled, Missing, Skipped, Failed      int
 	Current, ErrorMessage                 string
 	PauseReason, WaitSource, WaitingUntil string
 	WaitTotalMS, BudgetBaselineMS         int64
 	AutoResumeCount                       int
+}
+
+// ArtistBiographyScopeCounts holds mutually exclusive biography coverage counts
+// for performers (album artists or primary vocalists, including dual-role) and
+// pure behind-the-scenes credit artists (composer/lyricist/arranger/producer
+// without performer credits).
+type ArtistBiographyScopeCounts struct {
+	PerformerTotal   int
+	PerformerMissing int
+	CreditTotal      int
+	CreditMissing    int
+}
+
+func (c ArtistBiographyScopeCounts) AllTotal() int {
+	return c.PerformerTotal + c.CreditTotal
+}
+
+func (c ArtistBiographyScopeCounts) AllMissing() int {
+	return c.PerformerMissing + c.CreditMissing
 }
 
 // MaxArtistBiographyBackfillAutoResumeRounds 与身份匹配/头像补全 run 一致：
@@ -62,6 +82,15 @@ const MaxArtistBiographyBackfillAutoResumeRounds = 3
 // 专辑歌手或曲目 primary 演唱关系；artists.artist_type 是外部元数据字段，
 // 绝不用作歌手判定。使用 EXISTS 直接命中 idx_track_artists_role(role, artist_id, track_id)。
 const artistBiographyPerformerPredicate = `(EXISTS(SELECT 1 FROM album_artists aa WHERE aa.artist_id=a.id) OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.role='primary' AND ta.artist_id=a.id))`
+
+// 幕后创作关系谓词（作曲/作词/编曲/制作人），直接命中 idx_track_artists_role。
+const artistBiographyCreditExistsPredicate = `EXISTS(SELECT 1 FROM track_artists ta WHERE ta.role IN ('composer','lyricist','arranger','producer') AND ta.artist_id=a.id)`
+
+// 纯幕后人员谓词：具有幕后创作关系且非演唱歌手，与 performer 严格互斥不重复。
+const artistBiographyCreditOnlyPredicate = `(NOT ` + artistBiographyPerformerPredicate + ` AND ` + artistBiographyCreditExistsPredicate + `)`
+
+// 全部人员谓词：演唱歌手（含歌手兼幕后）与纯幕后人员并集。
+const artistBiographyAllScopePredicate = `(` + artistBiographyPerformerPredicate + ` OR ` + artistBiographyCreditExistsPredicate + `)`
 
 // 候选缺口谓词（M4）：本行无人工简介，且本人与合并来源（同
 // ArtistBiographies 的一跳继承口径）都没有可用的 found 版本行。
@@ -111,6 +140,30 @@ func NormalizeArtistBiographyBackfillMode(mode string) string {
 		return "rescan_all"
 	default:
 		return "missing"
+	}
+}
+
+// NormalizeArtistBiographyBackfillScope 规范化简介补全人员范围：
+// performers（默认，仅演唱歌手）、credits（仅纯幕后人员）、all（全部人员：歌手 + 幕后）。
+func NormalizeArtistBiographyBackfillScope(scope string) string {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "credits":
+		return "credits"
+	case "all":
+		return "all"
+	default:
+		return "performers"
+	}
+}
+
+func artistBiographyScopePredicate(scope string) string {
+	switch NormalizeArtistBiographyBackfillScope(scope) {
+	case "credits":
+		return artistBiographyCreditOnlyPredicate
+	case "all":
+		return artistBiographyAllScopePredicate
+	default:
+		return artistBiographyPerformerPredicate
 	}
 }
 
@@ -200,16 +253,20 @@ func artistBiographyDisplayableSQL(alias string, settings BiographySettings) (st
 	return cond, args
 }
 
-const artistBiographyRetranslateCandidatesSQL = `SELECT a.id,COALESCE(a.user_display_name,a.display_name)
+var artistBiographyRetranslateCandidatesSQL = artistBiographyRetranslateCandidatesSQLForScope("performers")
+
+func artistBiographyRetranslateCandidatesSQLForScope(scope string) string {
+	return `SELECT a.id,COALESCE(a.user_display_name,a.display_name)
 	FROM artists a
 	WHERE a.merged_into_artist_id IS NULL
-		AND ` + artistBiographyPerformerPredicate + `
+		AND ` + artistBiographyScopePredicate(scope) + `
 		AND COALESCE(a.user_biography,'')=''
 		AND (
 			EXISTS(SELECT 1 FROM artist_biographies b WHERE b.artist_id=a.id AND b.status='found' AND b.source IN ('wikipedia','lastfm') AND b.biography<>'')
 			OR EXISTS(SELECT 1 FROM artists ma JOIN artist_biographies b ON b.artist_id=ma.id WHERE ma.merged_into_artist_id=a.id AND b.status='found' AND b.source IN ('wikipedia','lastfm') AND b.biography<>'')
 		)
 	ORDER BY a.id`
+}
 
 type retranslateSourceBio struct {
 	Source    string
@@ -267,17 +324,24 @@ func (s *Store) retranslateSourceBiographiesByArtistIDs(ctx context.Context, art
 	return byOwner, nil
 }
 
-// ArtistBiographyBackfillCandidatesForMode 按模式返回待处理歌手列表，始终跳过已合并与有人工简介的歌手。
+// ArtistBiographyBackfillCandidatesForMode 按模式返回待处理演唱歌手列表（向后兼容 performers 范围）。
 func (s *Store) ArtistBiographyBackfillCandidatesForMode(ctx context.Context, mode, targetLanguage string) ([]ArtistBiographyBackfillCandidate, error) {
+	return s.ArtistBiographyBackfillCandidatesForModeAndScope(ctx, mode, "performers", targetLanguage)
+}
+
+// ArtistBiographyBackfillCandidatesForModeAndScope 按模式与人员范围返回待处理艺人列表，
+// 始终跳过已合并与有人工简介的艺人。
+func (s *Store) ArtistBiographyBackfillCandidatesForModeAndScope(ctx context.Context, mode, scope, targetLanguage string) ([]ArtistBiographyBackfillCandidate, error) {
 	mode = NormalizeArtistBiographyBackfillMode(mode)
+	scope = NormalizeArtistBiographyBackfillScope(scope)
 	if mode == "missing" {
-		return s.ArtistBiographyBackfillCandidates(ctx)
+		return s.ArtistBiographyBackfillCandidatesForScope(ctx, scope)
 	}
 	var query string
 	if mode == "retranslate" {
-		query = artistBiographyRetranslateCandidatesSQL
+		query = artistBiographyRetranslateCandidatesSQLForScope(scope)
 	} else {
-		query = `SELECT a.id,COALESCE(a.user_display_name,a.display_name) FROM artists a WHERE a.merged_into_artist_id IS NULL AND ` + artistBiographyPerformerPredicate + ` AND COALESCE(a.user_biography,'')='' ORDER BY a.id`
+		query = `SELECT a.id,COALESCE(a.user_display_name,a.display_name) FROM artists a WHERE a.merged_into_artist_id IS NULL AND ` + artistBiographyScopePredicate(scope) + ` AND COALESCE(a.user_biography,'')='' ORDER BY a.id`
 	}
 	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
@@ -343,8 +407,13 @@ func (s *Store) ArtistBiographyBackfillCandidatesForMode(ctx context.Context, mo
 }
 
 func (s *Store) ArtistBiographyBackfillCandidates(ctx context.Context) ([]ArtistBiographyBackfillCandidate, error) {
+	return s.ArtistBiographyBackfillCandidatesForScope(ctx, "performers")
+}
+
+// ArtistBiographyBackfillCandidatesForScope 按指定范围返回缺失可展示简介的未合并艺人候选。
+func (s *Store) ArtistBiographyBackfillCandidatesForScope(ctx context.Context, scope string) ([]ArtistBiographyBackfillCandidate, error) {
 	cond, args := artistBiographyDisplayableSQL("a", s.biographySettingsOrDefault(ctx))
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id,COALESCE(a.user_display_name,a.display_name) FROM artists a WHERE a.merged_into_artist_id IS NULL AND `+artistBiographyPerformerPredicate+` AND COALESCE(a.user_biography,'')='' AND NOT `+cond+` ORDER BY a.id`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.id,COALESCE(a.user_display_name,a.display_name) FROM artists a WHERE a.merged_into_artist_id IS NULL AND `+artistBiographyScopePredicate(scope)+` AND COALESCE(a.user_biography,'')='' AND NOT `+cond+` ORDER BY a.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -368,23 +437,31 @@ func (s *Store) ArtistIsPerformer(ctx context.Context, id int64) (bool, error) {
 	return ok, err
 }
 
-// ArtistBiographyBackfillSubject 是单项的 DB 级实时资格审查（与候选同口径），
-// 供 worker 在任务提交前再次验证当前状态；不合格返回 sql.ErrNoRows。
+// ArtistBiographyBackfillSubject 是演唱歌手范围的单项实时资格审查（向后兼容）。
 func (s *Store) ArtistBiographyBackfillSubject(ctx context.Context, artistID int64) (ArtistBiographyBackfillCandidate, error) {
+	return s.ArtistBiographyBackfillSubjectForScope(ctx, artistID, "performers")
+}
+
+// ArtistBiographyBackfillSubjectForScope 是按指定范围的单项 DB 级实时资格审查
+// （与候选同口径），供 worker 在任务提交前再次验证当前状态；不合格返回 sql.ErrNoRows。
+func (s *Store) ArtistBiographyBackfillSubjectForScope(ctx context.Context, artistID int64, scope string) (ArtistBiographyBackfillCandidate, error) {
 	var v ArtistBiographyBackfillCandidate
 	cond, args := artistBiographyDisplayableSQL("a", s.biographySettingsOrDefault(ctx))
 	queryArgs := append([]any{artistID}, args...)
-	err := s.db.QueryRowContext(ctx, `SELECT a.id,COALESCE(a.user_display_name,a.display_name) FROM artists a WHERE a.id=? AND a.merged_into_artist_id IS NULL AND `+artistBiographyPerformerPredicate+` AND COALESCE(a.user_biography,'')='' AND NOT `+cond, queryArgs...).Scan(&v.ID, &v.Name)
+	err := s.db.QueryRowContext(ctx, `SELECT a.id,COALESCE(a.user_display_name,a.display_name) FROM artists a WHERE a.id=? AND a.merged_into_artist_id IS NULL AND `+artistBiographyScopePredicate(scope)+` AND COALESCE(a.user_biography,'')='' AND NOT `+cond, queryArgs...).Scan(&v.ID, &v.Name)
 	return v, err
 }
 
-// ArtistBiographyBackfillRetrySubject 是限流重试/断点重放的放宽复查（P2-1）：
-// 只要求仍是未合并歌手且本行无人工简介——不要求“无 found 行”。补全项在
-// 部分语言已落 found 后遭遇 429 时，重试必须能继续补剩余语言并以 filled
-// 结算，而不是被误判为 skipped_state。不合格返回 sql.ErrNoRows。
+// ArtistBiographyBackfillRetrySubject 是演唱歌手范围的放宽复查（向后兼容）。
 func (s *Store) ArtistBiographyBackfillRetrySubject(ctx context.Context, artistID int64) (ArtistBiographyBackfillCandidate, error) {
+	return s.ArtistBiographyBackfillRetrySubjectForScope(ctx, artistID, "performers")
+}
+
+// ArtistBiographyBackfillRetrySubjectForScope 是按指定范围的限流重试/断点重放放宽复查（P2-1）：
+// 只要求仍在指定范围内、未合并且本行无人工简介——不要求“无 found 行”。不合格返回 sql.ErrNoRows。
+func (s *Store) ArtistBiographyBackfillRetrySubjectForScope(ctx context.Context, artistID int64, scope string) (ArtistBiographyBackfillCandidate, error) {
 	var v ArtistBiographyBackfillCandidate
-	err := s.db.QueryRowContext(ctx, `SELECT a.id,COALESCE(a.user_display_name,a.display_name) FROM artists a WHERE a.id=? AND a.merged_into_artist_id IS NULL AND `+artistBiographyPerformerPredicate+` AND COALESCE(a.user_biography,'')=''`, artistID).Scan(&v.ID, &v.Name)
+	err := s.db.QueryRowContext(ctx, `SELECT a.id,COALESCE(a.user_display_name,a.display_name) FROM artists a WHERE a.id=? AND a.merged_into_artist_id IS NULL AND `+artistBiographyScopePredicate(scope)+` AND COALESCE(a.user_biography,'')=''`, artistID).Scan(&v.ID, &v.Name)
 	return v, err
 }
 
@@ -400,6 +477,25 @@ func (s *Store) ArtistBiographyBackfillCounts(ctx context.Context) (missing, tot
 	cond, args := artistBiographyDisplayableSQL("a", s.biographySettingsOrDefault(ctx))
 	err = s.db.QueryRowContext(ctx, `SELECT count(*),COALESCE(SUM(CASE WHEN COALESCE(a.user_biography,'')='' AND NOT `+cond+` THEN 1 ELSE 0 END),0) FROM artists a WHERE a.merged_into_artist_id IS NULL AND `+artistBiographyPerformerPredicate, args...).Scan(&total, &missing)
 	return missing, total, err
+}
+
+// ArtistBiographyBackfillCountsByScope 在单次扫描中按互斥口径统计歌手与纯幕后人员总数及缺简介数。
+func (s *Store) ArtistBiographyBackfillCountsByScope(ctx context.Context) (ArtistBiographyScopeCounts, error) {
+	var counts ArtistBiographyScopeCounts
+	cond, args := artistBiographyDisplayableSQL("a", s.biographySettingsOrDefault(ctx))
+	err := s.db.QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(CASE WHEN is_performer=1 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN is_performer=1 AND is_missing=1 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN is_performer=0 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN is_performer=0 AND is_missing=1 THEN 1 ELSE 0 END), 0)
+	FROM (
+		SELECT
+			CASE WHEN `+artistBiographyPerformerPredicate+` THEN 1 ELSE 0 END AS is_performer,
+			CASE WHEN COALESCE(a.user_biography,'')='' AND NOT `+cond+` THEN 1 ELSE 0 END AS is_missing
+		FROM artists a
+		WHERE a.merged_into_artist_id IS NULL AND `+artistBiographyAllScopePredicate+`
+	)`, args...).Scan(&counts.PerformerTotal, &counts.PerformerMissing, &counts.CreditTotal, &counts.CreditMissing)
+	return counts, err
 }
 
 // ArtistBiographyIdentity 是简介抓取的身份快照（分叉 C1）：沿合并链（含
@@ -589,14 +685,19 @@ func (s *Store) UpsertArtistBiographyForIdentityGuarded(ctx context.Context, art
 }
 
 func (s *Store) CreateArtistBiographyBackfillRun(ctx context.Context, items []ArtistBiographyBackfillCandidate) (int64, error) {
-	return s.CreateArtistBiographyBackfillRunWithMode(ctx, "missing", items)
+	return s.CreateArtistBiographyBackfillRunWithOptions(ctx, "missing", "performers", items)
 }
 
 func (s *Store) CreateArtistBiographyBackfillRunWithMode(ctx context.Context, mode string, items []ArtistBiographyBackfillCandidate) (int64, error) {
+	return s.CreateArtistBiographyBackfillRunWithOptions(ctx, mode, "performers", items)
+}
+
+func (s *Store) CreateArtistBiographyBackfillRunWithOptions(ctx context.Context, mode, scope string, items []ArtistBiographyBackfillCandidate) (int64, error) {
 	if len(items) == 0 {
 		return 0, ErrArtistBiographyBackfillState
 	}
 	mode = NormalizeArtistBiographyBackfillMode(mode)
+	scope = NormalizeArtistBiographyBackfillScope(scope)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -612,7 +713,7 @@ func (s *Store) CreateArtistBiographyBackfillRunWithMode(ctx context.Context, mo
 	if active > 0 {
 		return 0, ErrArtistBiographyBackfillState
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO artist_biography_backfill_runs(status,mode,total_items) VALUES('running',?,?)`, mode, len(items))
+	result, err := tx.ExecContext(ctx, `INSERT INTO artist_biography_backfill_runs(status,mode,scope,total_items) VALUES('running',?,?,?)`, mode, scope, len(items))
 	if err != nil {
 		return 0, err
 	}
@@ -838,7 +939,8 @@ func (s *Store) RecoverArtistBiographyBackfillRuns(ctx context.Context) (int64, 
 
 func (s *Store) DurableArtistBiographyBackfillRun(ctx context.Context, id int64) (ArtistBiographyBackfillRun, error) {
 	var r ArtistBiographyBackfillRun
-	err := s.db.QueryRowContext(ctx, `SELECT id,status,mode,total_items,processed_items,filled_items,missing_items,skipped_items,failed_items,COALESCE(current_artist,''),COALESCE(error_message,''),pause_reason,wait_source,COALESCE(waiting_until,''),wait_total_ms,budget_baseline_ms,auto_resume_count FROM artist_biography_backfill_runs WHERE id=?`, id).Scan(&r.ID, &r.Status, &r.Mode, &r.Total, &r.Processed, &r.Filled, &r.Missing, &r.Skipped, &r.Failed, &r.Current, &r.ErrorMessage, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount)
+	err := s.db.QueryRowContext(ctx, `SELECT id,status,mode,scope,total_items,processed_items,filled_items,missing_items,skipped_items,failed_items,COALESCE(current_artist,''),COALESCE(error_message,''),pause_reason,wait_source,COALESCE(waiting_until,''),wait_total_ms,budget_baseline_ms,auto_resume_count FROM artist_biography_backfill_runs WHERE id=?`, id).Scan(&r.ID, &r.Status, &r.Mode, &r.Scope, &r.Total, &r.Processed, &r.Filled, &r.Missing, &r.Skipped, &r.Failed, &r.Current, &r.ErrorMessage, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount)
+	r.Scope = NormalizeArtistBiographyBackfillScope(r.Scope)
 	return r, err
 }
 

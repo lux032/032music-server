@@ -285,13 +285,21 @@
     artistTasksRequest?.abort();
     const overview = document.querySelector('[data-artist-task-overview]');
     const autoBanner = document.querySelector('[data-auto-image-queue-banner]');
-    if ((!overview && !autoBanner) || document.hidden) return;
+    const autoBioBanner = document.querySelector('[data-auto-bio-queue-banner]');
+    if ((!overview && !autoBanner && !autoBioBanner) || document.hidden) return;
     const request = new AbortController();
     artistTasksRequest = request;
     const refresh = async () => {
-      const autoPromise = fetch('/admin/matches/images/auto-queue.json', { credentials: 'same-origin', signal: request.signal })
-        .then(r => (r.ok ? r.json() : null))
-        .catch(() => null);
+      const autoPromise = (overview || autoBanner)
+        ? fetch('/admin/matches/images/auto-queue.json', { credentials: 'same-origin', signal: request.signal })
+            .then(r => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null);
+      const autoBioPromise = (overview || autoBioBanner)
+        ? fetch('/admin/matches/biographies/auto-queue.json', { credentials: 'same-origin', signal: request.signal })
+            .then(r => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null);
       const runsPromise = overview
         ? Promise.allSettled(artistTaskSources.map(async ([url, label]) => {
             const response = await fetch(url, { credentials: 'same-origin', signal: request.signal });
@@ -304,17 +312,30 @@
             return item;
           }))
         : Promise.resolve([]);
-      const [runs, autoData] = await Promise.all([runsPromise, autoPromise]);
+      const [runs, autoData, autoBioData] = await Promise.all([runsPromise, autoPromise, autoBioPromise]);
       if (request.signal.aborted) return;
       const aq = autoData?.autoQueue;
       const aqActive = aq ? (Number(aq.pending || 0) + Number(aq.running || 0)) : 0;
       const aqSummary = aqActive > 0
         ? `新确认艺人自动补图 · 排队 ${aqActive}${aq.currentArtist ? ` · 当前：${aq.currentArtist}` : ''}${aq.processed > 0 ? ` · 本次已处理 ${aq.processed}` : ''}`
         : '';
+      const bq = autoBioData?.autoQueue;
+      const bqActive = bq ? (Number(bq.pending || 0) + Number(bq.running || 0)) : 0;
+      const bqFailed = bq ? Number(bq.failed || 0) : 0;
+      const bqSummary = bqActive > 0
+        ? `新确认艺人自动补简介 · 排队 ${bqActive}${bq.currentArtist ? ` · 当前：${bq.currentArtist}` : ''}${bq.processed > 0 ? ` · 本次已处理 ${bq.processed}` : ''}${bqFailed > 0 ? ` · 失败 ${bqFailed}` : ''}`
+        : (bqFailed > 0 ? `新确认艺人自动补简介 · ${bqFailed} 项重试失败（可在「人物简介补全」重跑或详情页手动刷新）` : '');
       if (autoBanner) {
         autoBanner.hidden = aqActive === 0;
         const txt = autoBanner.querySelector('[data-auto-image-queue-text]');
         if (txt && aqSummary) txt.textContent = aqSummary;
+      }
+      if (autoBioBanner) {
+        autoBioBanner.hidden = bqActive === 0 && bqFailed === 0;
+        const dot = autoBioBanner.querySelector('.match-pulse-dot');
+        if (dot) dot.hidden = bqActive === 0;
+        const txt = autoBioBanner.querySelector('[data-auto-bio-queue-text]');
+        if (txt && bqSummary) txt.textContent = bqSummary;
       }
       if (overview) {
         const items = runs.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
@@ -324,10 +345,16 @@
           aqItem.textContent = aqSummary;
           items.push(aqItem);
         }
+        if (bqActive > 0 || bqFailed > 0) {
+          const bqItem = document.createElement('li');
+          bqItem.className = 'chip';
+          bqItem.textContent = bqActive > 0 ? bqSummary : `新确认艺人自动补简介 · 失败 ${bqFailed}`;
+          items.push(bqItem);
+        }
         overview.querySelector('[data-artist-task-list]').replaceChildren(...items);
         overview.hidden = items.length === 0;
       }
-      artistTasksTimer = setTimeout(refresh, aqActive > 0 ? 5000 : 15000);
+      artistTasksTimer = setTimeout(refresh, (aqActive > 0 || bqActive > 0) ? 5000 : 15000);
     };
     refresh();
   }
