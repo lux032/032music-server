@@ -58,7 +58,8 @@
           </p>
           {{if ne .OwnerArtistID .TargetArtistID}}<p>原绑定歌手 {{.OwnerName}} 已合并到 {{.TargetName}}。</p>{{end}}
           <p>点击歌手名称在新标签页查看。身份相同不代表歌手相同；只有核对确为同一歌手后才合并。</p>
-          {{if .CanMerge}}
+          {{if .CanManualMerge}}
+          {{if .RequiresManualReview}}<p>文件标签身份与歌手名称未能自动核验一致（例如罗马字与原文名写法不同），因此没有自动合并；确认是同一歌手后可手动合并。</p>{{end}}
           <button type="button" data-dialog-open="identity-merge-dialog">将 {{$.Artist.Name}} 合并到 {{.TargetName}}</button>
           <dialog id="identity-merge-dialog" class="work-dialog danger-dialog">
             <form method="post" action="/admin/artists/{{$.Artist.ID}}/identity-conflict/{{.CandidateID}}/merge">

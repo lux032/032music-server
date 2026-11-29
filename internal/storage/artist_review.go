@@ -644,7 +644,9 @@ func (s *Store) attachBatchArtistIdentityConflicts(ctx context.Context, items []
 		rc.conflict.TargetArtistID = targetID
 		rc.conflict.TargetName = targetName
 		sourceName := items[pos].Artist.Name
-		rc.conflict.CanMerge = rc.manual == 0 && targetID != rc.artistID && !isCompositeWithExemptions(exempt, targetID, targetName) && !isCompositeWithExemptions(exempt, rc.artistID, sourceName)
+		rc.conflict.CanManualMerge = targetID != rc.artistID && !isCompositeWithExemptions(exempt, targetID, targetName) && !isCompositeWithExemptions(exempt, rc.artistID, sourceName)
+		rc.conflict.RequiresManualReview = rc.manual != 0
+		rc.conflict.CanMerge = rc.conflict.CanManualMerge && rc.manual == 0
 		if items[pos].Conflicts == nil {
 			items[pos].Conflicts = map[int64]ArtistIdentityConflict{}
 		}

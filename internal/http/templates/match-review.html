@@ -357,7 +357,8 @@
               {{with $conflict}}
               <div class="conflict-hint-pill match-conflict-row">
                 <p class="conflict-hint-text">⚠ 该身份已绑定至 <a href="/admin/artists/{{.TargetArtistID}}?view=profile" target="_blank" rel="noopener noreferrer">《{{.TargetName}}》</a>（点击查看目标歌手）</p>
-                {{if .CanMerge}}
+                {{if .CanManualMerge}}
+                {{if .RequiresManualReview}}<p class="conflict-hint-text">文件标签身份与歌手名称未能自动核验一致，请确认是同一歌手后再合并。</p>{{end}}
                 <div class="conflict-actions">
                   <form method="post" action="/admin/artists/{{$item.Artist.ID}}/identity-conflict/{{.CandidateID}}/merge" class="match-inline-confirm-form">
                     <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 type ArtistExternalIDConflictError struct {
@@ -39,7 +40,14 @@ func artistIdentityOwnerCheck(ctx context.Context, db artistIdentityQuerier, art
 type ArtistIdentityConflict struct {
 	CandidateID, OwnerArtistID, TargetArtistID int64
 	Source, ExternalID, OwnerName, TargetName  string
-	CanMerge                                   bool
+	// CanMerge gates automatic/AI merges: it additionally requires the
+	// candidate not to be flagged for manual review.
+	CanMerge bool
+	// CanManualMerge gates an administrator's explicit, double-confirmed
+	// merge. A manual-review flag exists precisely so a human decides, so it
+	// does not block the human; composite and self-merge guards still apply.
+	CanManualMerge       bool
+	RequiresManualReview bool
 }
 
 func artistIdentityConflict(ctx context.Context, db artistIdentityQuerier, artistID, candidateID int64) (ArtistIdentityConflict, error) {
@@ -74,7 +82,9 @@ func artistIdentityConflict(ctx context.Context, db artistIdentityQuerier, artis
 	if err != nil {
 		return v, err
 	}
-	v.CanMerge = manualOnly == 0 && !sourceMerged.Valid && v.TargetArtistID != artistID && !targetComposite && !sourceComposite
+	v.CanManualMerge = !sourceMerged.Valid && v.TargetArtistID != artistID && !targetComposite && !sourceComposite
+	v.RequiresManualReview = manualOnly != 0
+	v.CanMerge = v.CanManualMerge && manualOnly == 0
 	return v, nil
 }
 func hasRolledBackArtistMergePairTx(ctx context.Context, db artistIdentityQuerier, artistA, artistB int64) (bool, error) {
@@ -109,6 +119,11 @@ func ArtistProfileNameMatches(name string, profile ExternalArtistProfile) bool {
 			return true
 		}
 	}
+	// MusicBrainz sort names are "Family, Given" (e.g. "Yamasaki, Keisuke").
+	// The same person's romanized credit is commonly "Keisuke Yamasaki".
+	if reversed := reverseSortName(profile.SortName); reversed != "" && normalizeArtistName(reversed) == local {
+		return true
+	}
 	structured := profile.StructuredAliases
 	if len(structured) == 0 {
 		structured = parseStructuredAliasesFromRaw(profile.Raw)
@@ -119,6 +134,21 @@ func ArtistProfileNameMatches(name string, profile ExternalArtistProfile) bool {
 		}
 	}
 	return false
+}
+
+// reverseSortName turns a MusicBrainz "Family, Given" sort name into
+// "Given Family". Anything other than exactly two non-empty parts (e.g.
+// "Beatles, The" still qualifies, multi-comma names do not) yields "".
+func reverseSortName(sortName string) string {
+	parts := strings.Split(sortName, ",")
+	if len(parts) != 2 {
+		return ""
+	}
+	family, given := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	if family == "" || given == "" {
+		return ""
+	}
+	return given + " " + family
 }
 
 func (s *Store) ArtistIdentityConflict(ctx context.Context, artistID, candidateID int64) (ArtistIdentityConflict, error) {
@@ -139,7 +169,7 @@ func (s *Store) MergeArtistsForIdentityConflict(ctx context.Context, sourceID, c
 		if err != nil {
 			return err
 		}
-		if !conflict.CanMerge || expectedTargetID <= 0 || conflict.TargetArtistID != expectedTargetID {
+		if !conflict.CanManualMerge || expectedTargetID <= 0 || conflict.TargetArtistID != expectedTargetID {
 			return ErrIdentityConflictStale
 		}
 		operation, err = mergeArtistsTx(ctx, tx, sourceID, expectedTargetID)
