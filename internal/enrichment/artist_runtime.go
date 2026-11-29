@@ -134,14 +134,27 @@ func (m *Manager) executeArtistRun(ctx context.Context, runID int64) bool {
 				continue
 			}
 			if matchErr != nil {
-				if !result.AutoMatched && (errors.Is(matchErr, storage.ErrArtistRunState) || isArtistPersistenceError(matchErr)) {
+				if !result.AutoMatched && errors.Is(matchErr, storage.ErrArtistRunInputStale) {
+					// The artist was renamed or merged by someone else while this
+					// item was in flight. Its evidence is stale, but the run itself
+					// is healthy: skip this artist (the next scan re-evaluates it)
+					// instead of pausing everything as a storage error.
+					m.logger.Warn("artist changed during run item; skipped", "runId", runID, "artistId", item.ObjectID, "error", matchErr)
+					result.Outcome = "skipped"
+				} else if !result.AutoMatched && (errors.Is(matchErr, storage.ErrArtistRunState) || isArtistPersistenceError(matchErr)) {
 					m.artistRuntimeFailure(runID, matchErr)
 					return false
+				} else {
+					m.logger.Warn("artist item warning", "runId", runID, "error", matchErr)
 				}
-				m.logger.Warn("artist item warning", "runId", runID, "error", matchErr)
 			}
 			if e = m.store.CompleteArtistRunItem(ctx, checkpoint, result.Outcome); e != nil {
-				m.artistRuntimeFailure(runID, e)
+				if !errors.Is(e, storage.ErrArtistRunState) {
+					m.artistRuntimeFailure(runID, e)
+				} else if r, stateErr := m.store.DurableArtistRun(context.Background(), runID); stateErr != nil || r.Status == "running" {
+					// Claim lost while the run still reports running: stop safely.
+					m.artistRuntimeFailure(runID, e)
+				}
 				return false
 			}
 			// B+2/H1：自动匹配绑定成功后，尝试补全缺失头像和简介。

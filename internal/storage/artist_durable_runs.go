@@ -5,11 +5,19 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
 var ErrArtistRunState = errors.New("artist run state conflict")
 var ErrArtistWaitBudget = errors.New("artist run rate limit budget exhausted")
+
+// ErrArtistRunInputStale means the run claim is still valid but the artist
+// itself changed underneath the in-flight item (renamed or merged away by a
+// concurrent writer). It wraps ErrArtistRunState so existing guards still
+// refuse to apply stale evidence, while the runtime can skip just this item
+// instead of pausing the whole run as a storage error.
+var ErrArtistRunInputStale = fmt.Errorf("%w: artist input changed during run", ErrArtistRunState)
 
 type ArtistRunCheckpoint struct {
 	ExpectedName  string
@@ -80,10 +88,13 @@ func requireArtistCheckpoint(ctx context.Context, tx *sql.Tx, c *ArtistRunCheckp
 	if c.ExpectedName != "" {
 		var name string
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(user_display_name,display_name) FROM artists WHERE id=? AND merged_into_artist_id IS NULL`, artistID).Scan(&name); err != nil {
-			return ErrArtistRunState
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrArtistRunInputStale
+			}
+			return err
 		}
 		if name != c.ExpectedName {
-			return ErrArtistRunState
+			return ErrArtistRunInputStale
 		}
 	}
 
@@ -203,7 +214,12 @@ func (s *Store) CompleteArtistRunItem(ctx context.Context, c ArtistRunCheckpoint
 	if status == "completed" {
 		return nil
 	}
-	if err = requireArtistCheckpoint(ctx, tx, &c, objectID); err != nil {
+	// Completion only records the outcome; it applies no identity evidence.
+	// The run's own auto-bind may legitimately rename (MusicBrainz native
+	// name) or merge away the artist, so only the claim is re-validated here.
+	claim := c
+	claim.ExpectedName = ""
+	if err = requireArtistCheckpoint(ctx, tx, &claim, objectID); err != nil {
 		return err
 	}
 	if matched {

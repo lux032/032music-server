@@ -785,6 +785,15 @@ func (m *Manager) matchArtistWithMode(ctx context.Context, artistID int64, autom
 					effectiveID = bindRes.TargetArtistID
 					mergedInto = bindRes.TargetArtistID
 				}
+				// The bind transaction may canonicalize the display name to the
+				// MusicBrainz native name. That rename is our own committed write,
+				// so re-anchor the checkpoint; otherwise the follow-up writes for
+				// this same item would mistake it for a concurrent user rename.
+				if checkpoint != nil && bindRes.Bound {
+					if current, nameErr := m.store.ArtistForMatching(ctx, artistID); nameErr == nil {
+						checkpoint.ExpectedName = current.Name
+					}
+				}
 				// Independently corroborated sources bind through their own transaction.
 				// A secondary manual decision/conflict cannot roll back the primary;
 				// real storage errors still propagate with the persisted primary result.
