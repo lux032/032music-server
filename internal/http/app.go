@@ -64,6 +64,8 @@ type App struct {
 	// two-factor code; totpReplay stops a code from being used twice.
 	loginChallenges loginChallengeStore
 	totpReplay      totpReplayGuard
+	// totpNow is an optional test clock for TOTP verification; nil uses time.Now.
+	totpNow         func() time.Time
 	scanner         *scanner.Manager
 	enrichment      *enrichment.Manager
 	startEnrichment func(context.Context, enrichmentRunRequest) (storage.EnrichmentRun, error)

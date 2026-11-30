@@ -76,13 +76,28 @@ func TestTOTPMatchSkewFormatAndReplay(t *testing.T) {
 
 var totpSecretPattern = regexp.MustCompile(`value="([A-Z2-7 ]+)"[^>]*data-totp-secret`)
 
-func totpCodeFor(t *testing.T, secret string, offset int64) string {
+func totpCodeFor(t *testing.T, app *App, secret string, offset int64) string {
 	t.Helper()
 	key, ok := decodeTOTPSecret(secret)
 	if !ok {
 		t.Fatalf("bad secret %q", secret)
 	}
-	return totpCodeAt(key, totpStep(time.Now())+offset)
+	return totpCodeAt(key, totpStep(app.totpCurrentTime())+offset)
+}
+
+func wrongTOTPCode(t *testing.T, app *App, secret string) string {
+	t.Helper()
+	good := map[string]bool{
+		totpCodeFor(t, app, secret, -1): true,
+		totpCodeFor(t, app, secret, 0):  true,
+		totpCodeFor(t, app, secret, 1):  true,
+		totpCodeFor(t, app, secret, 2):  true,
+	}
+	wrong := "000000"
+	for good[wrong] {
+		wrong = "1" + wrong[1:]
+	}
+	return wrong
 }
 
 // enableTOTP enrolls 2FA through the security page and returns the secret.
@@ -102,10 +117,10 @@ func enableTOTP(t *testing.T, app *App, handler http.Handler, cookie *http.Cooki
 		t.Fatal("pending setup must show the secret and the QR code")
 	}
 	secret := strings.ReplaceAll(match[1], " ", "")
-	if got := securityNoticeText(t, postSecurity(t, app, handler, cookie, securityPagePath+"/totp/enable", url.Values{"code": {"000000"}})); got != securityNotices["totp_code_wrong"].Text && totpCodeFor(t, secret, 0) != "000000" {
+	if got := securityNoticeText(t, postSecurity(t, app, handler, cookie, securityPagePath+"/totp/enable", url.Values{"code": {wrongTOTPCode(t, app, secret)}})); got != securityNotices["totp_code_wrong"].Text {
 		t.Fatalf("wrong confirmation code notice = %q", got)
 	}
-	rec := postSecurity(t, app, handler, cookie, securityPagePath+"/totp/enable", url.Values{"code": {totpCodeFor(t, secret, 0)}})
+	rec := postSecurity(t, app, handler, cookie, securityPagePath+"/totp/enable", url.Values{"code": {totpCodeFor(t, app, secret, 0)}})
 	if got := securityNoticeText(t, rec); got != securityNotices["totp_enabled"].Text {
 		t.Fatalf("enable notice = %q", got)
 	}
@@ -162,6 +177,12 @@ func codeStep(handler http.Handler, challenge *http.Cookie, code string) *httpte
 
 func TestTOTPLoginFlow(t *testing.T) {
 	app, store, handler := credentialTestApp(t)
+	// Pin TOTP verification time so crossing a 30s wall-clock step boundary
+	// between enrollment and replay check can never turn the replayed step-0
+	// code into a valid step-1 code and consume the login challenge.
+	fixedNow := time.Unix(1_800_000_000, 0)
+	app.totpNow = func() time.Time { return fixedNow }
+
 	other := mustLogin(t, handler, "admin", testAdminPassword)
 	cookie := mustLogin(t, handler, "admin", testAdminPassword)
 	secret, cookie := enableTOTP(t, app, handler, cookie)
@@ -182,7 +203,7 @@ func TestTOTPLoginFlow(t *testing.T) {
 	if rec := getWithCookie(handler, totpLoginPath, nil); rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "notice=mfa_expired") {
 		t.Fatalf("code page without challenge = %d %q", rec.Code, rec.Header().Get("Location"))
 	}
-	if rec := codeStep(handler, nil, totpCodeFor(t, secret, 1)); sessionCookieFrom(rec) != nil {
+	if rec := codeStep(handler, nil, totpCodeFor(t, app, secret, 1)); sessionCookieFrom(rec) != nil {
 		t.Fatal("a code without a challenge must not log in")
 	}
 
@@ -194,10 +215,10 @@ func TestTOTPLoginFlow(t *testing.T) {
 		t.Fatalf("wrong code = %d", rec.Code)
 	}
 	// The step consumed by the enrollment cannot be replayed.
-	if rec := codeStep(handler, challenge, totpCodeFor(t, secret, 0)); rec.Code != http.StatusUnauthorized && totpStep(time.Now()) == totpStep(time.Now().Add(-time.Second)) {
+	if rec := codeStep(handler, challenge, totpCodeFor(t, app, secret, 0)); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("replayed enrollment code = %d", rec.Code)
 	}
-	code := totpCodeFor(t, secret, 1)
+	code := totpCodeFor(t, app, secret, 1)
 	rec := codeStep(handler, challenge, code)
 	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/library" {
 		t.Fatalf("correct code = %d %q", rec.Code, rec.Header().Get("Location"))
@@ -221,13 +242,12 @@ func TestTOTPLoginFlow(t *testing.T) {
 
 func TestTOTPChallengeAttemptsAndLimiter(t *testing.T) {
 	app, _, handler := credentialTestApp(t)
+	fixedNow := time.Unix(1_800_000_000, 0)
+	app.totpNow = func() time.Time { return fixedNow }
+
 	cookie := mustLogin(t, handler, "admin", testAdminPassword)
 	secret, _ := enableTOTP(t, app, handler, cookie)
-	good := map[string]bool{totpCodeFor(t, secret, -1): true, totpCodeFor(t, secret, 0): true, totpCodeFor(t, secret, 1): true, totpCodeFor(t, secret, 2): true}
-	wrong := "000000"
-	for good[wrong] {
-		wrong = "1" + wrong[1:]
-	}
+	wrong := wrongTOTPCode(t, app, secret)
 
 	// Two challenges × 5 wrong codes = 10 failures: the correct password
 	// in between must not reset the limiter.
@@ -242,7 +262,7 @@ func TestTOTPChallengeAttemptsAndLimiter(t *testing.T) {
 		if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "mfa_expired") {
 			t.Fatalf("exhausted challenge = %d %q", rec.Code, rec.Header().Get("Location"))
 		}
-		if rec := codeStep(handler, challenge, totpCodeFor(t, secret, 1)); sessionCookieFrom(rec) != nil {
+		if rec := codeStep(handler, challenge, totpCodeFor(t, app, secret, 1)); sessionCookieFrom(rec) != nil {
 			t.Fatal("an exhausted challenge must not log in")
 		}
 	}
@@ -253,19 +273,22 @@ func TestTOTPChallengeAttemptsAndLimiter(t *testing.T) {
 
 func TestTOTPDisableRequiresCodeAndResetModeClears(t *testing.T) {
 	app, store, handler := credentialTestApp(t)
+	fixedNow := time.Unix(1_800_000_000, 0)
+	app.totpNow = func() time.Time { return fixedNow }
+
 	cookie := mustLogin(t, handler, "admin", testAdminPassword)
 	secret, cookie := enableTOTP(t, app, handler, cookie)
 
 	if got := securityNoticeText(t, postSecurity(t, app, handler, cookie, securityPagePath+"/totp/disable", url.Values{"current_password": {testAdminPassword}, "code": {"abcdef"}})); got != securityNotices["totp_code_wrong"].Text {
 		t.Fatalf("wrong code notice = %q", got)
 	}
-	if got := securityNoticeText(t, postSecurity(t, app, handler, cookie, securityPagePath+"/totp/disable", url.Values{"current_password": {"wrong"}, "code": {totpCodeFor(t, secret, 1)}})); got != securityNotices["wrong_password"].Text {
+	if got := securityNoticeText(t, postSecurity(t, app, handler, cookie, securityPagePath+"/totp/disable", url.Values{"current_password": {"wrong"}, "code": {totpCodeFor(t, app, secret, 1)}})); got != securityNotices["wrong_password"].Text {
 		t.Fatalf("wrong password notice = %q", got)
 	}
-	if rec := postSecurity(t, app, handler, cookie, securityPagePath+"/totp/disable", url.Values{"csrfToken": {"bad"}, "current_password": {testAdminPassword}, "code": {totpCodeFor(t, secret, 1)}}); rec.Code != http.StatusForbidden {
+	if rec := postSecurity(t, app, handler, cookie, securityPagePath+"/totp/disable", url.Values{"csrfToken": {"bad"}, "current_password": {testAdminPassword}, "code": {totpCodeFor(t, app, secret, 1)}}); rec.Code != http.StatusForbidden {
 		t.Fatalf("disable without CSRF = %d", rec.Code)
 	}
-	rec := postSecurity(t, app, handler, cookie, securityPagePath+"/totp/disable", url.Values{"current_password": {testAdminPassword}, "code": {totpCodeFor(t, secret, 1)}})
+	rec := postSecurity(t, app, handler, cookie, securityPagePath+"/totp/disable", url.Values{"current_password": {testAdminPassword}, "code": {totpCodeFor(t, app, secret, 1)}})
 	if got := securityNoticeText(t, rec); got != securityNotices["totp_disabled"].Text {
 		t.Fatalf("disable notice = %q", got)
 	}

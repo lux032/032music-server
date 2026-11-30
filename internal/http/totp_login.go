@@ -123,6 +123,13 @@ func (s *loginChallengeStore) take(token string) bool {
 
 func (s *loginChallengeStore) discard(token string) { s.take(token) }
 
+func (a *App) totpCurrentTime() time.Time {
+	if a.totpNow != nil {
+		return a.totpNow()
+	}
+	return time.Now()
+}
+
 func (a *App) setMFACookie(w http.ResponseWriter, token string) {
 	maxAge := int(loginChallengeTTL.Seconds())
 	if token == "" {
@@ -216,7 +223,7 @@ func (a *App) handleTOTPLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, loginPath(challenge.next, "retry"), http.StatusSeeOther)
 		return
 	}
-	if !a.totpReplay.verify(challenge.totpSecret, r.PostFormValue("code"), time.Now()) {
+	if !a.totpReplay.verify(challenge.totpSecret, r.PostFormValue("code"), a.totpCurrentTime()) {
 		a.loginLimiter.recordFailureFor(r, challenge.username)
 		time.Sleep(loginFailureDelay)
 		a.logger.Warn("two-factor login rejected: wrong code", "usernameHash", loginUsernameLogID(challenge.username), "remoteAddr", r.RemoteAddr)
@@ -330,7 +337,7 @@ func (a *App) handleSecurityTOTPEnable(w http.ResponseWriter, r *http.Request) {
 		securityRedirect(w, r, "totp_setup_expired")
 		return
 	}
-	if !a.totpReplay.verify(setup.secret, r.PostFormValue("code"), time.Now()) {
+	if !a.totpReplay.verify(setup.secret, r.PostFormValue("code"), a.totpCurrentTime()) {
 		time.Sleep(loginFailureDelay)
 		securityRedirect(w, r, "totp_code_wrong")
 		return
@@ -361,7 +368,7 @@ func (a *App) handleSecurityTOTPDisable(w http.ResponseWriter, r *http.Request) 
 		securityRedirect(w, r, "totp_not_enabled")
 		return
 	}
-	if !a.totpReplay.verify(creds.totpSecret, r.PostFormValue("code"), time.Now()) {
+	if !a.totpReplay.verify(creds.totpSecret, r.PostFormValue("code"), a.totpCurrentTime()) {
 		a.loginLimiter.recordFailureFor(r, creds.username)
 		time.Sleep(loginFailureDelay)
 		a.logger.Warn("two-factor disable rejected: wrong code", "session", sessionLogID(r), "remoteAddr", r.RemoteAddr)
