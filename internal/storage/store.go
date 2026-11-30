@@ -329,21 +329,42 @@ func (s *Store) EnsureLibrary(ctx context.Context, name, rootPath string) error 
 	return nil
 }
 
+const statisticsQuerySQL = `
+	WITH vis_tracks(track_id, album_id, is_favorite) AS MATERIALIZED (
+		SELECT t.id, t.album_id, t.is_favorite
+		FROM (SELECT DISTINCT track_id FROM audio_files WHERE status='available' AND track_id IS NOT NULL) af
+		JOIN tracks t ON t.id = af.track_id
+	),
+	vis_albums(album_id, is_favorite) AS MATERIALIZED (
+		SELECT a.id, a.is_favorite
+		FROM (SELECT DISTINCT album_id FROM vis_tracks) va
+		JOIN albums a ON a.id = va.album_id
+	),
+	vis_artists(artist_id) AS (
+		SELECT aa.artist_id FROM vis_albums va JOIN album_artists aa ON aa.album_id = va.album_id
+		UNION
+		SELECT ta.artist_id FROM vis_tracks vt JOIN track_artists ta ON ta.track_id = vt.track_id
+	)
+	SELECT
+		(SELECT COUNT(*) FROM libraries),
+		(SELECT COUNT(*) FROM vis_artists vr JOIN artists ar ON ar.id = vr.artist_id WHERE ar.merged_into_artist_id IS NULL),
+		(SELECT COUNT(*) FROM vis_albums),
+		(SELECT COUNT(*) FROM vis_tracks),
+		(SELECT COUNT(*) FROM audio_files WHERE status='available'),
+		(SELECT COUNT(*) FROM scan_jobs),
+		(SELECT COUNT(*) FROM playlists),
+		(SELECT COUNT(*) FROM vis_albums WHERE is_favorite=1),
+		(SELECT COUNT(*) FROM vis_tracks WHERE is_favorite=1),
+		(SELECT COUNT(*) FROM audio_files WHERE status='missing')
+`
+
 func (s *Store) Statistics(ctx context.Context) (Statistics, error) {
 	var stats Statistics
-	err := s.db.QueryRowContext(ctx, `
-		SELECT
-			(SELECT COUNT(*) FROM libraries),
-			(SELECT COUNT(*) FROM artists ar WHERE ar.merged_into_artist_id IS NULL AND `+artistVisibleSQL("ar.id")+`),
-			(SELECT COUNT(*) FROM albums a WHERE `+albumVisibleSQL("a.id")+`),
-			(SELECT COUNT(*) FROM tracks t WHERE `+trackVisibleSQL("t.id")+`),
-			(SELECT COUNT(*) FROM audio_files WHERE status='available'),
-			(SELECT COUNT(*) FROM scan_jobs),
-			(SELECT COUNT(*) FROM playlists),
-			(SELECT COUNT(*) FROM albums a WHERE a.is_favorite=1 AND `+albumVisibleSQL("a.id")+`),
-			(SELECT COUNT(*) FROM tracks t WHERE t.is_favorite=1 AND `+trackVisibleSQL("t.id")+`),
-			(SELECT COUNT(*) FROM audio_files WHERE status='missing')
-	`).Scan(&stats.Libraries, &stats.Artists, &stats.Albums, &stats.Tracks, &stats.AudioFiles, &stats.ScanJobs, &stats.Playlists, &stats.FavoriteAlbums, &stats.FavoriteTracks, &stats.MissingFiles)
+	err := s.db.QueryRowContext(ctx, statisticsQuerySQL).Scan(
+		&stats.Libraries, &stats.Artists, &stats.Albums, &stats.Tracks,
+		&stats.AudioFiles, &stats.ScanJobs, &stats.Playlists,
+		&stats.FavoriteAlbums, &stats.FavoriteTracks, &stats.MissingFiles,
+	)
 	if err != nil {
 		return Statistics{}, fmt.Errorf("query library statistics: %w", err)
 	}

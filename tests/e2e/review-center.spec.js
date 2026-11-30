@@ -343,4 +343,258 @@ test.describe.serial('Review Center Hub (/admin/review), filter presets, relay &
     const jsErrors = consoleErrors.filter((m) => !m.includes('status of 502') && !m.includes('status of 404') && !m.includes('Failed to load resource'));
     expect(jsErrors).toEqual([]);
   });
+
+  test('batch task summary panel: idle hidden, live multi-task polling, 1280/1920/2560/3840/375 light+dark layout, stop-json and gentle completion', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-chromium', '审核中心总览 E2E 在桌面端实例运行');
+    test.setTimeout(90_000);
+
+    const consoleErrors = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => consoleErrors.push(err.message));
+
+    await page.goto('/admin/login');
+    await page.getByLabel('用户名').fill('admin');
+    await page.getByLabel('密码').fill('e2e-admin-password');
+    await page.getByRole('button', { name: /登录/ }).click();
+    await expect(page).toHaveURL(/\/admin(\/setup)?$/);
+
+    // 1) All idle on SSR: unified task panel stays hidden (zero noise) and zero legacy data-run-tasks slots.
+    await page.goto('/admin/review');
+    const panel = page.locator('[data-review-hub-tasks]');
+    await expect(panel).toBeHidden();
+    await expect(page.locator('[data-run-tasks]')).toHaveCount(0);
+
+    // 2) Mock active multi-task snapshot and trigger visibility refresh to verify live appearance.
+    const futureWait = new Date(Date.now() + 185_000).toISOString();
+    let activePhase = 'running';
+    let stopJsonCsrf = '';
+    await page.route('**/admin/review/tasks/active.json', async (route) => {
+      if (activePhase === 'running') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            runningCount: 2,
+            pausedCount: 1,
+            tasks: [
+              {
+                key: 'enrichment',
+                kind: 'enrichment',
+                id: 41,
+                title: '元数据自动增强 #41 · 全部曲库',
+                status: 'running',
+                statusLabel: '进行中',
+                processed: 12,
+                total: 40,
+                percent: 30,
+                countsText: '处理 12 / 40 · 成功 9 · 跳过 1 · 审核 2 · 失败 0',
+                current: '孤独摇滚！OST',
+                waitSource: 'bangumi',
+                waitingUntil: futureWait,
+                waitTotalMs: 120000,
+                workbenchUrl: '/admin/enrichment',
+                workbenchLabel: '增强页',
+                pauseUrl: '/admin/enrichment/runs/41/pause',
+                resumeUrl: '/admin/enrichment/runs/41/resume',
+                cancelUrl: '/admin/enrichment/runs/41/cancel',
+              },
+              {
+                key: 'artistImage',
+                kind: 'artistImage',
+                id: 19,
+                title: '头像补全任务 #19 · 全量 AI 审查与替换',
+                status: 'paused',
+                statusLabel: '已暂停',
+                processed: 25,
+                total: 50,
+                percent: 50,
+                countsText: '处理 25 / 50 · 已缓存 20 · 已保留 18 · 无地址 3 · 跳过 1 · 失败 1',
+                current: 'Aimer',
+                pauseReason: 'manual',
+                workbenchUrl: '/admin/matches?tab=avatars',
+                workbenchLabel: '待审头像',
+                pauseUrl: '/admin/matches/images/runs/19/pause',
+                resumeUrl: '/admin/matches/images/runs/19/resume',
+                cancelUrl: '/admin/matches/images/runs/19/cancel',
+              },
+              {
+                key: 'avatarSearch',
+                kind: 'avatarSearch',
+                id: 1,
+                title: '待审头像联网搜图队列',
+                status: 'running',
+                statusLabel: '进行中',
+                processed: 2,
+                total: 6,
+                percent: 33,
+                countsText: '已搜 2 / 6 · 待搜 4 · 找到 1 · 未找到 1 · 失败 0',
+                current: 'milet',
+                workbenchUrl: '/admin/matches?tab=avatars',
+                workbenchLabel: '待审头像',
+                stopJsonUrl: '/admin/matches/images/search-queue/stop',
+              },
+            ],
+            autoQueues: [
+              {
+                key: 'artistImageAuto',
+                label: '新确认艺人自动补图',
+                active: 3,
+                processed: 2,
+                failed: 0,
+                current: 'ReoNa',
+                summaryText: '新确认艺人自动补图 · 排队 3 · 当前：ReoNa · 本次已处理 2',
+                workbenchUrl: '/admin/matches?tab=avatars',
+              },
+            ],
+          }),
+        });
+      } else {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ runningCount: 0, pausedCount: 0, tasks: [], autoQueues: [] }),
+        });
+      }
+    });
+    await page.route('**/admin/matches/images/search-queue/stop', async (route) => {
+      stopJsonCsrf = route.request().headers()['x-csrf-token'] || '';
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+    });
+
+    await page.evaluate(() => {
+      window.__stayAliveMarker = 'alive';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await expect(panel).toBeVisible();
+    await expect(panel.locator('[data-summary-running]')).toHaveText('2 项进行中');
+    await expect(panel.locator('[data-summary-paused]')).toHaveText('1 项暂停');
+    await expect(panel.locator('[data-hub-task-key]')).toHaveCount(3);
+    await expect(panel.locator('[data-hub-task-key="enrichment"] [data-task-field="wait"]')).toContainText('限流 Bangumi');
+    await expect(panel.locator('[data-hub-task-key="artistImage"] [data-task-field="pauseReason"]')).toContainText('暂停原因：手动暂停');
+    await expect(panel.locator('[data-auto-queue-key="artistImageAuto"]')).toContainText('新确认艺人自动补图');
+
+    // 3) Responsive multi-viewport + light/dark verification (1280, 1920, 2560, 3840, 375).
+    for (const [width, height, expectedCols] of [
+      [1280, 800, 1],
+      [1920, 1080, 2],
+      [2560, 1280, 2],
+      [3840, 1280, 2],
+      [375, 760, 1],
+    ]) {
+      await page.setViewportSize({ width, height });
+      for (const theme of ['light', 'dark']) {
+        await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
+        const layout = await page.evaluate(() => {
+          const grid = document.querySelector('[data-review-hub-tasks-list]');
+          const main = document.querySelector('#app-main');
+          const panelEl = document.querySelector('[data-review-hub-tasks]');
+          const mainRect = main.getBoundingClientRect();
+          const panelRect = panelEl.getBoundingClientRect();
+          const css = getComputedStyle(main);
+          const innerLeft = mainRect.left + parseFloat(css.paddingLeft);
+          const innerRight = mainRect.right - parseFloat(css.paddingRight);
+          return {
+            cols: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
+            overflow: document.documentElement.scrollWidth - window.innerWidth,
+            rightEdgeGap: Math.abs(mainRect.right - window.innerWidth),
+            panelWidth: panelRect.width,
+            centerDiff: Math.abs((panelRect.left - innerLeft) - (innerRight - panelRect.right)),
+          };
+        });
+        expect(layout.cols, `task grid columns at ${width}px (${theme})`).toBe(expectedCols);
+        expect(layout.overflow, `horizontal overflow at ${width}px (${theme})`).toBeLessThanOrEqual(0);
+        if (width >= 2560) {
+          expect(layout.rightEdgeGap, `#app-main full width at ${width}px`).toBeLessThanOrEqual(1);
+          expect(layout.panelWidth, `panel wide canvas at ${width}px`).toBeGreaterThanOrEqual(1900);
+          expect(layout.centerDiff, `panel centered at ${width}px`).toBeLessThanOrEqual(2);
+        }
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // 4) Stop JSON button sends POST with X-CSRF-Token.
+    await panel.locator('[data-hub-task-key="avatarSearch"] [data-task-action="stop-json"]').click();
+    await expect.poll(() => stopJsonCsrf.length).toBeGreaterThan(0);
+
+    // 5) When tasks finish, cards mark done in-place with "刷新统计" and do NOT force full reload.
+    activePhase = 'done';
+    await expect(panel.locator('[data-hub-task-key="enrichment"]')).toHaveClass(/is-done/);
+    await expect(panel.locator('[data-hub-task-key="enrichment"] [data-task-field="status"]')).toHaveText('已结束');
+    await expect(panel.locator('[data-hub-task-key="enrichment"] .review-hub-task-done-row button')).toHaveText('刷新统计');
+    await expect(panel.locator('[data-review-hub-auto-queues]')).toBeHidden();
+    expect(await page.evaluate(() => window.__stayAliveMarker)).toBe('alive');
+
+    await page.unroute('**/admin/review/tasks/active.json');
+    await page.unroute('**/admin/matches/images/search-queue/stop');
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('dashboard PJAX entry avoids 4-way status burst, idles calmly, and holds wide/mobile layout', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-chromium', '控制台轮询与布局回归在桌面端实例运行');
+    test.setTimeout(60_000);
+
+    await page.goto('/admin/login');
+    await page.getByLabel('用户名').fill('admin');
+    await page.getByLabel('密码').fill('e2e-admin-password');
+    await page.getByRole('button', { name: /登录/ }).click();
+    await expect(page).toHaveURL(/\/admin(\/setup)?$/);
+
+    // Start from /admin/review so sidebar scan status is already hydrated.
+    await page.goto('/admin/review');
+    await expect.poll(async () => page.locator('#sidebar-scan').getAttribute('data-scan-state')).not.toBe('loading');
+    await page.evaluate(() => { window.__pjaxDashMarker = 'alive'; });
+
+    const polled = [];
+    const watchedPaths = new Set([
+      '/admin/status',
+      '/admin/audio-analysis/status',
+      '/admin/ai-tagging/status',
+      '/admin/loudness/status',
+    ]);
+    page.on('request', (req) => {
+      try {
+        const p = new URL(req.url()).pathname;
+        if (watchedPaths.has(p)) polled.push(p);
+      } catch (_) { /* ignore */ }
+    });
+
+    // Navigate via PJAX into /admin and wait 3.5s: neither immediate 4-way burst nor old 1.5s idle /admin/status poll may fire.
+    await page.locator('#sidebar-admin-items a[href="/admin"]').click();
+    await expect(page).toHaveURL(/\/admin$/);
+    expect(await page.evaluate(() => window.__pjaxDashMarker)).toBe('alive');
+    await expect(page.locator('#scan-title')).toHaveAttribute('data-scan-status', /.+/);
+    await page.waitForTimeout(3500);
+    expect(polled, 'idle PJAX navigation into /admin must not trigger immediate status burst or 1.5s polling').toEqual([]);
+
+    // Verify /admin dashboard geometry across 1280/1920/2560/3840 and 375 in light & dark themes.
+    for (const [width, height] of [
+      [1280, 800],
+      [1920, 1080],
+      [2560, 1280],
+      [3840, 1280],
+      [375, 760],
+    ]) {
+      await page.setViewportSize({ width, height });
+      for (const theme of ['light', 'dark']) {
+        await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
+        const metrics = await page.evaluate(() => {
+          const main = document.querySelector('#app-main');
+          const rect = main.getBoundingClientRect();
+          const mobile = window.innerWidth <= 900;
+          const edge = mobile || document.body.classList.contains('np-collapsed')
+            ? window.innerWidth
+            : document.querySelector('#now-playing').getBoundingClientRect().left;
+          return {
+            overflow: document.documentElement.scrollWidth - window.innerWidth,
+            gap: Math.abs(rect.right - edge),
+          };
+        });
+        expect(metrics.overflow, `dashboard overflow at ${width}px (${theme})`).toBeLessThanOrEqual(0);
+        expect(metrics.gap, `dashboard right-edge gap at ${width}px (${theme})`).toBeLessThanOrEqual(1);
+      }
+    }
+  });
 });

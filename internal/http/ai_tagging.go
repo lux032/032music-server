@@ -353,6 +353,7 @@ func (a *App) handleSaveAITagging(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.aiTagging != nil {
+		a.aiTagging.InvalidateStats()
 		a.aiTagging.Wake()
 	}
 	switch {
@@ -466,6 +467,7 @@ func (a *App) handleAITaggingRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.aiTagging != nil {
+		a.aiTagging.InvalidateStats()
 		a.aiTagging.Wake()
 	}
 	redirectWithNotice(w, r, aiTaggingPath, "已清除 "+strconv.FormatInt(n, 10)+" 条失败记录，稍后重新打标")
@@ -810,6 +812,7 @@ func (a *App) handleRetagTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a.aiTagging != nil {
+		a.aiTagging.InvalidateStats()
 		a.aiTagging.Wake()
 	}
 	st, _ := a.store.AISettings(r.Context())

@@ -114,8 +114,9 @@ func (a *App) handleArtistAliasAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid CSRF token", 403)
 		return
 	}
+	returnTo := safeAdminReturnTo(r.FormValue("returnTo"), artistAliasPath)
 	if a.artistAliases == nil {
-		redirectWithNotice(w, r, artistAliasPath, "中文别名补全服务不可用")
+		redirectWithNotice(w, r, returnTo, "中文别名补全服务不可用")
 		return
 	}
 	st, e := a.store.ArtistAliasSettings(r.Context())
@@ -155,21 +156,21 @@ func (a *App) handleArtistAliasAction(w http.ResponseWriter, r *http.Request) {
 	case "backfill":
 		n, err := a.artistAliases.Backfill(r.Context())
 		if err != nil {
-			redirectWithNotice(w, r, artistAliasPath, err.Error())
+			redirectWithNotice(w, r, returnTo, err.Error())
 			return
 		}
-		redirectWithNotice(w, r, artistAliasPath, fmt.Sprintf("已加入 %d 位存量歌手；已排队的歌手不会重复加入", n))
+		redirectWithNotice(w, r, returnTo, fmt.Sprintf("已加入 %d 位存量歌手；已排队的歌手不会重复加入", n))
 		return
 	default:
 		http.NotFound(w, r)
 		return
 	}
 	if e = a.store.SaveArtistAliasSettings(r.Context(), st); e != nil {
-		redirectWithNotice(w, r, artistAliasPath, e.Error())
+		redirectWithNotice(w, r, returnTo, e.Error())
 		return
 	}
 	a.artistAliases.Interrupt()
-	redirectWithNotice(w, r, artistAliasPath, notice)
+	redirectWithNotice(w, r, returnTo, notice)
 }
 func (a *App) handleArtistAliasReview(w http.ResponseWriter, r *http.Request) {
 	if !a.validCSRF(r) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -319,7 +320,56 @@ func (a *App) handleArtistImageCandidatePreview(w http.ResponseWriter, r *http.R
 		http.Error(w, "任务服务不可用", http.StatusServiceUnavailable)
 		return
 	}
-	data, mimeType, err := a.enrichment.ArtistImageCandidatePreview(r.Context(), parseInt64(r.PathValue("id")))
+	id := parseInt64(r.PathValue("id"))
+	const cacheControl = "private, max-age=300"
+	if r.URL.Query().Get("cachedOnly") == "1" {
+		if size, sizeErr := thumbnailSize(r); sizeErr == nil && size > 0 && a.thumbnails != nil {
+			path, mimeType, pathErr := a.enrichment.ArtistImageCandidatePreviewCachedPath(r.Context(), id)
+			if errors.Is(pathErr, sql.ErrNoRows) {
+				http.NotFound(w, r)
+				return
+			}
+			if pathErr == nil && path != "" {
+				file, openErr := os.Open(path)
+				if openErr == nil {
+					defer file.Close()
+					if info, statErr := file.Stat(); statErr == nil && !info.IsDir() {
+						cc := cacheControl
+						switch a.serveThumbnail(w, r, file, info, "artist-candidate-preview", id, size, cc) {
+						case thumbnailServed:
+							return
+						case thumbnailFallbackNoCache:
+							cc = "no-cache"
+						}
+						if _, seekErr := file.Seek(0, 0); seekErr == nil {
+							w.Header().Set("Cache-Control", cc)
+							if mimeType != "" {
+								w.Header().Set("Content-Type", mimeType)
+							}
+							w.Header().Set("X-Content-Type-Options", "nosniff")
+							http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+							return
+						}
+					}
+				}
+			}
+		}
+		data, mimeType, err := a.enrichment.ArtistImageCandidatePreviewCachedOnly(r.Context(), id)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "候选头像预览暂不可用", http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Cache-Control", cacheControl)
+		w.Header().Set("Content-Type", mimeType)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write(data)
+		return
+	}
+	data, mimeType, err := a.enrichment.ArtistImageCandidatePreview(r.Context(), id)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
@@ -328,7 +378,7 @@ func (a *App) handleArtistImageCandidatePreview(w http.ResponseWriter, r *http.R
 		http.Error(w, "候选头像预览暂不可用", http.StatusBadGateway)
 		return
 	}
-	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("Cache-Control", cacheControl)
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(data)

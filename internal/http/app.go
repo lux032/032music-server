@@ -111,6 +111,8 @@ type App struct {
 	// lyricsBackground tracks online lookups started for tracks that already
 	// returned unsynced local lyrics (waited for on shutdown).
 	lyricsBackground sync.WaitGroup
+	// statsCache caches Store.Statistics() across dashboard and status polls.
+	statsCache statsCacheState
 }
 
 // SetLastFM attaches the Last.fm scrobbling service.
@@ -880,6 +882,7 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("GET /admin/matches/biographies/auto-queue.json", a.requireAdminJSON(http.HandlerFunc(a.handleArtistBiographyAutoQueueStatus)))
 
 	mux.Handle("GET /admin/review", a.requireAdmin(http.HandlerFunc(a.handleReviewHub)))
+	mux.Handle("GET /admin/review/tasks/active.json", a.requireAdminJSON(http.HandlerFunc(a.handleReviewHubActiveTasks)))
 	mux.Handle("GET /admin/matches", a.requireAdmin(http.HandlerFunc(a.handleMatchReview)))
 	mux.Handle("GET /admin/work-review", a.requireAdmin(http.HandlerFunc(a.handleAdminWorkReview)))
 	mux.Handle("POST /admin/work-review/batch", a.requireAdmin(http.HandlerFunc(a.handleAdminWorkReviewBatch)))
@@ -976,7 +979,7 @@ func (a *App) Handler() http.Handler {
 	root.Handle("/api/v1", http.HandlerFunc(http.NotFound))
 	root.Handle("/", mux)
 
-	return a.recoverPanic(a.securityHeaders(a.logRequests(a.gzipResponse(root))))
+	return a.recoverPanic(a.securityHeaders(a.logRequests(a.invalidateStatsOnWrite(a.gzipResponse(root)))))
 }
 
 func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -989,7 +992,7 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
-	stats, err := a.store.Statistics(r.Context())
+	stats, err := a.cachedStatistics(r.Context(), "")
 	if err != nil {
 		a.logger.Error("query status statistics", "error", err)
 		writeAPIError(w, http.StatusInternalServerError, "statistics_unavailable", "Statistics are currently unavailable.")
@@ -1126,7 +1129,8 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session, _ := a.sessions.get(r)
-	stats, err := a.store.Statistics(r.Context())
+	scan := latestScan(a.store, r)
+	stats, err := a.cachedStatistics(r.Context(), scanCacheKey(scan))
 	if err != nil {
 		a.logger.Error("query dashboard statistics", "error", err)
 		http.Error(w, "dashboard unavailable", http.StatusInternalServerError)
@@ -1165,7 +1169,7 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		LibraryName:      a.config.LibraryName,
 		MusicDirectory:   a.config.MusicDirectory,
 		Statistics:       stats,
-		Scan:             latestScan(a.store, r),
+		Scan:             scan,
 		LibraryWatch:     a.libraryWatchView(r.Context()),
 		PurgeMissing:     a.purgeMissingView(r.Context()),
 		AlbumRules:       a.albumRulesSummary(r.Context()),
@@ -1313,6 +1317,7 @@ func (a *App) requireAdmin(next http.Handler) http.Handler {
 // (which fetch would otherwise follow into an HTML page).
 func (a *App) requireAdminJSON(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if _, ok := a.sessions.get(r); !ok {
 			writeAPIError(w, http.StatusUnauthorized, "unauthorized", "Admin session required.")
 			return
@@ -1444,7 +1449,7 @@ func (a *App) logRequests(next http.Handler) http.Handler {
 // quietAccessLogPath keeps high-frequency asset, artwork and polling
 // requests out of the Info log so real events stay visible.
 func quietAccessLogPath(path string) bool {
-	if strings.HasPrefix(path, "/admin/assets/") || strings.HasPrefix(path, "/api/v1/artwork/") || path == "/admin/status" || path == "/api/v1/health" || path == "/api/v1/playback/events" || path == "/admin/matches/runs/active.json" || path == "/admin/matches/images/runs/active.json" || path == "/admin/matches/images/search-queue.json" || path == "/admin/matches/images/auto-queue.json" || path == "/admin/matches/biographies/runs/active.json" || path == "/admin/matches/biographies/auto-queue.json" || path == "/admin/enrichment/runs/active.json" || path == "/admin/ai-review/runs/active.json" {
+	if strings.HasPrefix(path, "/admin/assets/") || strings.HasPrefix(path, "/api/v1/artwork/") || path == "/admin/status" || path == "/api/v1/health" || path == "/api/v1/playback/events" || path == "/admin/review/tasks/active.json" || path == "/admin/matches/runs/active.json" || path == "/admin/matches/images/runs/active.json" || path == "/admin/matches/images/search-queue.json" || path == "/admin/matches/images/auto-queue.json" || path == "/admin/matches/biographies/runs/active.json" || path == "/admin/matches/biographies/auto-queue.json" || path == "/admin/enrichment/runs/active.json" || path == "/admin/ai-review/runs/active.json" {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/v1/playlists/") && strings.HasSuffix(path, "/artwork") {

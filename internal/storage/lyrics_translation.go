@@ -137,6 +137,14 @@ type LyricsTranslationFilter struct {
 	Offset   int
 }
 
+// CountLyricsTranslations returns the total number of cached lyrics translations
+// without joining tracks/albums or sorting rows.
+func (s *Store) CountLyricsTranslations(ctx context.Context) (int64, error) {
+	var total int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM lyrics_translations`).Scan(&total)
+	return total, err
+}
+
 // ListLyricsTranslations 按更新时间倒序列出翻译，并返回符合条件的总数。
 func (s *Store) ListLyricsTranslations(ctx context.Context, f LyricsTranslationFilter) ([]LyricsTranslation, int64, error) {
 	where := []string{"1 = 1"}

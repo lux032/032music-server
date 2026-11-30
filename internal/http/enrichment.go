@@ -816,7 +816,7 @@ func (a *App) handleAdminStartEnrichment(w http.ResponseWriter, r *http.Request)
 		} else {
 			a.logger.Error("start enrichment run", "error", err)
 		}
-		redirectWithNotice(w, r, "/admin/enrichment", message)
+		redirectWithNotice(w, r, safeAdminReturnTo(r.FormValue("returnTo"), "/admin/enrichment"), message)
 		return
 	}
 	redirectWithNotice(w, r, "/admin/enrichment", "元数据增强任务已启动")
@@ -836,7 +836,7 @@ func (a *App) handleAdminCancelEnrichment(w http.ResponseWriter, r *http.Request
 		a.logger.Error("cancel enrichment run", "error", err)
 		message = "停止任务失败，请稍后重试"
 	}
-	redirectWithNotice(w, r, "/admin/enrichment", message)
+	redirectWithNotice(w, r, safeAdminReturnTo(r.FormValue("returnTo"), "/admin/enrichment"), message)
 }
 
 func (a *App) handleAdminWorkCandidatesRejectAll(w http.ResponseWriter, r *http.Request) {
@@ -894,7 +894,7 @@ func (a *App) handleAdminArtistRelationDecision(w http.ResponseWriter, r *http.R
 	if err != nil {
 		message = err.Error()
 	}
-	redirectWithNotice(w, r, "/admin/enrichment", message)
+	redirectWithNotice(w, r, safeAdminReturnTo(r.FormValue("returnTo"), "/admin/enrichment"), message)
 }
 
 // runsPageNumber parses the 1-based ?runsPage= history pagination parameter.

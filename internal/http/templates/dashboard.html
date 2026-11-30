@@ -69,7 +69,7 @@
         <div class="card-head">
           <div>
             <p class="card-kicker kicker">曲库扫描引擎</p>
-            <h2 id="scan-title">扫描状态：{{scanStatusLabel .Scan.Status}}</h2>
+            <h2 id="scan-title" data-scan-status="{{.Scan.Status}}">扫描状态：{{scanStatusLabel .Scan.Status}}</h2>
             <small id="scan-last-updated" class="muted">最后更新：--:--:--</small>
           </div>
           <div class="scan-actions">

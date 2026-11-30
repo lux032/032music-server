@@ -47,6 +47,7 @@ func (a *App) handleMergeAlbums(w http.ResponseWriter, r *http.Request) {
 		a.albumBulkFailed(w, r, back, "merge albums", err)
 		return
 	}
+	a.markPipelineStatsDirty()
 	a.logger.Info("albums merged", "target", ids[0], "sources", ids[1:])
 	redirectWithNotice(w, r, a.albumBulkReturn(r.Context(), back), "已将 "+strconv.Itoa(merged)+" 张专辑合并到《"+title+"》")
 }
@@ -69,6 +70,7 @@ func (a *App) handleDeleteAlbums(w http.ResponseWriter, r *http.Request) {
 		a.albumBulkFailed(w, r, back, "delete albums", err)
 		return
 	}
+	a.markPipelineStatsDirty()
 	a.logger.Info("albums deleted", "albums", ids)
 	redirectWithNotice(w, r, a.albumBulkReturn(r.Context(), back), "已从曲库删除 "+strconv.Itoa(deleted)+" 张专辑")
 }

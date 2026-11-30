@@ -160,6 +160,9 @@ func (a *App) handlePurgeMissingFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	// 删除专辑会级联清除自定义封面记录，顺带回收不再被引用的图片文件。
 	a.gcCustomImages(r.Context())
+	if result.Files > 0 {
+		a.markPipelineStatsDirty()
+	}
 	if result.Files == 0 {
 		redirectWithNotice(w, r, missingFilesPath, "没有可删除的缺失文件（可能已重新出现或已被清理）")
 		return

@@ -965,12 +965,12 @@ func (a *App) renderLibrary(w http.ResponseWriter, data libraryPageData, err err
 }
 
 func (a *App) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
-	stats, err := a.store.Statistics(r.Context())
+	job := latestScan(a.store, r)
+	stats, err := a.cachedStatistics(r.Context(), scanCacheKey(job))
 	if err != nil {
 		writeAPIError(w, 500, "statistics_unavailable", err.Error())
 		return
 	}
-	job := latestScan(a.store, r)
 	writeJSON(w, 200, map[string]any{"statistics": stats, "scan": job})
 }
 func latestScan(store *storage.Store, r *http.Request) storage.ScanJob {

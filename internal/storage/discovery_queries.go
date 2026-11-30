@@ -186,6 +186,63 @@ func (s *Store) CountAcquisitionTasks(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// DiscoveryReviewCounts returns lightweight counts for the Review Center's
+// Ring 2 ("待确认对应" and "可能已有") with exact semantic parity to ListDiscovery,
+// without hydrating full candidate lists, display metadata, or evidence JSON.
+func (s *Store) DiscoveryReviewCounts(c context.Context) (mappingCount, possibleCount int, err error) {
+	if err = s.IdentityReady(c); err != nil {
+		return 0, 0, err
+	}
+	if err = s.db.QueryRowContext(c, `SELECT COUNT(DISTINCT pm.rgid)
+		FROM discovery_possible_matches pm
+		JOIN discovery_candidates d ON d.rgid = pm.rgid
+		JOIN discovery_release_groups r ON r.rgid = d.rgid
+		JOIN albums a ON a.id = pm.album_id
+		WHERE `+albumVisibleSQL("a.id")+`
+		  AND NOT EXISTS(SELECT 1 FROM discovery_match_rejections rej WHERE rej.rgid = pm.rgid AND rej.album_id = pm.album_id)
+		  AND NOT EXISTS(SELECT 1 FROM album_release_groups g WHERE g.rgid = d.rgid AND g.status = 'resolved')
+		  AND NOT EXISTS(SELECT 1 FROM acquisition_tasks t WHERE t.rgid = d.rgid AND t.state IN (`+AcquisitionActiveStates+`))
+		  AND NOT EXISTS(SELECT 1 FROM release_group_decisions dec WHERE dec.rgid = d.rgid)
+		  AND (
+			COALESCE(d.bangumi_subject_id, 0) = 0
+			OR EXISTS(
+				SELECT 1 FROM discovery_bangumi_mappings dm
+				JOIN discovery_bangumi_music db ON db.subject_id = dm.subject_id
+				WHERE dm.subject_id = d.bangumi_subject_id AND dm.rgid = d.rgid
+			)
+		  )
+		  AND (
+			d.seed_kind <> 'work'
+			OR EXISTS(
+				SELECT 1 FROM discovery_bangumi_mappings dm
+				WHERE dm.subject_id = d.bangumi_subject_id
+				  AND dm.rgid = d.rgid
+				  AND dm.status IN ('auto', 'confirmed')
+				  AND NOT EXISTS(
+					SELECT 1 FROM discovery_bangumi_mappings mc
+					WHERE mc.subject_id = dm.subject_id AND mc.status = 'confirmed' AND mc.rgid <> dm.rgid
+				  )
+			)
+		  )`).Scan(&possibleCount); err != nil {
+		return 0, 0, err
+	}
+
+	if err = s.db.QueryRowContext(c, `SELECT COUNT(DISTINCT m.subject_id)
+		FROM discovery_bangumi_mappings m
+		JOIN discovery_release_groups r ON r.rgid = m.rgid
+		JOIN discovery_work_music wm ON wm.subject_id = m.subject_id
+		JOIN discovery_bangumi_music b ON b.subject_id = m.subject_id
+		WHERE m.status = 'suggested'
+		  AND NOT EXISTS(SELECT 1 FROM discovery_bangumi_mappings x WHERE x.subject_id = m.subject_id AND x.status = 'confirmed' AND x.rgid <> m.rgid)
+		  AND NOT EXISTS(SELECT 1 FROM album_subject_candidates ac WHERE ac.status = 'confirmed' AND ac.external_id = CAST(m.subject_id AS TEXT) AND `+albumVisibleSQL("ac.album_id")+`)
+		  AND NOT EXISTS(SELECT 1 FROM album_release_groups g WHERE g.rgid = m.rgid AND g.status = 'resolved')
+		  AND NOT EXISTS(SELECT 1 FROM acquisition_tasks t WHERE t.rgid = m.rgid AND t.state IN (`+AcquisitionActiveStates+`))
+		  AND NOT EXISTS(SELECT 1 FROM release_group_decisions dec WHERE dec.rgid = m.rgid)`).Scan(&mappingCount); err != nil {
+		return 0, 0, err
+	}
+	return mappingCount, possibleCount, nil
+}
+
 func (s *Store) ListDiscovery(c context.Context, tab, source string, limit, offset int) ([]DiscoveryItem, DiscoveryCounts, error) {
 	var counts DiscoveryCounts
 	if e := s.IdentityReady(c); e != nil {

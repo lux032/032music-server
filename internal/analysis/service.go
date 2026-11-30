@@ -37,7 +37,9 @@ const (
 	DefaultCalibrationTarget = 300
 	DefaultMinCalibration    = 40
 	healthTTL                = time.Minute
-	statsTTL                 = 3 * time.Second
+	statsActiveTTL           = 5 * time.Second
+	statsIdleTTL             = 45 * time.Second
+	statsRefreshTimeout      = 30 * time.Second
 	backfillBatch            = 500
 	fitRetryDelay            = time.Hour
 )
@@ -101,6 +103,14 @@ type Snapshot struct {
 	Processed      int64                         `json:"processedSinceStart"`
 }
 
+type analysisStatsFlight struct {
+	done chan struct{}
+	key  string
+	gen  uint64
+	val  storage.AudioAnalysisStats
+	err  error
+}
+
 // Service is the background worker. One analysis runs at a time.
 type Service struct {
 	store  *storage.Store
@@ -109,25 +119,31 @@ type Service struct {
 	wake   chan struct{}
 	wg     sync.WaitGroup
 
-	mu          sync.Mutex
-	state       State
-	detail      string
-	current     *Current
-	health      *Health
-	healthAt    time.Time
-	healthFails int
-	version     string
-	lastErr     string
-	lastErrAt   time.Time
-	labelsSaved map[string]bool
-	fitRetryAt  time.Time
-	processed   int64
-	avgMs       float64
-	statsCache  *storage.AudioAnalysisStats
-	statsKey    string
-	statsAt     time.Time
-	eligible    int64
-	eligibleAt  time.Time
+	mu                sync.Mutex
+	state             State
+	detail            string
+	current           *Current
+	health            *Health
+	healthAt          time.Time
+	healthFails       int
+	version           string
+	lastErr           string
+	lastErrAt         time.Time
+	labelsSaved       map[string]bool
+	fitRetryAt        time.Time
+	processed         int64
+	avgMs             float64
+	statsCache        *storage.AudioAnalysisStats
+	statsKey          string
+	statsAt           time.Time
+	statsDirty        bool
+	statsForceRefresh bool
+	statsDirtyGen     uint64
+	statsFlight       *analysisStatsFlight
+	statsClosed       bool
+	lifeCtx           context.Context
+	eligible          int64
+	eligibleAt        time.Time
 }
 
 // New creates the service; call Start to run it.
@@ -162,6 +178,10 @@ func (s *Service) Configured() bool { return s.opts.Client != nil }
 
 // Start runs the worker until ctx is cancelled.
 func (s *Service) Start(ctx context.Context) {
+	s.mu.Lock()
+	s.lifeCtx = ctx
+	s.statsClosed = false
+	s.mu.Unlock()
 	if v, err := s.store.LatestAudioAnalysisVersion(ctx); err == nil {
 		s.mu.Lock()
 		s.version = v
@@ -174,11 +194,26 @@ func (s *Service) Start(ctx context.Context) {
 	}()
 }
 
-// Wait blocks until the worker has stopped.
-func (s *Service) Wait() { s.wg.Wait() }
+// Wait blocks until the worker and any in-flight background stats refreshes have stopped.
+func (s *Service) Wait() {
+	s.mu.Lock()
+	s.statsClosed = true
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+// MarkStatsDirty flags the cached stats snapshot for asynchronous refresh without
+// evicting the existing value, so callers never block waiting for a full recount.
+func (s *Service) MarkStatsDirty() {
+	s.mu.Lock()
+	s.statsDirty = true
+	s.statsDirtyGen++
+	s.mu.Unlock()
+}
 
 // Wake asks the worker to re-evaluate now (settings changed, scan finished).
 func (s *Service) Wake() {
+	s.MarkStatsDirty()
 	select {
 	case s.wake <- struct{}{}:
 	default:
@@ -542,7 +577,8 @@ func (s *Service) analyze(ctx context.Context, c storage.AudioAnalysisCandidate,
 			s.avgMs = 0.9*s.avgMs + 0.1*float64(f.AnalyzeMs)
 		}
 	}
-	s.statsAt = time.Time{}
+	s.statsDirty = true
+	s.statsDirtyGen++
 	s.mu.Unlock()
 	return 0
 }
@@ -586,10 +622,11 @@ func (s *Service) handleAnalyzeError(ctx context.Context, c storage.AudioAnalysi
 func (s *Service) recordFailure(ctx context.Context, c storage.AudioAnalysisCandidate, version string, err error, permanent bool) {
 	s.mu.Lock()
 	s.lastErr, s.lastErrAt = fmt.Sprintf("%s：%v", c.RelativePath, err), s.opts.Now()
-	s.statsAt = time.Time{}
 	s.mu.Unlock()
 	if rerr := s.store.RecordAudioAnalysisFailure(ctx, c, version, err.Error(), permanent, s.opts.Now()); rerr != nil {
 		s.logger.Error("record analysis failure", "trackId", c.TrackID, "error", rerr)
+	} else {
+		s.MarkStatsDirty()
 	}
 	s.logger.Warn("track analysis failed", "trackId", c.TrackID, "path", c.RelativePath, "permanent", permanent, "error", err)
 }
@@ -658,7 +695,6 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 		snap.LastErrorAt = &at
 	}
 	avgMs := s.avgMs
-	cached, key, at := s.statsCache, s.statsKey, s.statsAt
 	s.mu.Unlock()
 	// The worker only refreshes its state on the next step; reflect settings changes immediately.
 	switch {
@@ -672,17 +708,10 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	if snap.Version == "" {
 		return snap, nil
 	}
-	now := s.opts.Now()
-	stats := cached
-	if stats == nil || key != snap.Version || now.Sub(at) > statsTTL {
-		value, err := s.store.AudioAnalysisStats(ctx, snap.Version, now)
-		if err != nil {
-			return snap, err
-		}
-		stats = &value
-		s.mu.Lock()
-		s.statsCache, s.statsKey, s.statsAt = stats, snap.Version, now
-		s.mu.Unlock()
+	active := snap.Current != nil || snap.State == StateRunning || snap.State == StateCalibrating || snap.State == StateFitting
+	stats, err := s.cachedStats(ctx, snap.Version, active)
+	if err != nil {
+		return snap, err
 	}
 	snap.Stats = stats
 	snap.Pending = max(stats.Eligible-stats.Analyzed-stats.PermanentFailures, 0)
@@ -703,12 +732,140 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	return snap, nil
 }
 
+func (s *Service) cachedStats(ctx context.Context, version string, active bool) (*storage.AudioAnalysisStats, error) {
+	ttl := statsIdleTTL
+	if active {
+		ttl = statsActiveTTL
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		now := s.opts.Now()
+		s.mu.Lock()
+		asyncAllowed := s.lifeCtx != nil && !s.statsClosed && s.lifeCtx.Err() == nil
+		haveCached := s.statsCache != nil && s.statsKey == version
+		if haveCached && !s.statsForceRefresh && !s.statsAt.IsZero() {
+			age := now.Sub(s.statsAt)
+			if (!s.statsDirty && age <= ttl) || (asyncAllowed && active && s.statsDirty && age < statsActiveTTL) {
+				cp := *s.statsCache
+				s.mu.Unlock()
+				return &cp, nil
+			}
+		}
+		if haveCached && asyncAllowed {
+			cp := *s.statsCache
+			if s.statsFlight == nil {
+				flight := &analysisStatsFlight{done: make(chan struct{}), key: version, gen: s.statsDirtyGen}
+				s.statsFlight = flight
+				lifeCtx := s.lifeCtx
+				s.wg.Add(1)
+				go func() {
+					defer s.wg.Done()
+					rctx, cancel := context.WithTimeout(lifeCtx, statsRefreshTimeout)
+					defer cancel()
+					s.finishStatsRefresh(rctx, flight)
+				}()
+			}
+			s.mu.Unlock()
+			return &cp, nil
+		}
+		if s.statsFlight != nil {
+			flight := s.statsFlight
+			s.mu.Unlock()
+			select {
+			case <-flight.done:
+				if flight.key == version {
+					if flight.err == nil {
+						cp := flight.val
+						return &cp, nil
+					}
+					if errors.Is(flight.err, context.Canceled) && ctx.Err() == nil {
+						continue
+					}
+					return nil, flight.err
+				}
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		flight := &analysisStatsFlight{done: make(chan struct{}), key: version, gen: s.statsDirtyGen}
+		s.statsFlight = flight
+		if asyncAllowed {
+			lifeCtx := s.lifeCtx
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				rctx, cancel := context.WithTimeout(lifeCtx, statsRefreshTimeout)
+				defer cancel()
+				s.finishStatsRefresh(rctx, flight)
+			}()
+			s.mu.Unlock()
+			select {
+			case <-flight.done:
+				if flight.err != nil {
+					return nil, flight.err
+				}
+				cp := flight.val
+				return &cp, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		s.mu.Unlock()
+		return s.finishStatsRefresh(ctx, flight)
+	}
+}
+
+func (s *Service) finishStatsRefresh(ctx context.Context, flight *analysisStatsFlight) (*storage.AudioAnalysisStats, error) {
+	value, err := s.store.AudioAnalysisStats(ctx, flight.key, s.opts.Now())
+	now := s.opts.Now()
+	flight.val = value
+	flight.err = err
+	s.mu.Lock()
+	if s.statsFlight == flight {
+		s.statsFlight = nil
+	}
+	if err == nil {
+		cp := value
+		s.statsCache = &cp
+		s.statsKey = flight.key
+		s.statsAt = now
+		if s.statsDirtyGen == flight.gen {
+			s.statsDirty = false
+			s.statsForceRefresh = false
+		}
+	}
+	s.mu.Unlock()
+	close(flight.done)
+	if err != nil {
+		return nil, err
+	}
+	cp := value
+	return &cp, nil
+}
+
+// FailureSummary returns active permanent and retry-pending failure counts
+// directly from the failure table without triggering full-library progress scans.
+func (s *Service) FailureSummary(ctx context.Context) (permanent, retryPending int64, err error) {
+	s.mu.Lock()
+	version := s.version
+	s.mu.Unlock()
+	if version == "" {
+		return 0, 0, nil
+	}
+	return s.store.AudioAnalysisFailureCounts(ctx, version, s.opts.Now())
+}
+
 // RetryFailures clears all failure records and wakes the worker.
 func (s *Service) RetryFailures(ctx context.Context) (int64, error) {
 	n, err := s.store.ClearAudioAnalysisFailures(ctx)
 	if err == nil {
 		s.mu.Lock()
-		s.statsAt = time.Time{}
+		s.statsDirty = true
+		s.statsForceRefresh = true
+		s.statsDirtyGen++
 		s.mu.Unlock()
 		s.Wake()
 	}

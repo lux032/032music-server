@@ -888,6 +888,26 @@ func (s *Store) TaggingStats(ctx context.Context, audioActive bool, vocab, promp
 	return st, nil
 }
 
+const aiTaggingFailureCountsSQL = `SELECT
+		COALESCE(SUM(CASE WHEN x.permanent = 1 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN x.permanent = 0 AND x.next_retry_at > ? THEN 1 ELSE 0 END), 0)
+	FROM ai_tagging_failures x
+	CROSS JOIN tracks t ON t.id = x.track_id
+	JOIN albums a ON a.id = t.album_id
+	LEFT JOIN track_audio_features f ON f.track_id = t.id
+	WHERE (x.permanent = 1 OR x.next_retry_at > ?)
+	  AND EXISTS (SELECT 1 FROM audio_files af WHERE af.track_id = t.id AND af.status = 'available')
+	  AND x.source_stamp = (` + taggingStampSQL + `)`
+
+// AITaggingFailureCounts counts active permanent and retry-pending failures
+// driven from ai_tagging_failures so review-hub alerts avoid recomputing
+// source_stamp for every healthy track in the library.
+func (s *Store) AITaggingFailureCounts(ctx context.Context, now time.Time) (permanent, retryPending int64, err error) {
+	ts := AnalysisTimestamp(now)
+	err = s.db.QueryRowContext(ctx, aiTaggingFailureCountsSQL, ts, ts).Scan(&permanent, &retryPending)
+	return permanent, retryPending, err
+}
+
 // RecentTagResult 是最近打标的一首曲目（供抽查）。
 type RecentTagResult struct {
 	TrackID     int64

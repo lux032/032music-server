@@ -643,3 +643,32 @@ func (s *Store) AudioLoudnessStats(ctx context.Context, version int, now time.Ti
 	}
 	return st, nil
 }
+
+const audioLoudnessFailureCountsSQL = `SELECT
+		COALESCE(SUM(CASE WHEN f.permanent = 1 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN f.permanent = 0 AND f.next_retry_at > ? THEN 1 ELSE 0 END), 0)
+	FROM audio_loudness_failures f
+	CROSS JOIN audio_files af
+		ON af.id = f.audio_file_id
+	   AND af.status = 'available'
+	   AND af.track_id IS NOT NULL
+	   AND af.file_size = f.file_size
+	   AND af.modified_at_ns = f.modified_at_ns
+	   AND af.id = (SELECT MIN(a2.id) FROM audio_files a2 WHERE a2.track_id = af.track_id AND a2.status = 'available')
+	LEFT JOIN audio_loudness al
+		ON al.audio_file_id = af.id
+	   AND al.file_size = af.file_size
+	   AND al.modified_at_ns = af.modified_at_ns
+	   AND al.analyzer_version = f.analyzer_version
+	WHERE f.analyzer_version = ?
+	  AND al.audio_file_id IS NULL`
+
+// AudioLoudnessFailureCounts counts active permanent and retry-pending loudness
+// failures directly from audio_loudness_failures without full library scans.
+func (s *Store) AudioLoudnessFailureCounts(ctx context.Context, version int, now time.Time) (permanent, retryPending int64, err error) {
+	if version <= 0 {
+		version = LoudnessAnalyzerVersion
+	}
+	err = s.db.QueryRowContext(ctx, audioLoudnessFailureCountsSQL, AnalysisTimestamp(now), version).Scan(&permanent, &retryPending)
+	return permanent, retryPending, err
+}

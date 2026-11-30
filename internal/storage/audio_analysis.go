@@ -419,6 +419,30 @@ func (s *Store) AudioAnalysisStats(ctx context.Context, version string, now time
 	return st, nil
 }
 
+const audioAnalysisFailureCountsSQL = `SELECT
+		COALESCE(SUM(CASE WHEN x.permanent = 1 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN x.permanent = 0 AND x.next_retry_at > ? THEN 1 ELSE 0 END), 0)
+	FROM audio_analysis_failures x
+	CROSS JOIN audio_files af
+		ON af.id = (SELECT MIN(a2.id) FROM audio_files a2 WHERE a2.track_id = x.track_id AND a2.status = 'available')
+	LEFT JOIN track_audio_features f
+		ON f.track_id = x.track_id
+	   AND f.file_fingerprint = ` + audioFileFingerprintExpr + `
+	   AND f.analysis_version = x.analysis_version
+	WHERE x.analysis_version = ?
+	  AND x.file_fingerprint = ` + audioFileFingerprintExpr + `
+	  AND f.track_id IS NULL`
+
+// AudioAnalysisFailureCounts counts active permanent and retry-pending failures
+// directly from audio_analysis_failures without scanning the full track library.
+func (s *Store) AudioAnalysisFailureCounts(ctx context.Context, version string, now time.Time) (permanent, retryPending int64, err error) {
+	if version == "" {
+		return 0, 0, nil
+	}
+	err = s.db.QueryRowContext(ctx, audioAnalysisFailureCountsSQL, AnalysisTimestamp(now), version).Scan(&permanent, &retryPending)
+	return permanent, retryPending, err
+}
+
 // AudioCalibrationSamples 返回当前版本的全部校准样本（full 模式且有 musicnn 唤醒度/效价）。
 func (s *Store) AudioCalibrationSamples(ctx context.Context, version string) ([]AudioAVSample, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT f.track_id, v.embedding, f.heads_json, f.musicnn_valence, f.musicnn_arousal

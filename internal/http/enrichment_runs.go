@@ -83,7 +83,7 @@ func (a *App) handleEnrichmentControl(w http.ResponseWriter, r *http.Request, re
 		a.enrichmentRunError(w, err)
 		return
 	}
-	redirectWithNotice(w, r, "/admin/enrichment", "任务状态已更新，已处理对象不会重复")
+	redirectWithNotice(w, r, safeAdminReturnTo(r.FormValue("returnTo"), "/admin/enrichment"), "任务状态已更新，已处理对象不会重复")
 }
 func (a *App) handleActiveEnrichmentRun(w http.ResponseWriter, r *http.Request) {
 	run, err := a.store.UnfinishedDurableEnrichmentRun(r.Context())

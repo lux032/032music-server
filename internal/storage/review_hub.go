@@ -252,16 +252,12 @@ func (s *Store) ReviewHubSummary(ctx context.Context) (ReviewHubSummary, error) 
 		}
 	}
 
-	if err = s.IdentityReady(ctx); err == nil {
-		if _, discCounts, dErr := s.ListDiscovery(ctx, "recommended", "all", 1, 0); dErr == nil {
-			out.DiscoveryRGReady = true
-			out.DiscoveryMappingCount = discCounts.Mapping
-			out.DiscoveryPossibleCount = discCounts.Possible
-		} else if !errors.Is(dErr, ErrIdentityNotReady) {
-			return out, dErr
-		}
-	} else if !errors.Is(err, ErrIdentityNotReady) {
-		return out, err
+	if mappingCount, possibleCount, dErr := s.DiscoveryReviewCounts(ctx); dErr == nil {
+		out.DiscoveryRGReady = true
+		out.DiscoveryMappingCount = mappingCount
+		out.DiscoveryPossibleCount = possibleCount
+	} else if !errors.Is(dErr, ErrIdentityNotReady) {
+		return out, dErr
 	}
 
 	// Ring 3: Unreferenced protected works & missing audio files.

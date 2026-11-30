@@ -296,6 +296,10 @@ func run() error {
 	app.SetFirstRunScanReleaser(scanCtrl.Release)
 
 	scannerManager.SetOnComplete(func() {
+		app.InvalidateStatisticsCache()
+		analysisService.MarkStatsDirty()
+		loudnessService.MarkStatsDirty()
+		taggingService.MarkStatsDirty()
 		if err := db.CompleteReleaseGroupRebuild(rootCtx); err != nil {
 			logger.Error("complete RG identity", "error", err)
 		}

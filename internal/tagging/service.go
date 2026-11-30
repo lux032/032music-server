@@ -33,7 +33,9 @@ const (
 )
 
 const (
-	statsTTL = 5 * time.Second
+	statsActiveTTL      = 5 * time.Second
+	statsIdleTTL        = 45 * time.Second
+	statsRefreshTimeout = 30 * time.Second
 	// permanentAfter：同一输入连续失败（输出无效、被过滤等）这么多次后暂停重试。
 	permanentAfter = 4
 	requestTimeout = 90 * time.Second
@@ -88,9 +90,23 @@ type Service struct {
 	labels       map[string]Labels
 	chat         Chat
 	chatKey      string
-	statsCache   *storage.TaggingStats
-	statsAt      time.Time
-	statsAudio   bool
+	statsCache        *storage.TaggingStats
+	statsAt           time.Time
+	statsAudio        bool
+	statsDirty        bool
+	statsForceRefresh bool
+	statsDirtyGen     uint64
+	statsFlight       *taggingStatsFlight
+	statsClosed       bool
+	lifeCtx           context.Context
+}
+
+type taggingStatsFlight struct {
+	done       chan struct{}
+	audioState bool
+	gen        uint64
+	val        storage.TaggingStats
+	err        error
 }
 
 // New 创建服务；调用 Start 运行。
@@ -116,6 +132,10 @@ func New(store *storage.Store, logger *slog.Logger, opts Options) *Service {
 
 // Start 运行后台任务直到 ctx 取消。
 func (s *Service) Start(ctx context.Context) {
+	s.mu.Lock()
+	s.lifeCtx = ctx
+	s.statsClosed = false
+	s.mu.Unlock()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -123,11 +143,34 @@ func (s *Service) Start(ctx context.Context) {
 	}()
 }
 
-// Wait 等待后台任务退出。
-func (s *Service) Wait() { s.wg.Wait() }
+// Wait 等待后台任务及在途统计刷新退出。
+func (s *Service) Wait() {
+	s.mu.Lock()
+	s.statsClosed = true
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+// MarkStatsDirty 标记打标进度缓存为脏，供后续非阻塞异步刷新，不清空已有快照。
+func (s *Service) MarkStatsDirty() {
+	s.mu.Lock()
+	s.statsDirty = true
+	s.statsDirtyGen++
+	s.mu.Unlock()
+}
+
+// InvalidateStats 强制标记进度缓存需要立即刷新（保留已有热快照以避免同步阻塞）。
+func (s *Service) InvalidateStats() {
+	s.mu.Lock()
+	s.statsDirty = true
+	s.statsForceRefresh = true
+	s.statsDirtyGen++
+	s.mu.Unlock()
+}
 
 // Wake 让后台任务立即重新检查（设置变化、新的声学分析结果、扫描完成）。
 func (s *Service) Wake() {
+	s.MarkStatsDirty()
 	select {
 	case s.wake <- struct{}{}:
 	default:
@@ -561,7 +604,8 @@ func (s *Service) save(ctx context.Context, c storage.TaggingCandidate, p prepar
 	}
 	s.mu.Lock()
 	s.processed++
-	s.statsAt = time.Time{}
+	s.statsDirty = true
+	s.statsDirtyGen++
 	s.mu.Unlock()
 	return nil
 }
@@ -653,7 +697,8 @@ func (s *Service) recordFailure(ctx context.Context, c storage.TaggingCandidate,
 	s.logger.Warn("AI tagging failed", "trackId", c.TrackID, "attempts", attempts, "permanent", permanent, "error", msg)
 	s.mu.Lock()
 	s.lastErr, s.lastErrAt = msg, s.opts.Now()
-	s.statsAt = time.Time{}
+	s.statsDirty = true
+	s.statsDirtyGen++
 	s.mu.Unlock()
 }
 
@@ -887,7 +932,6 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 		at := s.backoffUntil
 		snap.BackoffUntil = &at
 	}
-	cached, at, cachedAudio := s.statsCache, s.statsAt, s.statsAudio
 	s.mu.Unlock()
 	switch {
 	case !snap.Configured:
@@ -898,16 +942,10 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	case st.TaggingPaused && len(snap.Current) == 0:
 		snap.State, snap.Detail = StatePaused, ""
 	}
-	stats := cached
-	if stats == nil || cachedAudio != audioActive || now.Sub(at) > statsTTL {
-		v, err := s.store.TaggingStats(ctx, audioActive, VocabVersion, PromptVersion, now)
-		if err != nil {
-			return snap, err
-		}
-		stats = &v
-		s.mu.Lock()
-		s.statsCache, s.statsAt, s.statsAudio = stats, now, audioActive
-		s.mu.Unlock()
+	active := len(snap.Current) > 0 || snap.State == StateRunning || snap.State == StateReviewing || snap.State == StateSampling
+	stats, err := s.cachedStats(ctx, audioActive, active)
+	if err != nil {
+		return snap, err
 	}
 	snap.Stats = stats
 	snap.Pending = max(stats.Eligible-stats.Tagged-stats.Permanent-stats.WaitingAudio, 0)
@@ -915,6 +953,125 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 		snap.Sample = &run
 	}
 	return snap, nil
+}
+
+func (s *Service) cachedStats(ctx context.Context, audioActive, active bool) (*storage.TaggingStats, error) {
+	ttl := statsIdleTTL
+	if active {
+		ttl = statsActiveTTL
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		now := s.opts.Now()
+		s.mu.Lock()
+		asyncAllowed := s.lifeCtx != nil && !s.statsClosed && s.lifeCtx.Err() == nil
+		haveCached := s.statsCache != nil && s.statsAudio == audioActive
+		if haveCached && !s.statsForceRefresh && !s.statsAt.IsZero() {
+			age := now.Sub(s.statsAt)
+			if (!s.statsDirty && age <= ttl) || (asyncAllowed && active && s.statsDirty && age < statsActiveTTL) {
+				cp := *s.statsCache
+				s.mu.Unlock()
+				return &cp, nil
+			}
+		}
+		if haveCached && asyncAllowed {
+			cp := *s.statsCache
+			if s.statsFlight == nil {
+				flight := &taggingStatsFlight{done: make(chan struct{}), audioState: audioActive, gen: s.statsDirtyGen}
+				s.statsFlight = flight
+				lifeCtx := s.lifeCtx
+				s.wg.Add(1)
+				go func() {
+					defer s.wg.Done()
+					rctx, cancel := context.WithTimeout(lifeCtx, statsRefreshTimeout)
+					defer cancel()
+					s.finishStatsRefresh(rctx, flight)
+				}()
+			}
+			s.mu.Unlock()
+			return &cp, nil
+		}
+		if s.statsFlight != nil {
+			flight := s.statsFlight
+			s.mu.Unlock()
+			select {
+			case <-flight.done:
+				if flight.audioState == audioActive {
+					if flight.err == nil {
+						cp := flight.val
+						return &cp, nil
+					}
+					if errors.Is(flight.err, context.Canceled) && ctx.Err() == nil {
+						continue
+					}
+					return nil, flight.err
+				}
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		flight := &taggingStatsFlight{done: make(chan struct{}), audioState: audioActive, gen: s.statsDirtyGen}
+		s.statsFlight = flight
+		if asyncAllowed {
+			lifeCtx := s.lifeCtx
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				rctx, cancel := context.WithTimeout(lifeCtx, statsRefreshTimeout)
+				defer cancel()
+				s.finishStatsRefresh(rctx, flight)
+			}()
+			s.mu.Unlock()
+			select {
+			case <-flight.done:
+				if flight.err != nil {
+					return nil, flight.err
+				}
+				cp := flight.val
+				return &cp, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		s.mu.Unlock()
+		return s.finishStatsRefresh(ctx, flight)
+	}
+}
+
+func (s *Service) finishStatsRefresh(ctx context.Context, flight *taggingStatsFlight) (*storage.TaggingStats, error) {
+	v, err := s.store.TaggingStats(ctx, flight.audioState, VocabVersion, PromptVersion, s.opts.Now())
+	now := s.opts.Now()
+	flight.val = v
+	flight.err = err
+	s.mu.Lock()
+	if s.statsFlight == flight {
+		s.statsFlight = nil
+	}
+	if err == nil {
+		cp := v
+		s.statsCache = &cp
+		s.statsAt = now
+		s.statsAudio = flight.audioState
+		if s.statsDirtyGen == flight.gen {
+			s.statsDirty = false
+			s.statsForceRefresh = false
+		}
+	}
+	s.mu.Unlock()
+	close(flight.done)
+	if err != nil {
+		return nil, err
+	}
+	cp := v
+	return &cp, nil
+}
+
+// FailureSummary 直接基于 ai_tagging_failures 返回生效失败数，避免全库 stamp 聚合。
+func (s *Service) FailureSummary(ctx context.Context) (permanent, retryPending int64, err error) {
+	return s.store.AITaggingFailureCounts(ctx, s.opts.Now())
 }
 
 // ---------------------------------------------------------------- limiter

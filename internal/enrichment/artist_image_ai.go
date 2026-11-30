@@ -1400,6 +1400,99 @@ func (m *Manager) readCandidatePreviewBytes(imageURL string) (data []byte, mimeT
 	return nil, "", "", false
 }
 
+// HasCachedCandidatePreview reports whether a candidate's remote preview image
+// is already cached on local disk, avoiding cold remote fetches on overview pages.
+func (m *Manager) HasCachedCandidatePreview(imageURL string) bool {
+	dir := m.candidatePreviewDir()
+	if dir == "" || strings.TrimSpace(imageURL) == "" {
+		return false
+	}
+	urlHash := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(imageURL))))
+	for _, candidateExt := range []string{".jpg", ".png", ".webp", ".gif", ".img"} {
+		if info, err := os.Stat(filepath.Join(dir, urlHash+candidateExt)); err == nil && !info.IsDir() && info.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ArtistImageCandidatePreviewCachedPath returns the local disk path and MIME type
+// of a pending candidate preview without issuing any remote network request.
+func (m *Manager) ArtistImageCandidatePreviewCachedPath(ctx context.Context, candidateID int64) (string, string, error) {
+	cand, err := m.store.ArtistImageCandidateByID(ctx, candidateID)
+	if err != nil {
+		return "", "", err
+	}
+	if cand.Status != "pending" {
+		return "", "", sql.ErrNoRows
+	}
+	if cand.Kind == "audit_review" {
+		path, mimeType, _, pathErr := m.store.ArtistImagePath(ctx, cand.ArtistID)
+		if pathErr != nil {
+			return "", "", pathErr
+		}
+		return path, mimeType, nil
+	}
+	dir := m.candidatePreviewDir()
+	if dir == "" || strings.TrimSpace(cand.ImageURL) == "" {
+		return "", "", sql.ErrNoRows
+	}
+	urlHash := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(cand.ImageURL))))
+	for _, ext := range []string{".jpg", ".png", ".webp", ".gif", ".img"} {
+		candidatePath := filepath.Join(dir, urlHash+ext)
+		if info, statErr := os.Stat(candidatePath); statErr == nil && !info.IsDir() && info.Size() > 0 {
+			return candidatePath, previewMIMEForExt(ext), nil
+		}
+	}
+	return "", "", sql.ErrNoRows
+}
+
+func previewMIMEForExt(ext string) string {
+	switch ext {
+	case ".jpg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+// ArtistImageCandidatePreviewCachedOnly serves a pending candidate preview from
+// local disk only (audit_review local artist image or cached replacement bytes),
+// returning sql.ErrNoRows instead of issuing a synchronous remote HTTP fetch.
+func (m *Manager) ArtistImageCandidatePreviewCachedOnly(ctx context.Context, candidateID int64) ([]byte, string, error) {
+	cand, err := m.store.ArtistImageCandidateByID(ctx, candidateID)
+	if err != nil {
+		return nil, "", err
+	}
+	if cand.Status != "pending" {
+		return nil, "", sql.ErrNoRows
+	}
+	if cand.Kind == "audit_review" {
+		path, mimeType, _, pathErr := m.store.ArtistImagePath(ctx, cand.ArtistID)
+		if pathErr != nil {
+			return nil, "", pathErr
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil, "", readErr
+		}
+		if mimeType == "" {
+			mimeType = http.DetectContentType(raw)
+		}
+		return raw, mimeType, nil
+	}
+	if cachedData, cachedMIME, _, ok := m.readCandidatePreviewBytes(cand.ImageURL); ok {
+		return cachedData, cachedMIME, nil
+	}
+	return nil, "", sql.ErrNoRows
+}
+
 // ArtistImageCandidatePreview fetches the image for a pending review item,
 // serving from local preview cache when available and isolating rate-limit
 // cooldowns per remote host.

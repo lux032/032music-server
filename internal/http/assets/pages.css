@@ -5065,6 +5065,9 @@ h1, h2, h3, .browser-header h1, .admin-header h1, .library-header h1,
 .review-hub-card-foot .icon-sm,
 .review-hub-tier2-link .icon-sm,
 .review-hub-undo .icon-sm,
+.review-hub-task-link .icon-sm,
+.review-hub-auto-queue-chip .icon-sm,
+.review-hub-avatar-placeholder .icon-sm,
 .review-relay-actions .icon-sm {
   width: 14px;
   height: 14px;
@@ -5075,6 +5078,9 @@ h1, h2, h3, .browser-header h1, .admin-header h1, .library-header h1,
   border-radius: var(--radius-lg);
   background: var(--surface);
   overflow: hidden;
+}
+.review-hub-panel[hidden] {
+  display: none;
 }
 .review-hub-panel-head {
   display: flex;
@@ -5096,43 +5102,171 @@ h1, h2, h3, .browser-header h1, .admin-header h1, .library-header h1,
   color: var(--muted);
 }
 
-.review-hub-quick-wins {
-  margin-bottom: 26px;
+.review-hub-tasks-panel {
+  margin-bottom: 20px;
 }
-.review-hub-ai-run-slot {
-  padding: 13px 18px;
-  border-bottom: 1px solid var(--line);
+.review-hub-tasks-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.review-hub-tasks-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 14px 18px;
   background: var(--bg-soft);
 }
-.review-hub-ai-run {
-  display: grid;
-  gap: 9px;
+.review-hub-tasks-grid[hidden] {
+  display: none;
 }
-.review-hub-ai-run-top {
+.review-hub-task-card {
+  display: grid;
+  gap: 8px;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  min-width: 0;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+.review-hub-task-card:hover {
+  border-color: var(--line-strong);
+}
+.review-hub-task-card.is-paused .match-pulse-dot {
+  animation: none;
+  background: var(--warning);
+}
+.review-hub-task-card.is-done {
+  background: var(--bg-soft);
+}
+.review-hub-task-card.is-done .match-pulse-dot {
+  animation: none;
+  background: var(--success);
+}
+.review-hub-task-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 12px;
   flex-wrap: wrap;
 }
-.review-hub-ai-run-title {
+.review-hub-task-title {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
   font-size: var(--fs-sm);
 }
-.review-hub-ai-run-meta {
+.review-hub-task-title strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.review-hub-task-actions {
   display: flex;
   align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.review-hub-task-actions form {
+  margin: 0;
+  display: inline-flex;
+}
+.review-hub-task-actions [hidden] {
+  display: none;
+}
+.review-hub-task-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.review-hub-task-meta {
+  display: flex;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 8px 16px;
+  gap: 6px 14px;
   flex-wrap: wrap;
   font-size: var(--fs-xs);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-.review-hub-ai-run-meta .run-counts {
+.review-hub-task-meta .run-counts {
   margin: 0;
+}
+.review-hub-task-current {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.review-hub-task-card [data-task-field="wait"]:empty,
+.review-hub-task-card [data-task-field="current"][hidden],
+.review-hub-task-card [data-task-field="pauseReason"][hidden],
+.review-hub-task-card [data-task-field="error"][hidden] {
+  display: none;
+}
+.review-hub-task-done-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+.review-hub-task-done-row p {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+.review-hub-auto-queues {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.review-hub-auto-queues[hidden] {
+  display: none;
+}
+.review-hub-tasks-grid[hidden] + .review-hub-auto-queues {
+  border-top: 0;
+}
+.review-hub-auto-queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--bg-soft);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  max-width: 100%;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.review-hub-auto-queue-chip:hover {
+  background: var(--fill);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+.review-hub-auto-queue-chip [data-auto-queue-text] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.review-hub-tasks-hint {
+  display: block;
+  padding: 6px 18px 10px;
+  font-size: var(--fs-xs);
+  color: var(--warning);
+  background: var(--bg-soft);
+}
+
+.review-hub-quick-wins {
+  margin-bottom: 26px;
 }
 
 .review-hub-qw-list {
@@ -5498,6 +5632,16 @@ h1, h2, h3, .browser-header h1, .admin-header h1, .library-header h1,
   object-fit: cover;
   background: var(--surface-sunken);
 }
+.review-hub-avatar-placeholder {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--muted);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
 .review-hub-avatar-arrow {
   font-size: var(--fs-xs);
   color: var(--muted);
@@ -5712,6 +5856,11 @@ h1, h2, h3, .browser-header h1, .admin-header h1, .library-header h1,
   margin-top: 12px;
 }
 
+@container app-main (min-width: 1120px) {
+  .review-hub-tasks-grid:not(.is-single) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 @container app-main (min-width: 1480px) {
   .review-hub-ops-list:has(> :nth-child(2)) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5784,6 +5933,17 @@ h1, h2, h3, .browser-header h1, .admin-header h1, .library-header h1,
     flex-basis: 100%;
   }
   .review-hub-qw-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .review-hub-tasks-grid {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 14px;
+  }
+  .review-hub-auto-queues {
+    padding: 10px 14px;
+  }
+  .review-hub-task-actions {
     width: 100%;
     justify-content: flex-start;
   }

@@ -147,8 +147,10 @@ test('dashboard renders notice, Chinese scan status and offline hint', async ({ 
   await expect(page.locator('#scan-last-updated')).toContainText('最后更新：');
 
   // Once the status poll cannot reach the server, the dashboard must say so
-  // instead of silently showing stale data.
+  // instead of silently showing stale data (trigger visibility refresh instead
+  // of waiting 20s for the idle polling timer).
   await page.route('**/admin/status', route => route.abort('failed'));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(page.locator('#scan-last-updated')).toContainText('状态更新中断，重试连接中…');
   await page.unroute('**/admin/status');
 });

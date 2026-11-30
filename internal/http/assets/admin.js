@@ -179,11 +179,30 @@
     }
   };
 
-  // Poll fast while a scan is running or the dashboard is on screen,
-  // leisurely otherwise, and never while the tab is hidden.
+  function syncScanStatusFromDOM() {
+    const dashboardTitle = document.getElementById('scan-title');
+    if (!dashboardTitle) return;
+    const status = dashboardTitle.dataset.scanStatus || '';
+    if (status) lastScanStatus = status;
+    const lastUpdated = document.getElementById('scan-last-updated');
+    if (lastUpdated && lastUpdated.textContent && lastUpdated.textContent.includes('--:--:--')) {
+      lastUpdated.textContent = `最后更新：${formatClock(new Date())}`;
+    }
+    const sidebarCard = document.getElementById('sidebar-scan');
+    if (sidebarCard && sidebarCard.dataset.scanState === 'loading' && status && status !== 'running' && status !== 'failed') {
+      const tracks = Number(document.getElementById('tracks-count')?.textContent || '');
+      const albums = Number(document.getElementById('albums-count')?.textContent || '');
+      if (Number.isFinite(tracks) && Number.isFinite(albums)) {
+        updateSidebarScanStatus({ scan: { status }, statistics: { tracks, albums } });
+      }
+    }
+  }
+
+  // Poll fast ONLY while a scan is actively running; fall back to 20s on an
+  // idle dashboard, 30s elsewhere, and never while the tab is hidden.
   function pollDelay() {
     if (lastScanStatus === 'running') return 1500;
-    if (document.getElementById('scan-title')) return 1500;
+    if (document.getElementById('scan-title')) return 20000;
     return 30000;
   }
 
@@ -205,11 +224,19 @@
       tick();
     }
   });
-  // After a PJAX swap the dashboard elements may have appeared or vanished;
-  // re-evaluate the cadence and refresh immediately.
-  document.addEventListener('032:pjax-applied', () => { tick(); });
+  // After a PJAX swap the server just rendered fresh dashboard HTML; sync
+  // status from the new DOM and re-schedule without an immediate request burst.
+  document.addEventListener('032:pjax-applied', () => {
+    syncScanStatusFromDOM();
+    scheduleNext();
+  });
 
-  tick();
+  syncScanStatusFromDOM();
+  if (document.getElementById('sidebar-scan')?.dataset.scanState === 'loading' || lastScanStatus === 'running') {
+    tick();
+  } else {
+    scheduleNext();
+  }
 
   // ------------------------------------- source-card unsaved-change highlight
   document.addEventListener('input', (e) => {
@@ -625,7 +652,7 @@
     if (runPollTimer) { clearTimeout(runPollTimer); runPollTimer = null; }
     if (document.hidden || !document.querySelector('[data-run-tasks]')) {
       runPollController?.abort();
-      stopRunCountdown();
+      if (document.hidden || !document.querySelector('[data-review-hub-tasks]')) stopRunCountdown();
       return;
     }
     ensureRunCountdown();
@@ -659,6 +686,518 @@
     scheduleRunPoll(desiredRunPollDelay());
   });
   scheduleRunPoll(desiredRunPollDelay());
+
+  // ------------------------------------------- review hub unified task poller
+  // /admin/review aggregates all 8 review/enrichment batch tasks and 2 auto
+  // queues behind one endpoint (/admin/review/tasks/active.json). Adaptive
+  // cadence: 2.5s while running or auto queues active, 15s when paused-only,
+  // 30s silent probe when idle, stopped when tab is hidden.
+  let reviewHubTasksTimer = null;
+  let reviewHubTasksController = null;
+
+  function reviewHubCsrfToken() {
+    return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+  }
+
+  function createSvgIconUse(href) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'icon icon-sm');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(ns, 'use');
+    use.setAttribute('href', href);
+    svg.append(use);
+    return svg;
+  }
+
+  function buildTaskActionForm(actionName, url, csrf, label, pendingText, primary) {
+    const form = document.createElement('form');
+    form.method = 'post';
+    form.action = url;
+    form.setAttribute('data-task-action', actionName);
+    const csrfInput = document.createElement('input');
+    csrfInput.type = 'hidden';
+    csrfInput.name = 'csrfToken';
+    csrfInput.value = csrf;
+    const retInput = document.createElement('input');
+    retInput.type = 'hidden';
+    retInput.name = 'returnTo';
+    retInput.value = '/admin/review';
+    const btn = document.createElement('button');
+    btn.type = 'submit';
+    btn.className = primary ? 'compact-button' : 'secondary-button compact-button';
+    btn.setAttribute('data-pending-text', pendingText);
+    btn.textContent = label;
+    form.append(csrfInput, retInput, btn);
+    return form;
+  }
+
+  function safeInternalPath(url) {
+    if (typeof url !== 'string' || !url || /[\u0000-\u001F\u007F\\]/.test(url)) return '/admin/review';
+    try {
+      const parsed = new URL(url, window.location.origin);
+      if (parsed.origin !== window.location.origin) return '/admin/review';
+      if (parsed.pathname !== '/admin' && !parsed.pathname.startsWith('/admin/')) return '/admin/review';
+      return parsed.pathname + parsed.search + parsed.hash;
+    } catch (_) {
+      return '/admin/review';
+    }
+  }
+
+  function buildHubTaskCard(task, csrf, arrowHref) {
+    const card = document.createElement('article');
+    card.className = `review-hub-task-card${task.status === 'paused' ? ' is-paused' : ''}`;
+    card.dataset.hubTaskKey = String(task.key || '');
+    card.dataset.hubTaskId = String(task.id || 0);
+    card.dataset.hubTaskInstance = `${String(task.key || '')}:${String(task.id || 0)}`;
+    card.dataset.hubTaskStatus = String(task.status || '');
+
+    const top = document.createElement('header');
+    top.className = 'review-hub-task-top';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'review-hub-task-title';
+    const dot = document.createElement('span');
+    dot.className = 'match-pulse-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const strong = document.createElement('strong');
+    strong.setAttribute('data-task-field', 'title');
+    strong.textContent = task.title || '';
+    const statusBadge = document.createElement('span');
+    statusBadge.className = `run-status status-${task.status || 'running'}`;
+    statusBadge.setAttribute('data-task-field', 'status');
+    statusBadge.setAttribute('aria-live', 'polite');
+    statusBadge.textContent = task.statusLabel || RUN_STATUS_LABELS[task.status] || task.status || '';
+    titleWrap.append(dot, strong, statusBadge);
+
+    const actions = document.createElement('div');
+    actions.className = 'run-actions review-hub-task-actions';
+    if (task.pauseUrl) {
+      const f = buildTaskActionForm('pause', safeInternalPath(task.pauseUrl), csrf, '暂停', '暂停中…', false);
+      f.hidden = task.status !== 'running';
+      actions.append(f);
+    }
+    if (task.resumeUrl) {
+      const f = buildTaskActionForm('resume', safeInternalPath(task.resumeUrl), csrf, '继续', '继续中…', true);
+      f.hidden = task.status !== 'paused';
+      actions.append(f);
+    }
+    if (task.cancelUrl) {
+      actions.append(buildTaskActionForm('cancel', safeInternalPath(task.cancelUrl), csrf, '停止', '停止中…', false));
+    }
+    if (task.stopJsonUrl) {
+      const stopBtn = document.createElement('button');
+      stopBtn.type = 'button';
+      stopBtn.className = 'secondary-button compact-button';
+      stopBtn.setAttribute('data-task-action', 'stop-json');
+      stopBtn.setAttribute('data-stop-url', safeInternalPath(task.stopJsonUrl));
+      stopBtn.textContent = '停止';
+      actions.append(stopBtn);
+    }
+    const link = document.createElement('a');
+    link.href = safeInternalPath(task.workbenchUrl);
+    link.className = 'button-link match-ghost-btn compact-button review-hub-task-link';
+    const linkLabel = document.createElement('span');
+    linkLabel.textContent = task.workbenchLabel || '进入工作台';
+    link.append(linkLabel);
+    if (arrowHref) link.append(createSvgIconUse(arrowHref));
+    actions.append(link);
+
+    top.append(titleWrap, actions);
+
+    const percent = Math.max(0, Math.min(100, Number(task.percent) || 0));
+    const progress = document.createElement('div');
+    progress.className = 'progress match-progress';
+    progress.setAttribute('role', 'progressbar');
+    progress.setAttribute('aria-label', `${task.title || '批量任务'} 进度`);
+    progress.setAttribute('aria-valuemin', '0');
+    progress.setAttribute('aria-valuemax', '100');
+    progress.setAttribute('aria-valuenow', String(percent));
+    const bar = document.createElement('span');
+    bar.setAttribute('data-task-field', 'progressBar');
+    bar.style.width = `${percent}%`;
+    progress.append(bar);
+
+    const meta = document.createElement('div');
+    meta.className = 'review-hub-task-meta';
+    const counts = document.createElement('p');
+    counts.className = 'run-counts';
+    counts.setAttribute('data-task-field', 'counts');
+    counts.textContent = task.countsText || '';
+    const current = document.createElement('small');
+    current.className = 'muted review-hub-task-current';
+    current.setAttribute('data-task-field', 'current');
+    current.textContent = task.current ? `当前：${task.current}` : '';
+    current.hidden = !task.current;
+    meta.append(counts, current);
+
+    const wait = document.createElement('small');
+    wait.className = 'muted run-wait';
+    wait.setAttribute('data-run-field', 'wait');
+    wait.setAttribute('data-task-field', 'wait');
+    wait.setAttribute('aria-live', 'off');
+    wait.dataset.waitSource = task.waitSource || '';
+    wait.dataset.waitingUntil = task.waitingUntil || '';
+    wait.dataset.waitTotalMs = String(task.waitTotalMs || 0);
+    wait.dataset.runStatus = task.status || '';
+    wait.dataset.pauseReason = task.pauseReason || '';
+    runWaitLine(wait);
+
+    const pauseReason = document.createElement('small');
+    pauseReason.className = 'muted review-hub-task-pause-reason';
+    pauseReason.setAttribute('data-task-field', 'pauseReason');
+    const pauseText = task.status === 'paused' && task.pauseReason
+      ? `暂停原因：${RUN_PAUSE_REASONS[task.pauseReason] || task.pauseReason}`
+      : '';
+    pauseReason.textContent = pauseText;
+    pauseReason.hidden = !pauseText;
+
+    const err = document.createElement('small');
+    err.className = 'run-error';
+    err.setAttribute('data-task-field', 'error');
+    err.textContent = task.errorMessage || '';
+    err.hidden = !task.errorMessage;
+
+    card.append(top, progress, meta, wait, pauseReason, err);
+    return card;
+  }
+
+  function updateHubTaskCardInPlace(card, task) {
+    card.dataset.hubTaskStatus = String(task.status || '');
+    card.classList.toggle('is-paused', task.status === 'paused');
+    const titleEl = card.querySelector('[data-task-field="title"]');
+    if (titleEl && task.title) titleEl.textContent = task.title;
+    const statusEl = card.querySelector('[data-task-field="status"]');
+    if (statusEl) {
+      statusEl.textContent = task.statusLabel || RUN_STATUS_LABELS[task.status] || task.status || '';
+      statusEl.className = `run-status status-${task.status || 'running'}`;
+    }
+    const bar = card.querySelector('[data-task-field="progressBar"]');
+    if (bar) {
+      const percent = Math.max(0, Math.min(100, Number(task.percent) || 0));
+      bar.style.width = `${percent}%`;
+      if (bar.parentElement && bar.parentElement.getAttribute('role') === 'progressbar') {
+        bar.parentElement.setAttribute('aria-valuenow', String(percent));
+      }
+    }
+    const countsEl = card.querySelector('[data-task-field="counts"]');
+    if (countsEl) countsEl.textContent = task.countsText || '';
+    const currentEl = card.querySelector('[data-task-field="current"]');
+    if (currentEl) {
+      currentEl.textContent = task.current ? `当前：${task.current}` : '';
+      currentEl.hidden = !task.current;
+    }
+    const waitEl = card.querySelector('[data-task-field="wait"]');
+    if (waitEl) {
+      waitEl.dataset.waitSource = task.waitSource || '';
+      waitEl.dataset.waitingUntil = task.waitingUntil || '';
+      waitEl.dataset.waitTotalMs = String(task.waitTotalMs || 0);
+      waitEl.dataset.runStatus = task.status || '';
+      waitEl.dataset.pauseReason = task.pauseReason || '';
+      runWaitLine(waitEl);
+    }
+    const pauseEl = card.querySelector('[data-task-field="pauseReason"]');
+    if (pauseEl) {
+      const text = task.status === 'paused' && task.pauseReason
+        ? `暂停原因：${RUN_PAUSE_REASONS[task.pauseReason] || task.pauseReason}`
+        : '';
+      pauseEl.textContent = text;
+      pauseEl.hidden = !text;
+    }
+    const errEl = card.querySelector('[data-task-field="error"]');
+    if (errEl) {
+      errEl.textContent = task.errorMessage || '';
+      errEl.hidden = !task.errorMessage;
+    }
+    card.querySelectorAll('[data-task-action="pause"]').forEach((f) => { f.hidden = task.status !== 'running'; });
+    card.querySelectorAll('[data-task-action="resume"]').forEach((f) => { f.hidden = task.status !== 'paused'; });
+    card.querySelectorAll('[data-task-action="stop-json"]').forEach((btn) => {
+      if (btn.dataset.stopping !== '1') {
+        btn.disabled = false;
+        btn.textContent = '停止';
+      }
+    });
+  }
+
+  function markHubTaskCardDone(card) {
+    card.classList.remove('is-paused');
+    card.classList.add('is-done');
+    card.dataset.hubTaskStatus = 'done';
+    const statusEl = card.querySelector('[data-task-field="status"]');
+    if (statusEl) {
+      statusEl.textContent = '已结束';
+      statusEl.className = 'run-status match-status-idle';
+    }
+    card.querySelectorAll('[data-task-action]').forEach((el) => { el.hidden = true; });
+    const waitEl = card.querySelector('[data-task-field="wait"]');
+    if (waitEl) {
+      waitEl.dataset.waitSource = '';
+      waitEl.dataset.waitingUntil = '';
+      waitEl.dataset.waitTotalMs = '0';
+      waitEl.textContent = '';
+    }
+    const pauseEl = card.querySelector('[data-task-field="pauseReason"]');
+    if (pauseEl) { pauseEl.textContent = ''; pauseEl.hidden = true; }
+    if (!card.querySelector('.review-hub-task-done-row')) {
+      const doneRow = document.createElement('div');
+      doneRow.className = 'review-hub-task-done-row';
+      doneRow.setAttribute('data-hub-task-done', '');
+      const msg = document.createElement('p');
+      msg.textContent = '任务已结束，可刷新统计查看最新待审数量。';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'secondary-button compact-button';
+      btn.textContent = '刷新统计';
+      btn.addEventListener('click', refreshCurrentPage);
+      doneRow.append(msg, btn);
+      card.append(doneRow);
+    }
+  }
+
+  function reviewHubTasksDelay(panel) {
+    const running = Number(panel.dataset.runningCount || 0);
+    const paused = Number(panel.dataset.pausedCount || 0);
+    const autoCount = Number(panel.dataset.autoCount || 0);
+    if (running > 0 || autoCount > 0) return 2500;
+    if (paused > 0) return 15000;
+    return 30000;
+  }
+
+  function applyReviewHubTasksSnapshot(panel, payload) {
+    const tasks = Array.isArray(payload?.tasks) ? payload.tasks : [];
+    const autoQueues = Array.isArray(payload?.autoQueues) ? payload.autoQueues : [];
+    const runningCount = Number(payload?.runningCount || 0);
+    const pausedCount = Number(payload?.pausedCount || 0);
+    const activeAutoCount = typeof payload?.activeAutoQueueCount === 'number'
+      ? Number(payload.activeAutoQueueCount)
+      : autoQueues.filter((q) => Number(q?.active || 0) > 0).length;
+    panel.dataset.runningCount = String(runningCount);
+    panel.dataset.pausedCount = String(pausedCount);
+    panel.dataset.autoCount = String(activeAutoCount);
+
+    const list = panel.querySelector('[data-review-hub-tasks-list]');
+    const summaryEl = panel.querySelector('[data-review-hub-tasks-summary]');
+    const autoEl = panel.querySelector('[data-review-hub-auto-queues]');
+    const arrowHref = panel.dataset.iconArrow || '';
+    const csrf = reviewHubCsrfToken();
+
+    if (list) {
+      const activeInstances = new Set(tasks.map((t) => `${String(t.key || '')}:${String(t.id || 0)}`));
+      const existingByInstance = new Map();
+      for (const card of Array.from(list.querySelectorAll('[data-hub-task-key]'))) {
+        const inst = card.dataset.hubTaskInstance || `${card.dataset.hubTaskKey || ''}:${card.dataset.hubTaskId || '0'}`;
+        card.dataset.hubTaskInstance = inst;
+        existingByInstance.set(inst, card);
+        if (!activeInstances.has(inst) && !card.classList.contains('is-done')) {
+          markHubTaskCardDone(card);
+        }
+      }
+      for (const task of tasks) {
+        const inst = `${String(task.key || '')}:${String(task.id || 0)}`;
+        const existing = existingByInstance.get(inst);
+        if (existing && !existing.classList.contains('is-done')) {
+          updateHubTaskCardInPlace(existing, task);
+        } else {
+          const fresh = buildHubTaskCard(task, csrf, arrowHref);
+          if (existing) existing.replaceWith(fresh);
+          else list.append(fresh);
+        }
+      }
+      const totalCards = list.children.length;
+      list.classList.toggle('is-single', totalCards === 1);
+      list.hidden = totalCards === 0;
+    }
+
+    if (autoEl) {
+      const desiredKeys = new Set(autoQueues.map((q) => String(q.key || '')));
+      const existingChips = new Map();
+      for (const chip of Array.from(autoEl.querySelectorAll('[data-auto-queue-key]'))) {
+        const key = chip.dataset.autoQueueKey || '';
+        if (!desiredKeys.has(key)) chip.remove();
+        else existingChips.set(key, chip);
+      }
+      for (const q of autoQueues) {
+        const key = String(q.key || '');
+        const href = safeInternalPath(q.workbenchUrl);
+        const text = q.summaryText || q.label || '';
+        const isActive = Number(q.active || 0) > 0;
+        const existing = existingChips.get(key);
+        if (existing) {
+          if (existing.getAttribute('href') !== href) existing.setAttribute('href', href);
+          const dot = existing.querySelector('.match-pulse-dot');
+          if (dot) dot.hidden = !isActive;
+          const txt = existing.querySelector('[data-auto-queue-text]');
+          if (txt && txt.textContent !== text) txt.textContent = text;
+        } else {
+          const a = document.createElement('a');
+          a.className = 'review-hub-auto-queue-chip';
+          a.href = href;
+          a.dataset.autoQueueKey = key;
+          const dot = document.createElement('span');
+          dot.className = 'match-pulse-dot';
+          dot.setAttribute('aria-hidden', 'true');
+          dot.hidden = !isActive;
+          const txt = document.createElement('span');
+          txt.setAttribute('data-auto-queue-text', '');
+          txt.textContent = text;
+          a.append(dot, txt);
+          if (arrowHref) a.append(createSvgIconUse(arrowHref));
+          autoEl.append(a);
+        }
+      }
+      autoEl.hidden = autoQueues.length === 0;
+    }
+
+    const visibleCards = list ? list.children.length : 0;
+    if (summaryEl) {
+      const badges = [];
+      if (runningCount > 0) {
+        const b = document.createElement('span');
+        b.className = 'review-hub-sig is-accent';
+        b.setAttribute('data-summary-running', '');
+        b.textContent = `${runningCount} 项进行中`;
+        badges.push(b);
+      }
+      if (pausedCount > 0) {
+        const b = document.createElement('span');
+        b.className = 'review-hub-sig is-warn';
+        b.setAttribute('data-summary-paused', '');
+        b.textContent = `${pausedCount} 项暂停`;
+        badges.push(b);
+      }
+      if (badges.length === 0 && visibleCards > 0) {
+        const b = document.createElement('span');
+        b.className = 'review-hub-sig is-ok';
+        b.textContent = '任务已结束';
+        badges.push(b);
+      }
+      summaryEl.replaceChildren(...badges);
+    }
+
+    panel.hidden = visibleCards === 0 && autoQueues.length === 0;
+    panel.querySelector('.review-hub-tasks-hint')?.remove();
+    ensureRunCountdown();
+  }
+
+  function showReviewHubTasksHint(panel, text) {
+    let hint = panel.querySelector('.review-hub-tasks-hint');
+    if (!hint) {
+      hint = document.createElement('small');
+      hint.className = 'review-hub-tasks-hint';
+      panel.append(hint);
+    }
+    hint.textContent = text;
+  }
+
+  function scheduleReviewHubPoll(delay) {
+    if (reviewHubTasksTimer) { clearTimeout(reviewHubTasksTimer); reviewHubTasksTimer = null; }
+    const panel = document.querySelector('[data-review-hub-tasks]');
+    if (document.hidden || !panel) {
+      reviewHubTasksController?.abort();
+      return;
+    }
+    const waitMs = typeof delay === 'number' ? delay : reviewHubTasksDelay(panel);
+    reviewHubTasksTimer = setTimeout(pollReviewHubTasks, waitMs);
+  }
+
+  async function pollReviewHubTasks() {
+    reviewHubTasksTimer = null;
+    reviewHubTasksController?.abort();
+    const panel = document.querySelector('[data-review-hub-tasks]');
+    if (!panel || document.hidden) return;
+    const url = panel.dataset.activeUrl || '/admin/review/tasks/active.json';
+    const controller = new AbortController();
+    reviewHubTasksController = controller;
+    try {
+      const response = await fetch(url, { credentials: 'same-origin', signal: controller.signal });
+      if (!response.ok) throw new Error('fetch failed');
+      const payload = await response.json();
+      if (controller.signal.aborted || !panel.isConnected) return;
+      applyReviewHubTasksSnapshot(panel, payload);
+      scheduleReviewHubPoll(reviewHubTasksDelay(panel));
+    } catch (err) {
+      if (controller.signal.aborted || (err && err.name === 'AbortError')) return;
+      if (!panel.hidden) showReviewHubTasksHint(panel, '状态更新中断，重试连接中…');
+      scheduleReviewHubPoll(8000);
+    }
+  }
+
+  function initReviewHubTasks() {
+    reviewHubTasksController?.abort();
+    const panel = document.querySelector('[data-review-hub-tasks]');
+    if (!panel) {
+      if (reviewHubTasksTimer) { clearTimeout(reviewHubTasksTimer); reviewHubTasksTimer = null; }
+      return;
+    }
+    panel.querySelectorAll('[data-run-field="wait"]').forEach(runWaitLine);
+    ensureRunCountdown();
+    scheduleReviewHubPoll(reviewHubTasksDelay(panel));
+  }
+
+  document.addEventListener('click', async (e) => {
+    if (!(e.target instanceof Element)) return;
+    const stopBtn = e.target.closest('[data-review-hub-tasks] [data-task-action="stop-json"]');
+    if (!stopBtn || stopBtn.disabled) return;
+    const stopUrl = safeInternalPath(stopBtn.getAttribute('data-stop-url') || '');
+    const prevText = stopBtn.textContent;
+    stopBtn.dataset.stopping = '1';
+    stopBtn.disabled = true;
+    stopBtn.textContent = '停止中…';
+    try {
+      const resp = await fetch(stopUrl, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': reviewHubCsrfToken(),
+        },
+        body: '{}',
+      });
+      if (!resp.ok) throw new Error('stop failed');
+      delete stopBtn.dataset.stopping;
+      scheduleReviewHubPoll(0);
+    } catch (_) {
+      delete stopBtn.dataset.stopping;
+      stopBtn.disabled = false;
+      stopBtn.textContent = prevText;
+      const panel = stopBtn.closest('[data-review-hub-tasks]');
+      if (panel) showReviewHubTasksHint(panel, '停止请求失败，请稍后重试');
+    }
+  });
+
+  // Fallback for cached-only avatar preview images whose backing file was
+  // cleaned up or resolved between SSR and lazy image fetch.
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.hasAttribute('data-avatar-preview-img')) return;
+    const pair = img.closest('.review-hub-avatar-pair');
+    if (!pair) return;
+    const prev = img.previousElementSibling;
+    if (prev && prev.classList.contains('review-hub-avatar-arrow')) {
+      prev.remove();
+      img.remove();
+      return;
+    }
+    const placeholder = document.createElement('span');
+    placeholder.className = 'review-hub-avatar-placeholder';
+    placeholder.setAttribute('aria-hidden', 'true');
+    const iconHref = document.querySelector('[data-review-hub-tasks]')?.dataset.iconArrow?.replace('#icon-arrow-right', '#icon-image') || '';
+    if (iconHref) placeholder.append(createSvgIconUse(iconHref));
+    img.replaceWith(placeholder);
+  }, true);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (reviewHubTasksTimer) { clearTimeout(reviewHubTasksTimer); reviewHubTasksTimer = null; }
+      reviewHubTasksController?.abort();
+      stopRunCountdown();
+    } else if (document.querySelector('[data-review-hub-tasks]')) {
+      ensureRunCountdown();
+      scheduleReviewHubPoll(0);
+    }
+  });
+  document.addEventListener('032:pjax-applied', initReviewHubTasks);
+  initReviewHubTasks();
 
   // Password input masks custom tokens even when CSS masking is unsupported.
   document.addEventListener('click', (e) => {
@@ -788,7 +1327,7 @@ document.addEventListener('click', (event) => {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { if (timer) { clearTimeout(timer); timer = null; } } else { tick(); }
   });
-  document.addEventListener('032:pjax-applied', () => { tick(); });
+  document.addEventListener('032:pjax-applied', () => { schedule(); });
   schedule();
 })();
 
@@ -850,7 +1389,7 @@ document.addEventListener('click', (event) => {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { if (timer) { clearTimeout(timer); timer = null; } } else { tick(); }
   });
-  document.addEventListener('032:pjax-applied', () => { tick(); });
+  document.addEventListener('032:pjax-applied', () => { schedule(); });
   schedule();
 })();
 
@@ -2118,6 +2657,6 @@ document.addEventListener('submit', async (event) => {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { if (timer) { clearTimeout(timer); timer = null; } } else { tick(); }
   });
-  document.addEventListener('032:pjax-applied', () => { tick(); });
+  document.addEventListener('032:pjax-applied', () => { schedule(); });
   schedule();
 })();

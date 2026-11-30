@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 )
 
@@ -14,39 +15,110 @@ const (
 	legacyAlbumArtistGuard   = `NOT EXISTS(SELECT 1 FROM audio_file_identity_checks chk WHERE chk.audio_file_id=af.id AND chk.role='album_artist') AND NOT EXISTS(SELECT 1 FROM audio_file_artist_identities e WHERE e.audio_file_id=af.id AND e.role='album_artist') AND NOT EXISTS(SELECT 1 FROM audio_file_artist_identities c WHERE c.audio_file_id=af.id AND c.artist_id=aa.artist_id AND c.status='conflict') AND NOT EXISTS(SELECT 1 FROM artist_merge_relation_moves m JOIN artist_merge_operations op ON op.id=m.operation_id WHERE op.status='merged' AND m.relation_type='album' AND m.owner_id=aa.album_id) AND (SELECT COUNT(*) FROM album_artists p WHERE p.album_id=aa.album_id)=1`
 )
 
+type taggedIdentityScope int
+
+const (
+	taggedScopeAll taggedIdentityScope = iota
+	taggedScopeSingle
+	taggedScopeBatch
+)
+
 func legacyAlbumArtistTaggedIdentityQuery(single bool) string {
 	if single {
-		return `SELECT aa.artist_id,af.id,'album_artist',tag.field_name,tag.value FROM album_artists aa JOIN tracks t ON t.album_id=aa.album_id JOIN audio_files af ON af.track_id=t.id JOIN audio_file_tags tag ON tag.audio_file_id=af.id WHERE aa.artist_id=? AND ` + legacyAlbumArtistTagPred + ` AND ` + legacyAlbumArtistGuard
+		return legacyAlbumArtistTaggedIdentityQueryScoped(taggedScopeSingle)
 	}
-	return `SELECT aa.artist_id,af.id,'album_artist',tag.field_name,tag.value FROM audio_file_tags tag JOIN audio_files af ON af.id=tag.audio_file_id JOIN tracks t ON t.id=af.track_id JOIN album_artists aa ON aa.album_id=t.album_id WHERE ` + legacyAlbumArtistTagPred + ` AND ` + legacyAlbumArtistGuard
+	return legacyAlbumArtistTaggedIdentityQueryScoped(taggedScopeAll)
+}
+
+func legacyAlbumArtistTaggedIdentityQueryScoped(scope taggedIdentityScope) string {
+	switch scope {
+	case taggedScopeSingle:
+		return `SELECT aa.artist_id,af.id,'album_artist',tag.field_name,tag.value FROM album_artists aa JOIN tracks t ON t.album_id=aa.album_id JOIN audio_files af ON af.track_id=t.id JOIN audio_file_tags tag ON tag.audio_file_id=af.id WHERE aa.artist_id=? AND ` + legacyAlbumArtistTagPred + ` AND ` + legacyAlbumArtistGuard
+	case taggedScopeBatch:
+		return `SELECT aa.artist_id,af.id,'album_artist',tag.field_name,tag.value FROM album_artists aa JOIN tracks t ON t.album_id=aa.album_id JOIN audio_files af ON af.track_id=t.id JOIN audio_file_tags tag ON tag.audio_file_id=af.id WHERE aa.artist_id IN (SELECT value FROM json_each(?)) AND ` + legacyAlbumArtistTagPred + ` AND ` + legacyAlbumArtistGuard
+	default:
+		return `SELECT aa.artist_id,af.id,'album_artist',tag.field_name,tag.value FROM audio_file_tags tag JOIN audio_files af ON af.id=tag.audio_file_id JOIN tracks t ON t.id=af.track_id JOIN album_artists aa ON aa.album_id=t.album_id WHERE ` + legacyAlbumArtistTagPred + ` AND ` + legacyAlbumArtistGuard
+	}
 }
 
 func taggedIdentityQuery(single bool) string {
-	filter := ""
 	if single {
+		return taggedIdentityQueryScoped(taggedScopeSingle)
+	}
+	return taggedIdentityQueryScoped(taggedScopeAll)
+}
+
+func taggedIdentityQueryScoped(scope taggedIdentityScope) string {
+	filter := ""
+	switch scope {
+	case taggedScopeSingle:
 		filter = "e.artist_id=? AND "
+	case taggedScopeBatch:
+		filter = "e.artist_id IN (SELECT value FROM json_each(?)) AND "
 	}
 	return `SELECT e.artist_id,e.role,e.mbid,e.status FROM audio_file_artist_identities e JOIN audio_files af ON af.id=e.audio_file_id WHERE ` + filter + `(e.role<>'primary' OR NOT EXISTS(SELECT 1 FROM track_primary_artist_state st WHERE st.track_id=af.track_id AND st.active=1)) AND (e.status='conflict' OR (NOT EXISTS(SELECT 1 FROM audio_file_identity_checks chk WHERE chk.audio_file_id=e.audio_file_id AND chk.role=e.role AND chk.status='blocked') AND EXISTS(SELECT 1 FROM audio_file_tags tag WHERE tag.audio_file_id=e.audio_file_id AND ` + roleTagExistsPred + `)))`
 }
 
 func reverifyIdentityQuery(single bool) string {
-	filter := ""
 	if single {
+		return reverifyIdentityQueryScoped(taggedScopeSingle)
+	}
+	return reverifyIdentityQueryScoped(taggedScopeAll)
+}
+
+func reverifyIdentityQueryScoped(scope taggedIdentityScope) string {
+	filter := ""
+	switch scope {
+	case taggedScopeSingle:
 		filter = "r.artist_id=? AND "
+	case taggedScopeBatch:
+		filter = "r.artist_id IN (SELECT value FROM json_each(?)) AND "
 	}
 	return `SELECT r.artist_id FROM audio_file_artist_reverify r JOIN audio_files af ON af.id=r.audio_file_id WHERE ` + filter + `(r.role<>'primary' OR NOT EXISTS(SELECT 1 FROM track_primary_artist_state st WHERE st.track_id=af.track_id AND st.active=1))`
 }
 
 func legacyTaggedIdentityQuery(single bool) string {
 	if single {
-		return `SELECT ta.artist_id,af.id,ta.role,tag.field_name,tag.value FROM track_artists ta JOIN audio_files af ON af.track_id=ta.track_id JOIN audio_file_tags tag ON tag.audio_file_id=af.id WHERE ta.artist_id=? AND ` + legacyTagPred + ` AND ` + legacyGuard
+		return legacyTaggedIdentityQueryScoped(taggedScopeSingle)
 	}
-	return `SELECT ta.artist_id,af.id,ta.role,tag.field_name,tag.value FROM audio_file_tags tag JOIN audio_files af ON af.id=tag.audio_file_id JOIN track_artists ta ON ta.track_id=af.track_id WHERE tag.field_name IN ('MUSICBRAINZ_ARTISTID','MUSICBRAINZ ARTIST ID','MUSICBRAINZ_COMPOSERID','MUSICBRAINZ COMPOSER ID','MUSICBRAINZ_LYRICISTID','MUSICBRAINZ LYRICIST ID','MUSICBRAINZ_ARRANGERID','MUSICBRAINZ ARRANGER ID','MUSICBRAINZ_PRODUCERID','MUSICBRAINZ PRODUCER ID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ_ARTISTID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ ARTIST ID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ_COMPOSERID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ COMPOSER ID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ_LYRICISTID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ LYRICIST ID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ_ARRANGERID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ ARRANGER ID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ_PRODUCERID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ PRODUCER ID') AND ` + legacyTagPred + ` AND ` + legacyGuard
+	return legacyTaggedIdentityQueryScoped(taggedScopeAll)
+}
+
+func legacyTaggedIdentityQueryScoped(scope taggedIdentityScope) string {
+	switch scope {
+	case taggedScopeSingle:
+		return `SELECT ta.artist_id,af.id,ta.role,tag.field_name,tag.value FROM track_artists ta JOIN audio_files af ON af.track_id=ta.track_id JOIN audio_file_tags tag ON tag.audio_file_id=af.id WHERE ta.artist_id=? AND ` + legacyTagPred + ` AND ` + legacyGuard
+	case taggedScopeBatch:
+		return `SELECT ta.artist_id,af.id,ta.role,tag.field_name,tag.value FROM track_artists ta JOIN audio_files af ON af.track_id=ta.track_id JOIN audio_file_tags tag ON tag.audio_file_id=af.id WHERE ta.artist_id IN (SELECT value FROM json_each(?)) AND ` + legacyTagPred + ` AND ` + legacyGuard
+	default:
+		return `SELECT ta.artist_id,af.id,ta.role,tag.field_name,tag.value FROM audio_file_tags tag JOIN audio_files af ON af.id=tag.audio_file_id JOIN track_artists ta ON ta.track_id=af.track_id WHERE tag.field_name IN ('MUSICBRAINZ_ARTISTID','MUSICBRAINZ ARTIST ID','MUSICBRAINZ_COMPOSERID','MUSICBRAINZ COMPOSER ID','MUSICBRAINZ_LYRICISTID','MUSICBRAINZ LYRICIST ID','MUSICBRAINZ_ARRANGERID','MUSICBRAINZ ARRANGER ID','MUSICBRAINZ_PRODUCERID','MUSICBRAINZ PRODUCER ID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ_ARTISTID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ ARTIST ID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ_COMPOSERID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ COMPOSER ID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ_LYRICISTID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ LYRICIST ID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ_ARRANGERID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ ARRANGER ID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ_PRODUCERID','----:ORG.MUSICBRAINZ.ITUNES:MUSICBRAINZ PRODUCER ID') AND ` + legacyTagPred + ` AND ` + legacyGuard
+	}
 }
 
 // Only unambiguous single-person-per-role credits (pre-074 legacy rows) or
 // import-verified per-role alignments provide identity evidence.
 func (s *Store) artistTaggedMBIDs(ctx context.Context, artistID int64) (map[int64]string, error) {
+	if artistID > 0 {
+		return s.queryArtistTaggedMBIDs(ctx, taggedScopeSingle, artistID)
+	}
+	return s.queryArtistTaggedMBIDs(ctx, taggedScopeAll, nil)
+}
+
+func (s *Store) artistTaggedMBIDsBatch(ctx context.Context, artistIDs []int64) (map[int64]string, error) {
+	if len(artistIDs) == 0 {
+		return map[int64]string{}, nil
+	}
+	if len(artistIDs) == 1 {
+		return s.queryArtistTaggedMBIDs(ctx, taggedScopeSingle, artistIDs[0])
+	}
+	encoded, err := json.Marshal(artistIDs)
+	if err != nil {
+		return nil, err
+	}
+	return s.queryArtistTaggedMBIDs(ctx, taggedScopeBatch, string(encoded))
+}
+
+func (s *Store) queryArtistTaggedMBIDs(ctx context.Context, scope taggedIdentityScope, arg any) (map[int64]string, error) {
 	result := map[int64]string{}
 	inconsistent := map[int64]bool{}
 
@@ -57,13 +129,14 @@ func (s *Store) artistTaggedMBIDs(ctx context.Context, artistID int64) (map[int6
 		result[artist] = mbid
 	}
 
-	var evidence *sql.Rows
-	var err error
-	if artistID > 0 {
-		evidence, err = s.db.QueryContext(ctx, taggedIdentityQuery(true), artistID)
-	} else {
-		evidence, err = s.db.QueryContext(ctx, taggedIdentityQuery(false))
+	query := func(sqlText string) (*sql.Rows, error) {
+		if scope == taggedScopeAll {
+			return s.db.QueryContext(ctx, sqlText)
+		}
+		return s.db.QueryContext(ctx, sqlText, arg)
 	}
+
+	evidence, err := query(taggedIdentityQueryScoped(scope))
 	if err != nil {
 		return nil, err
 	}
@@ -89,12 +162,7 @@ func (s *Store) artistTaggedMBIDs(ctx context.Context, artistID int64) (map[int6
 	}
 	evidence.Close()
 
-	var reverify *sql.Rows
-	if artistID > 0 {
-		reverify, err = s.db.QueryContext(ctx, reverifyIdentityQuery(true), artistID)
-	} else {
-		reverify, err = s.db.QueryContext(ctx, reverifyIdentityQuery(false))
-	}
+	reverify, err := query(reverifyIdentityQueryScoped(scope))
 	if err != nil {
 		return nil, err
 	}
@@ -112,12 +180,7 @@ func (s *Store) artistTaggedMBIDs(ctx context.Context, artistID int64) (map[int6
 	}
 	reverify.Close()
 
-	var rows *sql.Rows
-	if artistID > 0 {
-		rows, err = s.db.QueryContext(ctx, legacyTaggedIdentityQuery(true), artistID)
-	} else {
-		rows, err = s.db.QueryContext(ctx, legacyTaggedIdentityQuery(false))
-	}
+	rows, err := query(legacyTaggedIdentityQueryScoped(scope))
 	if err != nil {
 		return nil, err
 	}
@@ -150,12 +213,7 @@ func (s *Store) artistTaggedMBIDs(ctx context.Context, artistID int64) (map[int6
 	if err = scanLegacy(rows); err != nil {
 		return nil, err
 	}
-	var albumRows *sql.Rows
-	if artistID > 0 {
-		albumRows, err = s.db.QueryContext(ctx, legacyAlbumArtistTaggedIdentityQuery(true), artistID)
-	} else {
-		albumRows, err = s.db.QueryContext(ctx, legacyAlbumArtistTaggedIdentityQuery(false))
-	}
+	albumRows, err := query(legacyAlbumArtistTaggedIdentityQueryScoped(scope))
 	if err != nil {
 		return nil, err
 	}

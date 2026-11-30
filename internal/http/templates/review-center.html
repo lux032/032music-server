@@ -36,6 +36,92 @@
 
     {{if .Notice}}<div class="toast" role="status">{{.Notice}}</div>{{end}}
 
+    <section class="review-hub-panel review-hub-tasks-panel"
+             aria-labelledby="review-hub-tasks-heading"
+             data-review-hub-tasks
+             data-active-url="/admin/review/tasks/active.json"
+             data-running-count="{{.ActiveTasks.RunningCount}}"
+             data-paused-count="{{.ActiveTasks.PausedCount}}"
+             data-auto-count="{{.ActiveTasks.ActiveAutoQueueCount}}"
+             data-icon-arrow="{{assetIconsSVG}}#icon-arrow-right"{{if not .ActiveTasks.HasAny}} hidden{{end}}>
+      <div class="review-hub-panel-head">
+        <div>
+          <h2 id="review-hub-tasks-heading">进行中的批量任务</h2>
+          <p>汇总审核与元数据补全链路的未完成批量任务；全部空闲时自动隐藏。</p>
+        </div>
+        <div class="review-hub-tasks-badges" data-review-hub-tasks-summary>
+          {{if gt .ActiveTasks.RunningCount 0}}<span class="review-hub-sig is-accent" data-summary-running>{{.ActiveTasks.RunningCount}} 项进行中</span>{{end}}
+          {{if gt .ActiveTasks.PausedCount 0}}<span class="review-hub-sig is-warn" data-summary-paused>{{.ActiveTasks.PausedCount}} 项暂停</span>{{end}}
+        </div>
+      </div>
+
+      <div class="review-hub-tasks-grid{{if eq (len .ActiveTasks.Tasks) 1}} is-single{{end}}" data-review-hub-tasks-list{{if eq (len .ActiveTasks.Tasks) 0}} hidden{{end}}>
+        {{range .ActiveTasks.Tasks}}
+        <article class="review-hub-task-card{{if eq .Status "paused"}} is-paused{{end}}"
+                 data-hub-task-key="{{.Key}}"
+                 data-hub-task-id="{{.ID}}"
+                 data-hub-task-instance="{{.Key}}:{{.ID}}"
+                 data-hub-task-status="{{.Status}}">
+          <header class="review-hub-task-top">
+            <div class="review-hub-task-title">
+              <span class="match-pulse-dot" aria-hidden="true"></span>
+              <strong data-task-field="title">{{.Title}}</strong>
+              <span class="run-status status-{{.Status}}" data-task-field="status" aria-live="polite">{{.StatusLabel}}</span>
+            </div>
+            <div class="run-actions review-hub-task-actions">
+              {{if .PauseURL}}
+              <form method="post" action="{{.PauseURL}}" data-task-action="pause"{{if ne .Status "running"}} hidden{{end}}>
+                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="secondary-button compact-button" data-pending-text="暂停中…">暂停</button>
+              </form>
+              {{end}}
+              {{if .ResumeURL}}
+              <form method="post" action="{{.ResumeURL}}" data-task-action="resume"{{if ne .Status "paused"}} hidden{{end}}>
+                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="compact-button" data-pending-text="继续中…">继续</button>
+              </form>
+              {{end}}
+              {{if .CancelURL}}
+              <form method="post" action="{{.CancelURL}}" data-task-action="cancel">
+                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                <input type="hidden" name="returnTo" value="/admin/review">
+                <button type="submit" class="secondary-button compact-button" data-pending-text="停止中…">停止</button>
+              </form>
+              {{end}}
+              {{if .StopJSONURL}}
+              <button type="button" class="secondary-button compact-button" data-task-action="stop-json" data-stop-url="{{.StopJSONURL}}">停止</button>
+              {{end}}
+              <a href="{{.WorkbenchURL}}" class="button-link match-ghost-btn compact-button review-hub-task-link">
+                <span>{{.WorkbenchLabel}}</span>
+                <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+              </a>
+            </div>
+          </header>
+          <div class="progress match-progress" role="progressbar" aria-label="{{.Title}} 进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{.Percent}}"><span data-task-field="progressBar" style="width:{{.Percent}}%"></span></div>
+          <div class="review-hub-task-meta">
+            <p class="run-counts" data-task-field="counts">{{.CountsText}}</p>
+            <small class="muted review-hub-task-current" data-task-field="current"{{if not .Current}} hidden{{end}}>{{if .Current}}当前：{{.Current}}{{end}}</small>
+          </div>
+          <small class="muted run-wait{{if and .WaitSource (gt .WaitTotalMS 0) (not (waitUntilFuture .WaitingUntil))}} is-historical{{end}}" data-run-field="wait" data-task-field="wait" aria-live="off" data-wait-source="{{.WaitSource}}" data-waiting-until="{{.WaitingUntil}}" data-wait-total-ms="{{.WaitTotalMS}}" data-run-status="{{.Status}}" data-pause-reason="{{.PauseReason}}">{{if and .WaitSource (waitUntilFuture .WaitingUntil)}}{{if runAutoResumes .Status .PauseReason}}限流 {{waitSourceLabel .WaitSource}} · 将于 {{clockOf .WaitingUntil}} 自动继续（累计等待 {{waitTotalLabel .WaitTotalMS}}）{{else}}限流 {{waitSourceLabel .WaitSource}} · 等待至 {{clockOf .WaitingUntil}}（累计等待 {{waitTotalLabel .WaitTotalMS}}）{{end}}{{else if and .WaitSource (gt .WaitTotalMS 0)}}历史限流（{{waitSourceLabel .WaitSource}}）累计等待 {{waitTotalLabel .WaitTotalMS}}{{end}}</small>
+          <small class="muted review-hub-task-pause-reason" data-task-field="pauseReason"{{if not (and (eq .Status "paused") .PauseReason)}} hidden{{end}}>{{if and (eq .Status "paused") .PauseReason}}暂停原因：{{pauseReasonLabel .PauseReason}}{{end}}</small>
+          <small class="run-error" data-task-field="error"{{if not .ErrorMessage}} hidden{{end}}>{{.ErrorMessage}}</small>
+        </article>
+        {{end}}
+      </div>
+
+      <div class="review-hub-auto-queues" data-review-hub-auto-queues{{if eq (len .ActiveTasks.AutoQueues) 0}} hidden{{end}}>
+        {{range .ActiveTasks.AutoQueues}}
+        <a class="review-hub-auto-queue-chip" href="{{.WorkbenchURL}}" data-auto-queue-key="{{.Key}}">
+          <span class="match-pulse-dot" aria-hidden="true"{{if eq .Active 0}} hidden{{end}}></span>
+          <span data-auto-queue-text>{{.SummaryText}}</span>
+          <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-arrow-right"></use></svg>
+        </a>
+        {{end}}
+      </div>
+    </section>
+
     {{if .HasQuickWinsPanel}}
     <section class="review-hub-panel review-hub-quick-wins" aria-labelledby="review-hub-qw-heading">
       <div class="review-hub-panel-head">
@@ -47,80 +133,6 @@
         <span class="review-hub-sig is-accent">可一键直清 {{.QuickWinSavings}} 项</span>
         {{end}}
       </div>
-
-      {{with .ActiveWorksAIRun}}
-      <div class="review-hub-ai-run-slot" data-run-tasks data-active-url="/admin/ai-review/runs/active.json?group=works" data-run-type="aiReview">
-        <article class="review-hub-ai-run{{if eq .Status "paused"}} is-paused{{end}}" data-run-card data-run-id="{{.ID}}" data-run-status="{{.Status}}">
-          <header class="review-hub-ai-run-top">
-            <div class="review-hub-ai-run-title">
-              <span class="match-pulse-dot" aria-hidden="true"></span>
-              <strong>作品 AI 预审 #{{.ID}} · {{aiReviewScopeLabel .Scope}}</strong>
-              <span class="run-status status-{{.Status}}" data-run-field="status" aria-live="polite">{{runStatusLabel .Status}}</span>
-            </div>
-            <div class="run-actions">
-              <form method="post" action="/admin/ai-review/runs/{{.ID}}/pause" data-run-action="pause"{{if ne .Status "running"}} hidden{{end}}>
-                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
-                <input type="hidden" name="returnTo" value="/admin/review">
-                <button type="submit" class="secondary-button compact-button" data-pending-text="暂停中…">暂停</button>
-              </form>
-              <form method="post" action="/admin/ai-review/runs/{{.ID}}/resume" data-run-action="resume"{{if ne .Status "paused"}} hidden{{end}}>
-                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
-                <input type="hidden" name="returnTo" value="/admin/review">
-                <button type="submit" class="compact-button" data-pending-text="继续中…">继续</button>
-              </form>
-              <form method="post" action="/admin/ai-review/runs/{{.ID}}/cancel" data-run-action="cancel">
-                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
-                <input type="hidden" name="returnTo" value="/admin/review">
-                <button type="submit" class="secondary-button compact-button" data-pending-text="停止中…">停止</button>
-              </form>
-            </div>
-          </header>
-          <div class="progress match-progress" role="progressbar" aria-label="作品 AI 预审进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{percentDone .Processed .Total}}"><span data-run-field="progressBar" style="width:{{percentDone .Processed .Total}}%"></span></div>
-          <div class="review-hub-ai-run-meta">
-            <p class="run-counts" data-run-field="counts">处理 {{.Processed}} / {{.Total}} · AI 自动处理 {{.AutoApplied}} · 给建议 {{.Recommended}} · 不确定 {{.Uncertain}} · 跳过 {{.Skipped}} · 失败 {{.Failed}}</p>
-            <small class="muted" data-run-field="current">{{if .CurrentLabel}}当前：{{.CurrentLabel}}{{end}}</small>
-          </div>
-          <small class="run-error" data-run-field="error">{{.ErrorMessage}}</small>
-        </article>
-      </div>
-      {{end}}
-
-      {{with .ActiveArtistAIRun}}
-      <div class="review-hub-ai-run-slot" data-run-tasks data-active-url="/admin/ai-review/runs/active.json?group=artists" data-run-type="aiReview">
-        <article class="review-hub-ai-run{{if eq .Status "paused"}} is-paused{{end}}" data-run-card data-run-id="{{.ID}}" data-run-status="{{.Status}}">
-          <header class="review-hub-ai-run-top">
-            <div class="review-hub-ai-run-title">
-              <span class="match-pulse-dot" aria-hidden="true"></span>
-              <strong>艺人 AI 预审 #{{.ID}} · {{aiReviewScopeLabel .Scope}}</strong>
-              <span class="run-status status-{{.Status}}" data-run-field="status" aria-live="polite">{{runStatusLabel .Status}}</span>
-            </div>
-            <div class="run-actions">
-              <form method="post" action="/admin/ai-review/runs/{{.ID}}/pause" data-run-action="pause"{{if ne .Status "running"}} hidden{{end}}>
-                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
-                <input type="hidden" name="returnTo" value="/admin/review">
-                <button type="submit" class="secondary-button compact-button" data-pending-text="暂停中…">暂停</button>
-              </form>
-              <form method="post" action="/admin/ai-review/runs/{{.ID}}/resume" data-run-action="resume"{{if ne .Status "paused"}} hidden{{end}}>
-                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
-                <input type="hidden" name="returnTo" value="/admin/review">
-                <button type="submit" class="compact-button" data-pending-text="继续中…">继续</button>
-              </form>
-              <form method="post" action="/admin/ai-review/runs/{{.ID}}/cancel" data-run-action="cancel">
-                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
-                <input type="hidden" name="returnTo" value="/admin/review">
-                <button type="submit" class="secondary-button compact-button" data-pending-text="停止中…">停止</button>
-              </form>
-            </div>
-          </header>
-          <div class="progress match-progress" role="progressbar" aria-label="艺人 AI 预审进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{percentDone .Processed .Total}}"><span data-run-field="progressBar" style="width:{{percentDone .Processed .Total}}%"></span></div>
-          <div class="review-hub-ai-run-meta">
-            <p class="run-counts" data-run-field="counts">处理 {{.Processed}} / {{.Total}} · AI 自动处理 {{.AutoApplied}} · 给建议 {{.Recommended}} · 不确定 {{.Uncertain}} · 跳过 {{.Skipped}} · 失败 {{.Failed}}</p>
-            <small class="muted" data-run-field="current">{{if .CurrentLabel}}当前：{{.CurrentLabel}}{{end}}</small>
-          </div>
-          <small class="run-error" data-run-field="error">{{.ErrorMessage}}</small>
-        </article>
-      </div>
-      {{end}}
 
       <div class="review-hub-qw-list">
         {{if gt .Summary.ConvergeableConflictCount 0}}
@@ -195,6 +207,9 @@
                 <input type="hidden" name="returnTo" value="/admin/review">
                 <button type="submit" class="secondary-button compact-button" data-pending-text="启动中…">启动艺人 AI 预审</button>
               </form>
+              {{end}}
+              {{if and (or (eq .Summary.Core.WorkTotal 0) .ActiveWorksAIRun) (or (eq .ArtistAIScopePending 0) .ActiveArtistAIRun) (or (gt .Summary.Core.WorkTotal 0) (gt .ArtistAIScopePending 0))}}
+              <span class="review-hub-sig">进度已汇总至顶部任务区</span>
               {{end}}
               {{if and (eq .Summary.Core.WorkTotal 0) (eq .ArtistAIScopePending 0)}}
               <a href="/admin/settings/ai" class="button-link secondary-button compact-button">AI 设置</a>
@@ -379,18 +394,20 @@
             <span class="review-hub-num{{if eq .Summary.Core.ArtistAvatars 0}} is-zero{{end}}">{{.Summary.Core.ArtistAvatars}}</span>
           </div>
 
-          {{if .Summary.AvatarPreviewCandidates}}
+          {{if .AvatarPreviews}}
           <div class="review-hub-avatar-strip" aria-label="待审头像预览">
-            {{range .Summary.AvatarPreviewCandidates}}
+            {{range .AvatarPreviews}}
             <a class="review-hub-avatar-pair" href="/admin/matches?tab=avatars{{if ne .Kind "audit_review"}}&amp;filter=replacement{{end}}" title="{{.ArtistName}}{{if .Reason}}：{{.Reason}}{{end}}">
-              {{if and (ne .Kind "audit_review") .CurrentImageURL}}
+              {{if and (ne .Kind "audit_review") .CurrentImageURL .HasCachedCandidate}}
               <img class="review-hub-avatar-thumb" src="{{thumb .CurrentImageURL 64}}" alt="" width="28" height="28" loading="lazy" decoding="async">
               <span class="review-hub-avatar-arrow" aria-hidden="true">→</span>
-              <img class="review-hub-avatar-thumb" src="/admin/matches/images/candidates/{{.ID}}/preview" alt="" width="28" height="28" loading="lazy" decoding="async">
+              <img class="review-hub-avatar-thumb" src="/admin/matches/images/candidates/{{.ID}}/preview?cachedOnly=1&amp;size=64" data-avatar-preview-img alt="" width="28" height="28" loading="lazy" decoding="async">
               {{else if .CurrentImageURL}}
               <img class="review-hub-avatar-thumb" src="{{thumb .CurrentImageURL 64}}" alt="" width="28" height="28" loading="lazy" decoding="async">
+              {{else if .HasCachedCandidate}}
+              <img class="review-hub-avatar-thumb" src="/admin/matches/images/candidates/{{.ID}}/preview?cachedOnly=1&amp;size=64" data-avatar-preview-img alt="" width="28" height="28" loading="lazy" decoding="async">
               {{else}}
-              <img class="review-hub-avatar-thumb" src="/admin/matches/images/candidates/{{.ID}}/preview" alt="" width="28" height="28" loading="lazy" decoding="async">
+              <span class="review-hub-avatar-placeholder" aria-hidden="true"><svg class="icon icon-sm"><use href="{{assetIconsSVG}}#icon-image"></use></svg></span>
               {{end}}
               <span class="review-hub-avatar-name">{{.ArtistName}}</span>
             </a>

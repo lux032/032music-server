@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -10,6 +12,63 @@ import (
 
 	"github.com/lux032/032music-server/internal/storage"
 )
+
+type reviewHubAvatarPreview struct {
+	ID                 int64
+	ArtistName         string
+	Kind               string
+	Reason             string
+	CurrentImageURL    string
+	HasCachedCandidate bool
+}
+
+type reviewHubTaskItem struct {
+	Key            string `json:"key"`
+	Kind           string `json:"kind"`
+	ID             int64  `json:"id"`
+	Title          string `json:"title"`
+	Status         string `json:"status"`
+	StatusLabel    string `json:"statusLabel"`
+	Processed      int    `json:"processed"`
+	Total          int    `json:"total"`
+	Percent        int    `json:"percent"`
+	CountsText     string `json:"countsText"`
+	Current        string `json:"current,omitempty"`
+	WaitSource     string `json:"waitSource,omitempty"`
+	WaitingUntil   string `json:"waitingUntil,omitempty"`
+	WaitTotalMS    int64  `json:"waitTotalMs,omitempty"`
+	PauseReason    string `json:"pauseReason,omitempty"`
+	ErrorMessage   string `json:"errorMessage,omitempty"`
+	WorkbenchURL   string `json:"workbenchUrl"`
+	WorkbenchLabel string `json:"workbenchLabel"`
+	PauseURL       string `json:"pauseUrl,omitempty"`
+	ResumeURL      string `json:"resumeUrl,omitempty"`
+	CancelURL      string `json:"cancelUrl,omitempty"`
+	StopJSONURL    string `json:"stopJsonUrl,omitempty"`
+}
+
+type reviewHubAutoQueueItem struct {
+	Key          string `json:"key"`
+	Label        string `json:"label"`
+	Active       int    `json:"active"`
+	Processed    int    `json:"processed"`
+	Failed       int    `json:"failed"`
+	Current      string `json:"current,omitempty"`
+	SummaryText  string `json:"summaryText"`
+	WorkbenchURL string `json:"workbenchUrl"`
+}
+
+type reviewHubActiveTasks struct {
+	RunningCount         int                      `json:"runningCount"`
+	PausedCount          int                      `json:"pausedCount"`
+	ActiveAutoQueueCount int                      `json:"activeAutoQueueCount"`
+	Tasks                []reviewHubTaskItem      `json:"tasks"`
+	AutoQueues           []reviewHubAutoQueueItem `json:"autoQueues"`
+}
+
+func (t reviewHubActiveTasks) HasAny() bool {
+	return len(t.Tasks) > 0 || t.ActiveAutoQueueCount > 0
+}
 
 type reviewHubUndoItem struct {
 	KindLabel    string
@@ -33,6 +92,8 @@ type reviewHubPageData struct {
 	Notice  string
 	Summary storage.ReviewHubSummary
 
+	ActiveTasks       reviewHubActiveTasks
+	AvatarPreviews    []reviewHubAvatarPreview
 	AIConfigured      bool
 	AIReviewEnabled   bool
 	ActiveWorksAIRun  *storage.AIReviewRun
@@ -51,10 +112,7 @@ func (d reviewHubPageData) QuickWinSavings() int {
 }
 
 func (d reviewHubPageData) HasQuickWinsPanel() bool {
-	return d.Summary.Core.Total() > 0 ||
-		d.ActiveWorksAIRun != nil ||
-		d.ActiveArtistAIRun != nil ||
-		len(d.UndoItems) > 0
+	return d.Summary.Core.Total() > 0 || len(d.UndoItems) > 0
 }
 
 func (d reviewHubPageData) WorkReviewDefaultTab() string {
@@ -251,73 +309,79 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 		})
 	}
 
-	if snap, err := a.audioAnalysisSnapshot(ctx); err != nil {
-		a.logger.Warn("review hub audio analysis snapshot", "error", err)
-		ops = append(ops, reviewHubOpsItem{
-			Title:       "声学分析状态暂时不可用",
-			Subtitle:    "无法读取声学分析失败统计，请进入声学分析页核对。",
-			URL:         audioAnalysisPath,
-			ActionLabel: "前往核对",
-			Tone:        "warn",
-		})
-	} else if snap.Stats != nil && (snap.Stats.PermanentFailures > 0 || snap.Stats.RetryPending > 0) {
-		tone := "warn"
-		if snap.Stats.PermanentFailures > 0 {
-			tone = "danger"
+	if a.audioAnalysis != nil {
+		if perm, retry, err := a.audioAnalysis.FailureSummary(ctx); err != nil {
+			a.logger.Warn("review hub audio analysis failure summary", "error", err)
+			ops = append(ops, reviewHubOpsItem{
+				Title:       "声学分析状态暂时不可用",
+				Subtitle:    "无法读取声学分析失败统计，请进入声学分析页核对。",
+				URL:         audioAnalysisPath,
+				ActionLabel: "前往核对",
+				Tone:        "warn",
+			})
+		} else if perm > 0 || retry > 0 {
+			tone := "warn"
+			if perm > 0 {
+				tone = "danger"
+			}
+			ops = append(ops, reviewHubOpsItem{
+				Title:       "声学分析失败：" + formatFailureSummary(perm, retry, "永久失败", "等待重试"),
+				Subtitle:    "永久失败曲目在文件变化前不再自动重试，可在声学分析页查看错误或手动重试。",
+				URL:         audioAnalysisPath,
+				ActionLabel: "查看失败",
+				Tone:        tone,
+			})
 		}
-		ops = append(ops, reviewHubOpsItem{
-			Title:       "声学分析失败：" + formatFailureSummary(snap.Stats.PermanentFailures, snap.Stats.RetryPending, "永久失败", "等待重试"),
-			Subtitle:    "永久失败曲目在文件变化前不再自动重试，可在声学分析页查看错误或手动重试。",
-			URL:         audioAnalysisPath,
-			ActionLabel: "查看失败",
-			Tone:        tone,
-		})
 	}
 
-	if snap, err := a.aiTaggingSnapshot(ctx); err != nil {
-		a.logger.Warn("review hub ai tagging snapshot", "error", err)
-		ops = append(ops, reviewHubOpsItem{
-			Title:       "AI 打标状态暂时不可用",
-			Subtitle:    "无法读取 AI 打标失败统计，请进入打标页核对。",
-			URL:         aiTaggingPath,
-			ActionLabel: "前往核对",
-			Tone:        "warn",
-		})
-	} else if snap.Stats != nil && (snap.Stats.Permanent > 0 || snap.Stats.RetryPending > 0) {
-		tone := "warn"
-		if snap.Stats.Permanent > 0 {
-			tone = "danger"
+	if a.aiTagging != nil {
+		if perm, retry, err := a.aiTagging.FailureSummary(ctx); err != nil {
+			a.logger.Warn("review hub ai tagging failure summary", "error", err)
+			ops = append(ops, reviewHubOpsItem{
+				Title:       "AI 打标状态暂时不可用",
+				Subtitle:    "无法读取 AI 打标失败统计，请进入打标页核对。",
+				URL:         aiTaggingPath,
+				ActionLabel: "前往核对",
+				Tone:        "warn",
+			})
+		} else if perm > 0 || retry > 0 {
+			tone := "warn"
+			if perm > 0 {
+				tone = "danger"
+			}
+			ops = append(ops, reviewHubOpsItem{
+				Title:       "AI 打标失败：" + formatFailureSummary(perm, retry, "暂停重试", "等待自动重试"),
+				Subtitle:    "可在 AI 打标页查看错误详情并手动重试失败曲目。",
+				URL:         aiTaggingPath,
+				ActionLabel: "查看失败",
+				Tone:        tone,
+			})
 		}
-		ops = append(ops, reviewHubOpsItem{
-			Title:       "AI 打标失败：" + formatFailureSummary(snap.Stats.Permanent, snap.Stats.RetryPending, "暂停重试", "等待自动重试"),
-			Subtitle:    "可在 AI 打标页查看错误详情并手动重试失败曲目。",
-			URL:         aiTaggingPath,
-			ActionLabel: "查看失败",
-			Tone:        tone,
-		})
 	}
 
-	if snap, err := a.loudnessSnapshot(ctx); err != nil {
-		a.logger.Warn("review hub loudness snapshot", "error", err)
-		ops = append(ops, reviewHubOpsItem{
-			Title:       "响度分析状态暂时不可用",
-			Subtitle:    "无法读取响度分析失败统计，请进入响度分析页核对。",
-			URL:         loudnessPath,
-			ActionLabel: "前往核对",
-			Tone:        "warn",
-		})
-	} else if snap.Stats != nil && (snap.Stats.PermanentFailures > 0 || snap.Stats.RetryPending > 0) {
-		tone := "warn"
-		if snap.Stats.PermanentFailures > 0 {
-			tone = "danger"
+	if a.loudness != nil {
+		if perm, retry, err := a.loudness.FailureSummary(ctx); err != nil {
+			a.logger.Warn("review hub loudness failure summary", "error", err)
+			ops = append(ops, reviewHubOpsItem{
+				Title:       "响度分析状态暂时不可用",
+				Subtitle:    "无法读取响度分析失败统计，请进入响度分析页核对。",
+				URL:         loudnessPath,
+				ActionLabel: "前往核对",
+				Tone:        "warn",
+			})
+		} else if perm > 0 || retry > 0 {
+			tone := "warn"
+			if perm > 0 {
+				tone = "danger"
+			}
+			ops = append(ops, reviewHubOpsItem{
+				Title:       "响度测量失败：" + formatFailureSummary(perm, retry, "无法分析", "等待重试"),
+				Subtitle:    "无法分析的曲目可能静音或损坏，文件变化前不再自动重试。",
+				URL:         loudnessPath,
+				ActionLabel: "查看失败",
+				Tone:        tone,
+			})
 		}
-		ops = append(ops, reviewHubOpsItem{
-			Title:       "响度测量失败：" + formatFailureSummary(snap.Stats.PermanentFailures, snap.Stats.RetryPending, "无法分析", "等待重试"),
-			Subtitle:    "无法分析的曲目可能静音或损坏，文件变化前不再自动重试。",
-			URL:         loudnessPath,
-			ActionLabel: "查看失败",
-			Tone:        tone,
-		})
 	}
 
 	if lfm, err := a.store.LastFMScrobbleSettings(ctx); err != nil {
@@ -389,6 +453,402 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 	return ops
 }
 
+func (a *App) buildReviewHubAvatarPreviews(cands []storage.ArtistImageCandidate) []reviewHubAvatarPreview {
+	if len(cands) == 0 {
+		return nil
+	}
+	out := make([]reviewHubAvatarPreview, 0, len(cands))
+	for _, cand := range cands {
+		hasCached := false
+		if cand.Kind != "audit_review" && a.enrichment != nil {
+			hasCached = a.enrichment.HasCachedCandidatePreview(cand.ImageURL)
+		}
+		out = append(out, reviewHubAvatarPreview{
+			ID:                 cand.ID,
+			ArtistName:         cand.ArtistName,
+			Kind:               cand.Kind,
+			Reason:             cand.Reason,
+			CurrentImageURL:    cand.CurrentImageURL,
+			HasCachedCandidate: hasCached,
+		})
+	}
+	return out
+}
+
+func formatArtistImageCountsText(r storage.ArtistImageBackfillRun) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "处理 %d / %d · 已缓存 %d", r.Processed, r.Total, r.Cached)
+	if r.Kept > 0 {
+		fmt.Fprintf(&b, " · 已保留 %d", r.Kept)
+	}
+	if r.Replaced > 0 {
+		fmt.Fprintf(&b, " · 已替换 %d", r.Replaced)
+	}
+	if r.Cleared > 0 {
+		fmt.Fprintf(&b, " · 已清理 %d", r.Cleared)
+	}
+	fmt.Fprintf(&b, " · 无地址 %d · 跳过 %d · 失败 %d", r.NoURL, r.Skipped, r.Failed)
+	if r.Candidate > 0 {
+		fmt.Fprintf(&b, " · 送审 %d", r.Candidate)
+	}
+	return b.String()
+}
+
+func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activeArtistAI *storage.AIReviewRun, loadAI bool) (reviewHubActiveTasks, bool) {
+	out := reviewHubActiveTasks{
+		Tasks:      []reviewHubTaskItem{},
+		AutoQueues: []reviewHubAutoQueueItem{},
+	}
+	hadErr := false
+	addTask := func(item reviewHubTaskItem) {
+		switch item.Status {
+		case "running", "queued":
+			out.RunningCount++
+		case "paused":
+			out.PausedCount++
+		}
+		out.Tasks = append(out.Tasks, item)
+	}
+
+	// 1. 元数据自动增强（Bangumi）
+	if run, err := a.store.UnfinishedDurableEnrichmentRun(ctx); err == nil {
+		dto := enrichmentRunDTO(run)
+		title := fmt.Sprintf("元数据自动增强 #%d · %s", run.ID, enrichmentScopeLabel(dto))
+		if run.Force {
+			title += " · 强制刷新"
+		}
+		addTask(reviewHubTaskItem{
+			Key:            "enrichment",
+			Kind:           "enrichment",
+			ID:             run.ID,
+			Title:          title,
+			Status:         run.Status,
+			StatusLabel:    runStatusLabel(run.Status),
+			Processed:      run.Processed,
+			Total:          run.Total,
+			Percent:        percentDone(run.Processed, run.Total),
+			CountsText:     fmt.Sprintf("处理 %d / %d · 成功 %d · 跳过 %d · 审核 %d · 失败 %d", run.Processed, run.Total, run.Succeeded, run.Skipped, run.Review, run.Failed),
+			Current:        run.Current,
+			WaitSource:     run.WaitSource,
+			WaitingUntil:   run.WaitingUntil,
+			WaitTotalMS:    run.WaitTotalMS,
+			PauseReason:    run.PauseReason,
+			ErrorMessage:   run.ErrorMessage,
+			WorkbenchURL:   "/admin/enrichment",
+			WorkbenchLabel: "增强页",
+			PauseURL:       fmt.Sprintf("/admin/enrichment/runs/%d/pause", run.ID),
+			ResumeURL:      fmt.Sprintf("/admin/enrichment/runs/%d/resume", run.ID),
+			CancelURL:      fmt.Sprintf("/admin/enrichment/runs/%d/cancel", run.ID),
+		})
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		hadErr = true
+		a.logger.Warn("review hub active enrichment run", "error", err)
+	}
+
+	// 2. 艺术家身份匹配
+	if run, err := a.store.UnfinishedDurableArtistRun(ctx); err == nil {
+		addTask(reviewHubTaskItem{
+			Key:            "artistMatch",
+			Kind:           "artist",
+			ID:             run.ID,
+			Title:          fmt.Sprintf("艺术家身份匹配 #%d · %s", run.ID, artistScanModeLabel(run.ScanMode)),
+			Status:         run.Status,
+			StatusLabel:    runStatusLabel(run.Status),
+			Processed:      run.Processed,
+			Total:          run.Total,
+			Percent:        percentDone(run.Processed, run.Total),
+			CountsText:     fmt.Sprintf("处理 %d / %d · 匹配 %d · 审核 %d · 无结果 %d · 跳过 %d · 失败 %d", run.Processed, run.Total, run.Matched, run.Review, run.NoResult, run.Skipped, run.Failed),
+			Current:        run.Current,
+			WaitSource:     run.WaitSource,
+			WaitingUntil:   run.WaitingUntil,
+			WaitTotalMS:    run.WaitTotalMS,
+			PauseReason:    run.PauseReason,
+			ErrorMessage:   run.ErrorMessage,
+			WorkbenchURL:   "/admin/matches?tab=tasks",
+			WorkbenchLabel: "任务与补全",
+			PauseURL:       fmt.Sprintf("/admin/matches/runs/%d/pause", run.ID),
+			ResumeURL:      fmt.Sprintf("/admin/matches/runs/%d/resume", run.ID),
+			CancelURL:      fmt.Sprintf("/admin/matches/runs/%d/cancel", run.ID),
+		})
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		hadErr = true
+		a.logger.Warn("review hub active artist run", "error", err)
+	}
+
+	// 3. 艺术家头像补全 / AI 视觉质检
+	if run, err := a.store.UnfinishedArtistImageBackfillRun(ctx); err == nil {
+		title := fmt.Sprintf("头像补全任务 #%d", run.ID)
+		if run.Mode != "" {
+			title += " · " + artistImageModeLabel(run.Mode)
+		}
+		addTask(reviewHubTaskItem{
+			Key:            "artistImage",
+			Kind:           "artistImage",
+			ID:             run.ID,
+			Title:          title,
+			Status:         run.Status,
+			StatusLabel:    runStatusLabel(run.Status),
+			Processed:      run.Processed,
+			Total:          run.Total,
+			Percent:        percentDone(run.Processed, run.Total),
+			CountsText:     formatArtistImageCountsText(run),
+			Current:        run.Current,
+			WaitSource:     run.WaitSource,
+			WaitingUntil:   run.WaitingUntil,
+			WaitTotalMS:    run.WaitTotalMS,
+			PauseReason:    run.PauseReason,
+			ErrorMessage:   run.ErrorMessage,
+			WorkbenchURL:   "/admin/matches?tab=avatars",
+			WorkbenchLabel: "待审头像",
+			PauseURL:       fmt.Sprintf("/admin/matches/images/runs/%d/pause", run.ID),
+			ResumeURL:      fmt.Sprintf("/admin/matches/images/runs/%d/resume", run.ID),
+			CancelURL:      fmt.Sprintf("/admin/matches/images/runs/%d/cancel", run.ID),
+		})
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		hadErr = true
+		a.logger.Warn("review hub active artist image run", "error", err)
+	}
+
+	// 4. 待审头像批量联网搜图队列
+	if a.enrichment != nil {
+		sq := a.enrichment.ArtistImageSearchQueueSnapshot()
+		if sq.Status == "running" || sq.Waiting > 0 {
+			addTask(reviewHubTaskItem{
+				Key:            "avatarSearch",
+				Kind:           "avatarSearch",
+				ID:             1,
+				Title:          "待审头像联网搜图队列",
+				Status:         "running",
+				StatusLabel:    runStatusLabel("running"),
+				Processed:      sq.Completed,
+				Total:          sq.Total,
+				Percent:        percentDone(sq.Completed, sq.Total),
+				CountsText:     fmt.Sprintf("已搜 %d / %d · 待搜 %d · 找到 %d · 未找到 %d · 失败 %d", sq.Completed, sq.Total, sq.Waiting, sq.Found, sq.NotFound, sq.Failed),
+				Current:        sq.CurrentArtist,
+				WorkbenchURL:   "/admin/matches?tab=avatars",
+				WorkbenchLabel: "待审头像",
+				StopJSONURL:    "/admin/matches/images/search-queue/stop",
+			})
+		}
+	}
+
+	// 5. 人物简介批量补全
+	if run, err := a.store.UnfinishedArtistBiographyBackfillRun(ctx); err == nil {
+		title := fmt.Sprintf("人物简介补全 #%d", run.ID)
+		if run.Scope != "" {
+			title += " · " + artistBioScopeLabel(run.Scope)
+		}
+		if run.Mode != "" {
+			title += " · " + artistBioModeLabel(run.Mode)
+		}
+		addTask(reviewHubTaskItem{
+			Key:            "artistBio",
+			Kind:           "artistBio",
+			ID:             run.ID,
+			Title:          title,
+			Status:         run.Status,
+			StatusLabel:    runStatusLabel(run.Status),
+			Processed:      run.Processed,
+			Total:          run.Total,
+			Percent:        percentDone(run.Processed, run.Total),
+			CountsText:     fmt.Sprintf("处理 %d / %d · 已补全 %d · 无简介 %d · 跳过 %d · 失败 %d", run.Processed, run.Total, run.Filled, run.Missing, run.Skipped, run.Failed),
+			Current:        run.Current,
+			WaitSource:     run.WaitSource,
+			WaitingUntil:   run.WaitingUntil,
+			WaitTotalMS:    run.WaitTotalMS,
+			PauseReason:    run.PauseReason,
+			ErrorMessage:   run.ErrorMessage,
+			WorkbenchURL:   "/admin/matches?tab=tasks",
+			WorkbenchLabel: "任务与补全",
+			PauseURL:       fmt.Sprintf("/admin/matches/biographies/runs/%d/pause", run.ID),
+			ResumeURL:      fmt.Sprintf("/admin/matches/biographies/runs/%d/resume", run.ID),
+			CancelURL:      fmt.Sprintf("/admin/matches/biographies/runs/%d/cancel", run.ID),
+		})
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		hadErr = true
+		a.logger.Warn("review hub active artist bio run", "error", err)
+	}
+
+	// 6. 中文别名批量补全队列（仅在功能开启或存在运行中作业时展示，避免已关闭功能残留排队项误报进行中）
+	if aliasStats, err := a.store.ArtistAliasStats(ctx); err == nil {
+		if aliasStats.Queued+aliasStats.Running > 0 {
+			aliasSettings, sErr := a.store.ArtistAliasSettings(ctx)
+			if sErr != nil {
+				hadErr = true
+				a.logger.Warn("review hub artist alias settings", "error", sErr)
+			} else if aliasSettings.Enabled || aliasStats.Running > 0 {
+				status := "running"
+				if aliasSettings.Paused {
+					status = "paused"
+				}
+				done := aliasStats.Filled + aliasStats.Missing + aliasStats.Review + aliasStats.Failed + aliasStats.Skipped
+				total := done + aliasStats.Queued + aliasStats.Running
+				current := ""
+				if a.artistAliases != nil {
+					current = strings.TrimSpace(a.artistAliases.Detail())
+				}
+				addTask(reviewHubTaskItem{
+					Key:            "artistAlias",
+					Kind:           "artistAlias",
+					ID:             1,
+					Title:          "中文别名批量补全",
+					Status:         status,
+					StatusLabel:    runStatusLabel(status),
+					Processed:      done,
+					Total:          total,
+					Percent:        percentDone(done, total),
+					CountsText:     fmt.Sprintf("待处理 %d · 处理中 %d · 已补全 %d · 待审核 %d · 未找到 %d · 失败 %d", aliasStats.Queued, aliasStats.Running, aliasStats.Filled, aliasStats.Pending, aliasStats.Missing, aliasStats.Failed),
+					Current:        current,
+					WorkbenchURL:   artistAliasPath,
+					WorkbenchLabel: "中文别名",
+					PauseURL:       artistAliasPath + "/pause",
+					ResumeURL:      artistAliasPath + "/resume",
+				})
+			}
+		}
+	} else {
+		hadErr = true
+		a.logger.Warn("review hub artist alias stats", "error", err)
+	}
+
+	// 7 & 8. 作品 AI 预审与艺人 AI 预审
+	if loadAI {
+		worksScopes := []string{"works_all", "albums", "tracks", "works", "series"}
+		artistScopes := []string{"artists_all", "artist_matches", "credit_splits"}
+		if run, ok, err := a.store.ActiveAIReviewRun(ctx, worksScopes); err != nil {
+			hadErr = true
+			a.logger.Warn("review hub active works ai review run", "error", err)
+		} else if ok {
+			cp := run
+			activeWorksAI = &cp
+		}
+		if run, ok, err := a.store.ActiveAIReviewRun(ctx, artistScopes); err != nil {
+			hadErr = true
+			a.logger.Warn("review hub active artists ai review run", "error", err)
+		} else if ok {
+			cp := run
+			activeArtistAI = &cp
+		}
+	}
+	if activeWorksAI != nil {
+		r := activeWorksAI
+		addTask(reviewHubTaskItem{
+			Key:            "aiReviewWorks",
+			Kind:           "aiReview",
+			ID:             r.ID,
+			Title:          fmt.Sprintf("作品 AI 预审 #%d · %s", r.ID, aiReviewScopeLabel(r.Scope)),
+			Status:         r.Status,
+			StatusLabel:    runStatusLabel(r.Status),
+			Processed:      r.Processed,
+			Total:          r.Total,
+			Percent:        percentDone(r.Processed, r.Total),
+			CountsText:     fmt.Sprintf("处理 %d / %d · AI 自动处理 %d · 给建议 %d · 不确定 %d · 跳过 %d · 失败 %d", r.Processed, r.Total, r.AutoApplied, r.Recommended, r.Uncertain, r.Skipped, r.Failed),
+			Current:        r.CurrentLabel,
+			ErrorMessage:   r.ErrorMessage,
+			WorkbenchURL:   "/admin/work-review",
+			WorkbenchLabel: "作品审核",
+			PauseURL:       fmt.Sprintf("/admin/ai-review/runs/%d/pause", r.ID),
+			ResumeURL:      fmt.Sprintf("/admin/ai-review/runs/%d/resume", r.ID),
+			CancelURL:      fmt.Sprintf("/admin/ai-review/runs/%d/cancel", r.ID),
+		})
+	}
+	if activeArtistAI != nil {
+		r := activeArtistAI
+		addTask(reviewHubTaskItem{
+			Key:            "aiReviewArtists",
+			Kind:           "aiReview",
+			ID:             r.ID,
+			Title:          fmt.Sprintf("艺人 AI 预审 #%d · %s", r.ID, aiReviewScopeLabel(r.Scope)),
+			Status:         r.Status,
+			StatusLabel:    runStatusLabel(r.Status),
+			Processed:      r.Processed,
+			Total:          r.Total,
+			Percent:        percentDone(r.Processed, r.Total),
+			CountsText:     fmt.Sprintf("处理 %d / %d · AI 自动处理 %d · 给建议 %d · 不确定 %d · 跳过 %d · 失败 %d", r.Processed, r.Total, r.AutoApplied, r.Recommended, r.Uncertain, r.Skipped, r.Failed),
+			Current:        r.CurrentLabel,
+			ErrorMessage:   r.ErrorMessage,
+			WorkbenchURL:   "/admin/matches?tab=identity",
+			WorkbenchLabel: "身份审核",
+			PauseURL:       fmt.Sprintf("/admin/ai-review/runs/%d/pause", r.ID),
+			ResumeURL:      fmt.Sprintf("/admin/ai-review/runs/%d/resume", r.ID),
+			CancelURL:      fmt.Sprintf("/admin/ai-review/runs/%d/cancel", r.ID),
+		})
+	}
+
+	// 新确认艺人后台自动队列（头像自动补图 / 简介自动补全）
+	if a.enrichment != nil {
+		imgAQ := a.enrichment.ArtistImageAutoQueueStatus(ctx)
+		if imgActive := imgAQ.Pending + imgAQ.Running; imgActive > 0 {
+			summary := fmt.Sprintf("新确认艺人自动补图 · 排队 %d", imgActive)
+			if imgAQ.CurrentArtist != "" {
+				summary += " · 当前：" + imgAQ.CurrentArtist
+			}
+			if imgAQ.Processed > 0 {
+				summary += fmt.Sprintf(" · 本次已处理 %d", imgAQ.Processed)
+			}
+			out.ActiveAutoQueueCount++
+			out.AutoQueues = append(out.AutoQueues, reviewHubAutoQueueItem{
+				Key:          "artistImageAuto",
+				Label:        "新确认艺人自动补图",
+				Active:       imgActive,
+				Processed:    imgAQ.Processed,
+				Failed:       imgAQ.Failed,
+				Current:      imgAQ.CurrentArtist,
+				SummaryText:  summary,
+				WorkbenchURL: "/admin/matches?tab=avatars",
+			})
+		}
+		bioAQ := a.enrichment.ArtistBiographyAutoQueueStatus(ctx)
+		if bioActive := bioAQ.Pending + bioAQ.Running; bioActive > 0 {
+			summary := fmt.Sprintf("新确认艺人自动补简介 · 排队 %d", bioActive)
+			if bioAQ.CurrentArtist != "" {
+				summary += " · 当前：" + bioAQ.CurrentArtist
+			}
+			if bioAQ.Processed > 0 {
+				summary += fmt.Sprintf(" · 本次已处理 %d", bioAQ.Processed)
+			}
+			if bioAQ.Failed > 0 {
+				summary += fmt.Sprintf(" · 失败 %d", bioAQ.Failed)
+			}
+			out.ActiveAutoQueueCount++
+			out.AutoQueues = append(out.AutoQueues, reviewHubAutoQueueItem{
+				Key:          "artistBioAuto",
+				Label:        "新确认艺人自动补简介",
+				Active:       bioActive,
+				Processed:    bioAQ.Processed,
+				Failed:       bioAQ.Failed,
+				Current:      bioAQ.CurrentArtist,
+				SummaryText:  summary,
+				WorkbenchURL: "/admin/matches?tab=tasks",
+			})
+		} else if bioAQ.Failed > 0 && (len(out.Tasks) > 0 || out.ActiveAutoQueueCount > 0) {
+			// Retain biography auto-queue failure summary while the panel is already
+			// visible, without letting historical failures open an idle panel alone.
+			out.AutoQueues = append(out.AutoQueues, reviewHubAutoQueueItem{
+				Key:          "artistBioAuto",
+				Label:        "新确认艺人自动补简介",
+				Active:       0,
+				Processed:    bioAQ.Processed,
+				Failed:       bioAQ.Failed,
+				SummaryText:  fmt.Sprintf("新确认艺人自动补简介 · %d 项重试失败", bioAQ.Failed),
+				WorkbenchURL: "/admin/matches?tab=tasks",
+			})
+		}
+	}
+
+	return out, hadErr
+}
+
+func (a *App) handleReviewHubActiveTasks(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	payload, hadErr := a.loadReviewHubActiveTasks(r.Context(), nil, nil, true)
+	if hadErr {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "任务状态暂时不可用，请稍后重试"})
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
 func (a *App) handleReviewHub(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	session, _ := a.sessions.get(r)
@@ -419,10 +879,13 @@ func (a *App) handleReviewHub(w http.ResponseWriter, r *http.Request) {
 		ring2Total += summary.DiscoveryMappingCount + summary.DiscoveryPossibleCount
 	}
 
+	activeTasks, _ := a.loadReviewHubActiveTasks(ctx, activeWorksAI, activeArtistAI, false)
 	data := reviewHubPageData{
 		Chrome:            chrome,
 		Notice:            r.URL.Query().Get("notice"),
 		Summary:           summary,
+		ActiveTasks:       activeTasks,
+		AvatarPreviews:    a.buildReviewHubAvatarPreviews(summary.AvatarPreviewCandidates),
 		AIConfigured:      aiConfigured,
 		AIReviewEnabled:   aiEnabled,
 		ActiveWorksAIRun:  activeWorksAI,

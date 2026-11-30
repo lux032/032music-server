@@ -28,13 +28,15 @@ const (
 )
 
 const (
-	maxWorkers     = 4
-	claimBatchSize = 24
-	statsCacheTTL  = 3 * time.Second
-	idlePollDelay  = 5 * time.Minute
-	yieldDelay     = 10 * time.Second
-	pausedDelay    = time.Hour
-	errorDelay     = time.Minute
+	maxWorkers          = 4
+	claimBatchSize      = 24
+	statsActiveTTL      = 5 * time.Second
+	statsIdleTTL        = 45 * time.Second
+	statsRefreshTimeout = 30 * time.Second
+	idlePollDelay       = 5 * time.Minute
+	yieldDelay          = 10 * time.Second
+	pausedDelay         = time.Hour
+	errorDelay          = time.Minute
 )
 
 // Options configures a loudness background Service.
@@ -113,10 +115,23 @@ type Service struct {
 	buffer     []storage.AudioLoudnessCandidate
 	lastErr    string
 	lastErrAt  time.Time
-	processed  int64
-	avgMs      float64
-	statsCache *storage.AudioLoudnessStats
-	statsAt    time.Time
+	processed       int64
+	avgMs           float64
+	statsCache        *storage.AudioLoudnessStats
+	statsAt           time.Time
+	statsDirty        bool
+	statsForceRefresh bool
+	statsDirtyGen     uint64
+	statsFlight       *loudnessStatsFlight
+	statsClosed       bool
+	lifeCtx           context.Context
+}
+
+type loudnessStatsFlight struct {
+	done chan struct{}
+	gen  uint64
+	val  storage.AudioLoudnessStats
+	err  error
 }
 
 // New creates a loudness Service; call Start to launch background workers.
@@ -155,6 +170,10 @@ func (s *Service) Workers() int { return s.workers }
 
 // Start spawns the configured worker pool until ctx is cancelled.
 func (s *Service) Start(ctx context.Context) {
+	s.mu.Lock()
+	s.lifeCtx = ctx
+	s.statsClosed = false
+	s.mu.Unlock()
 	if !s.Available() {
 		return
 	}
@@ -167,14 +186,29 @@ func (s *Service) Start(ctx context.Context) {
 	}
 }
 
-// Wait blocks until all worker goroutines have exited.
-func (s *Service) Wait() { s.wg.Wait() }
+// Wait blocks until all worker goroutines and in-flight stats refreshes have exited.
+func (s *Service) Wait() {
+	s.mu.Lock()
+	s.statsClosed = true
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+// MarkStatsDirty flags the cached loudness stats for asynchronous refresh
+// without discarding the last valid snapshot.
+func (s *Service) MarkStatsDirty() {
+	s.mu.Lock()
+	s.statsDirty = true
+	s.statsDirtyGen++
+	s.mu.Unlock()
+}
 
 // Wake notifies sleeping workers to re-evaluate immediately (after scan, resume, retry).
 func (s *Service) Wake() {
 	s.mu.Lock()
 	s.buffer = nil
-	s.statsCache = nil
+	s.statsDirty = true
+	s.statsDirtyGen++
 	close(s.wakeCh)
 	s.wakeCh = make(chan struct{})
 	s.mu.Unlock()
@@ -303,7 +337,8 @@ func (s *Service) releaseCandidate(audioFileID int64, elapsedMs float64, measure
 			s.avgMs = s.avgMs*0.85 + elapsedMs*0.15
 		}
 	}
-	s.statsCache = nil
+	s.statsDirty = true
+	s.statsDirtyGen++
 	if len(s.inFlight) == 0 && s.state == StateRunning {
 		s.state, s.detail = StateIdle, ""
 	}
@@ -402,8 +437,19 @@ func (s *Service) RetryFailures(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	s.mu.Lock()
+	s.statsDirty = true
+	s.statsForceRefresh = true
+	s.statsDirtyGen++
+	s.mu.Unlock()
 	s.Wake()
 	return n, nil
+}
+
+// FailureSummary returns active permanent and retry-pending loudness failure
+// counts directly from audio_loudness_failures without scanning all audio files.
+func (s *Service) FailureSummary(ctx context.Context) (permanent, retryPending int64, err error) {
+	return s.store.AudioLoudnessFailureCounts(ctx, storage.LoudnessAnalyzerVersion, s.opts.Now())
 }
 
 // Failures lists active loudness measurement failures for the admin page.
@@ -412,24 +458,108 @@ func (s *Service) Failures(ctx context.Context, limit int) ([]storage.AudioLoudn
 }
 
 func (s *Service) cachedStats(ctx context.Context) (storage.AudioLoudnessStats, error) {
-	s.mu.Lock()
-	if s.statsCache != nil && time.Since(s.statsAt) < statsCacheTTL {
-		st := *s.statsCache
+	for {
+		if err := ctx.Err(); err != nil {
+			return storage.AudioLoudnessStats{}, err
+		}
+		now := s.opts.Now()
+		s.mu.Lock()
+		active := len(s.inFlight) > 0 || s.state == StateRunning
+		ttl := statsIdleTTL
+		if active {
+			ttl = statsActiveTTL
+		}
+		asyncAllowed := s.lifeCtx != nil && !s.statsClosed && s.lifeCtx.Err() == nil
+		haveCached := s.statsCache != nil
+		if haveCached && !s.statsForceRefresh && !s.statsAt.IsZero() {
+			age := now.Sub(s.statsAt)
+			if (!s.statsDirty && age <= ttl) || (asyncAllowed && active && s.statsDirty && age < statsActiveTTL) {
+				st := *s.statsCache
+				s.mu.Unlock()
+				return st, nil
+			}
+		}
+		if haveCached && asyncAllowed {
+			st := *s.statsCache
+			if s.statsFlight == nil {
+				flight := &loudnessStatsFlight{done: make(chan struct{}), gen: s.statsDirtyGen}
+				s.statsFlight = flight
+				lifeCtx := s.lifeCtx
+				s.wg.Add(1)
+				go func() {
+					defer s.wg.Done()
+					rctx, cancel := context.WithTimeout(lifeCtx, statsRefreshTimeout)
+					defer cancel()
+					_, _ = s.finishStatsRefresh(rctx, flight)
+				}()
+			}
+			s.mu.Unlock()
+			return st, nil
+		}
+		if s.statsFlight != nil {
+			flight := s.statsFlight
+			s.mu.Unlock()
+			select {
+			case <-flight.done:
+				if flight.err == nil {
+					return flight.val, nil
+				}
+				if errors.Is(flight.err, context.Canceled) && ctx.Err() == nil {
+					continue
+				}
+				return storage.AudioLoudnessStats{}, flight.err
+			case <-ctx.Done():
+				return storage.AudioLoudnessStats{}, ctx.Err()
+			}
+		}
+		flight := &loudnessStatsFlight{done: make(chan struct{}), gen: s.statsDirtyGen}
+		s.statsFlight = flight
+		if asyncAllowed {
+			lifeCtx := s.lifeCtx
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				rctx, cancel := context.WithTimeout(lifeCtx, statsRefreshTimeout)
+				defer cancel()
+				_, _ = s.finishStatsRefresh(rctx, flight)
+			}()
+			s.mu.Unlock()
+			select {
+			case <-flight.done:
+				if flight.err != nil {
+					return storage.AudioLoudnessStats{}, flight.err
+				}
+				return flight.val, nil
+			case <-ctx.Done():
+				return storage.AudioLoudnessStats{}, ctx.Err()
+			}
+		}
 		s.mu.Unlock()
-		return st, nil
+		return s.finishStatsRefresh(ctx, flight)
 	}
-	s.mu.Unlock()
+}
 
+func (s *Service) finishStatsRefresh(ctx context.Context, flight *loudnessStatsFlight) (storage.AudioLoudnessStats, error) {
 	st, err := s.store.AudioLoudnessStats(ctx, storage.LoudnessAnalyzerVersion, s.opts.Now())
-	if err != nil {
-		return st, err
-	}
+	now := s.opts.Now()
+	flight.val = st
+	flight.err = err
 	s.mu.Lock()
-	cp := st
-	s.statsCache = &cp
-	s.statsAt = time.Now()
+	if s.statsFlight == flight {
+		s.statsFlight = nil
+	}
+	if err == nil {
+		cp := st
+		s.statsCache = &cp
+		s.statsAt = now
+		if s.statsDirtyGen == flight.gen {
+			s.statsDirty = false
+			s.statsForceRefresh = false
+		}
+	}
 	s.mu.Unlock()
-	return st, nil
+	close(flight.done)
+	return st, err
 }
 
 // CapabilitiesSummary returns lightweight stats for GET /api/v1/capabilities.

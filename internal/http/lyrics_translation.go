@@ -479,7 +479,7 @@ func (a *App) dashboardLyricsTranslationSummary(ctx context.Context) string {
 	if err != nil {
 		return "状态暂不可用"
 	}
-	_, total, err := a.store.ListLyricsTranslations(ctx, storage.LyricsTranslationFilter{Limit: 1})
+	total, err := a.store.CountLyricsTranslations(ctx)
 	if err != nil {
 		return "状态暂不可用"
 	}
