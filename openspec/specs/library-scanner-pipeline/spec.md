@@ -52,3 +52,33 @@ The optimized scanner SHALL preserve empty-discovery and >50% missing-ratio (S1)
 #### Scenario: 控制台在扫描期间与结束后展示规则跳过数量及跳转链接
 - **WHEN** 最近一次扫描任务的 `rule_skipped_files > 0`
 - **THEN** 服务端渲染的控制台页面与 `/admin/status` 轮询接口均返回 `ruleSkippedFiles`，并在页面上明确提示有多少文件被已删除专辑规则跳过以及跳转至专辑规则管理页的链接
+
+### Requirement: 控制台常规曲库扫描区分任务类型、展示作业级报错并在诊断面板分页查看失败文件
+系统 SHALL 基于 `scanner.go` 既有持续写入的 `scan_errors`，在控制台（`/admin`）与 `/admin/status` 补齐受认证保护的分页读取及经 `LEFT JOIN release_group_rebuild` 区分常规扫描与 RG 重建的类型去重；当前失败文件以最近一次已完成常规扫描为准，作业级 `error_message` 以 `danger` 展示在扫描卡，文件级失败通过 `.diag-rail` 查看，侧栏不得再提示「请查看控制台日志」。
+
+#### Scenario: 常规扫描出现单文件读取或导入失败时在诊断面板分页查看
+- **WHEN** 最近一次已完成常规曲库扫描存在 2 个记录于 `scan_errors` 的失败文件（如 `metadata_failed` 与 `import_failed`），管理员访问 `/admin` 并点击扫描卡片中的「查看」入口
+- **THEN** 右栏 `.diag-rail`（移动端为底部弹出面板）按需请求 `/admin/scan/jobs/{id}/errors.json` 展示这 2 个文件的相对路径、中文错误分类、可读原因、折叠原始错误与发生时间，并显示总数与「加载更多」分页状态
+
+#### Scenario: 常规扫描当前失败文件以最近一次已完成常规扫描为准且与 RG 重建去重不重复报警
+- **WHEN** 曲库执行了关联 `release_group_rebuild.scan_job_id` 的发行组身份重建并产生 135 条文件读取失败，而最近一次已完成常规扫描为 0 失败
+- **THEN** 控制台常规扫描卡片与扫描历史通过 `LEFT JOIN release_group_rebuild` 准确标识 RG 重建类型，常规扫描当前失败文件不重复计入该 RG 重建失败，杜绝同一批失败在扫描卡与 RG 卡重复报警
+
+#### Scenario: 扫描触发空目录或缺失过半保护中止时以 danger 语义展示原因并消除侧栏死链
+- **WHEN** 曲库扫描因挂载异常触发 S1 保护并以 `status='failed'` 结束（`scan_jobs.error_message` 非空）
+- **THEN** 控制台扫描卡片以 `danger` 语义直接展示作业级错误原因与处理建议，同步归零常规计数；侧边栏健康行 `#sidebar-scan` 同步指示失败状态并点击直达控制台/打开扫描诊断面板，不再出现「请查看控制台日志」死链文案
+
+#### Scenario: 后续成功常规扫描刷新当前状态后旧失败记录仍保留于默认折叠的扫描历史
+- **WHEN** 此前一次常规扫描存在 3 个失败文件，随后新一次常规扫描全部成功（`failed_files = 0`）
+- **THEN** 控制台主扫描卡片恢复健康零噪音态（不再展示过期文件失败入口），管理员仍可展开默认折叠的「最近扫描记录」查看历史列表（含扫描类型、起止时间、耗时与状态），并点击旧任务的「失败 3」在 `.diag-rail` 查看该次扫描的 `scan_errors` 明细
+
+### Requirement: 发行组身份重建失败文件清单显式展示总数并支持诊断面板分页
+控制台 MusicBrainz Release Group 身份重建卡片展示读取失败文件清单时，SHALL 显式返回总失败数并在 `.diag-rail` 中以 `offset` +「加载更多」（`limit <= 100`）分页加载，不得静默截断前 100 条却仅按当前切片长度显示总数，且在 `2560px`/`3840px` 宽屏与 `375px` 移动端保持无溢出与零状态静默。
+
+#### Scenario: 发行组身份重建失败文件超过 100 个时明确提示总数并可加载至尾页
+- **WHEN** 某次发行组身份重建共产生 135 条 `scan_errors` 失败记录，管理员在控制台点击 RG 卡片的失败文件「查看」入口
+- **THEN** `.diag-rail` 明确标注总计 `135` 个失败文件，通过「加载更多」依次拉取后续页直至完整展示第 131–135 条真实文件路径，且错误代码以可读中文分类呈现
+
+#### Scenario: 宽屏与移动端下控制台扫描诊断与零状态保持无溢出排布
+- **WHEN** 管理员在 `2560px`/`3840px` 宽屏与 `375px` 移动端打开 `/admin` 查看常规扫描或 RG 诊断面板，或处于零失败健康态
+- **THEN** 页面继续遵循 `#app-main` 无固定 `max-width` 与 `.admin-wrap` 居中宽画布，长文件路径自动断行不撑破面板与视口，全页无横向溢出（`scrollWidth <= innerWidth`）；零失败时不渲染空失败提示噪音
