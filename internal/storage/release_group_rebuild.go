@@ -10,23 +10,41 @@ type ReleaseGroupRebuild struct {
 	ScanJobID             int64
 	Error                 string
 	Processed, Discovered int64
+	FailedFilesTotal      int64
 }
 
 func (s *Store) ReleaseGroupRebuildState(ctx context.Context) (ReleaseGroupRebuild, error) {
 	var v ReleaseGroupRebuild
-	err := s.db.QueryRowContext(ctx, `SELECT r.status,COALESCE(r.scan_job_id,0),r.error_message,COALESCE(j.processed_files,0),COALESCE(j.discovered_files,0) FROM release_group_rebuild r LEFT JOIN scan_jobs j ON j.id=r.scan_job_id WHERE r.id=1`).Scan(&v.Status, &v.ScanJobID, &v.Error, &v.Processed, &v.Discovered)
-	return v, err
+	err := s.db.QueryRowContext(ctx, `SELECT r.status,COALESCE(r.scan_job_id,0),r.error_message,COALESCE(j.processed_files,0),COALESCE(j.discovered_files,0),CASE WHEN r.scan_job_id IS NULL THEN 0 ELSE MAX(COALESCE(j.failed_files,0),(SELECT COUNT(*) FROM scan_errors e WHERE e.scan_job_id=r.scan_job_id)) END FROM release_group_rebuild r LEFT JOIN scan_jobs j ON j.id=r.scan_job_id WHERE r.id=1`).Scan(&v.Status, &v.ScanJobID, &v.Error, &v.Processed, &v.Discovered, &v.FailedFilesTotal)
+	if err != nil {
+		return v, err
+	}
+	v.Error = SanitizeAndTruncateError(v.Error, DefaultDiagnosticErrorMaxRunes)
+	return v, nil
 }
 func (s *Store) BeginReleaseGroupRebuild(ctx context.Context, jobID int64) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE release_group_rebuild SET status='rebuilding',scan_job_id=?,error_message='',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND status<>'rebuilding'`, jobID)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
-		return fmt.Errorf("identity rebuild already running")
-	}
-	return err
+	return withBusyRetry(ctx, func() error {
+		tx, err := s.beginWrite(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		result, err := tx.ExecContext(ctx, `UPDATE release_group_rebuild SET status='rebuilding',scan_job_id=?,error_message='',updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND status<>'rebuilding'`, jobID)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("identity rebuild already running")
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE scan_jobs SET is_release_group_rebuild=1 WHERE id=?`, jobID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 }
 
 // legacyReadFailureMessage is the error older builds stored when a rebuild
@@ -103,12 +121,57 @@ func (s *Store) finishReleaseGroupRebuild(ctx context.Context, jobID int64, from
 
 // ScanFailure is one file that could not be read during a scan.
 type ScanFailure struct {
-	Path, Code, Message string
+	ID        int64
+	Path      string
+	Code      string
+	CodeLabel string
+	Message   string
+	CreatedAt string
+}
+
+// ReleaseGroupRebuildFailuresCount returns the exact total number of failed
+// files recorded for the latest release group rebuild scan (without truncation).
+func (s *Store) ReleaseGroupRebuildFailuresCount(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scan_errors e JOIN release_group_rebuild r ON r.id=1 AND e.scan_job_id=r.scan_job_id`).Scan(&count)
+	return count, err
+}
+
+// ReleaseGroupRebuildFailuresPage returns a paginated slice of failed files for
+// the latest release group rebuild scan via ListScanErrorsPage, preserving exact
+// total count and reason summary across all failed files.
+func (s *Store) ReleaseGroupRebuildFailuresPage(ctx context.Context, limit, offset int) (ScanErrorsPage, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	state, err := s.ReleaseGroupRebuildState(ctx)
+	if err != nil {
+		return ScanErrorsPage{}, err
+	}
+	if state.ScanJobID <= 0 {
+		return ScanErrorsPage{
+			Items:           make([]ScanErrorItem, 0),
+			DetailAvailable: true,
+			ReasonSummary:   make([]DiagnosticReasonCount, 0),
+			Limit:           limit,
+			Offset:          offset,
+		}, nil
+	}
+	return s.ListScanErrorsPage(ctx, state.ScanJobID, limit, offset)
 }
 
 // ReleaseGroupRebuildFailures lists files that failed in the latest rebuild scan.
 func (s *Store) ReleaseGroupRebuildFailures(ctx context.Context, limit int) ([]ScanFailure, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT e.relative_path,e.error_code,e.message FROM scan_errors e JOIN release_group_rebuild r ON r.id=1 AND e.scan_job_id=r.scan_job_id ORDER BY e.id LIMIT ?`, limit)
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT e.id,e.relative_path,e.error_code,e.message,e.created_at FROM scan_errors e JOIN release_group_rebuild r ON r.id=1 AND e.scan_job_id=r.scan_job_id ORDER BY e.id ASC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -116,15 +179,19 @@ func (s *Store) ReleaseGroupRebuildFailures(ctx context.Context, limit int) ([]S
 	var out []ScanFailure
 	for rows.Next() {
 		var v ScanFailure
-		if err = rows.Scan(&v.Path, &v.Code, &v.Message); err != nil {
+		var rawMsg string
+		if err = rows.Scan(&v.ID, &v.Path, &v.Code, &rawMsg, &v.CreatedAt); err != nil {
 			return nil, err
 		}
+		v.CodeLabel = ScanErrorCodeLabel(v.Code)
+		v.Message = SanitizeAndTruncateError(rawMsg, DefaultDiagnosticErrorMaxRunes)
 		out = append(out, v)
 	}
 	return out, rows.Err()
 }
 func (s *Store) failReleaseGroupRebuild(ctx context.Context, message string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE release_group_rebuild SET status='error',error_message=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND status='rebuilding'`, message)
+	sanitized := SanitizeAndTruncateError(message, DefaultDiagnosticErrorMaxRunes)
+	_, err := s.db.ExecContext(ctx, `UPDATE release_group_rebuild SET status='error',error_message=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1 AND status='rebuilding'`, sanitized)
 	return err
 }
 

@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/lux032/032music-server/internal/metadata"
 )
 
 func TestMigration093ArtistImageAutoQueue(t *testing.T) {
@@ -140,5 +143,261 @@ func TestArtistImageAutoQueueLifecycleAndGuards(t *testing.T) {
 	stats, _ = f.store.ArtistImageAutoQueueStats(ctx)
 	if stats.Pending != 0 || stats.Running != 0 || stats.Failed != 0 {
 		t.Fatalf("stats after complete = %+v", stats)
+	}
+}
+
+func TestArtistImageAutoQueueFailedListStalePruningAndGuards(t *testing.T) {
+	f := newBackfillFixture(t)
+	ctx := f.ctx
+
+	if err := f.store.ImportTrack(ctx, ImportInput{
+		LibraryID: f.library, RelativePath: "iaq_diag/1.flac", FileSize: 100, ModifiedAtNS: 1,
+		Metadata: metadata.AudioMetadata{
+			Title: "T1", Album: "A1", Artists: []string{"ImgPerf1"}, AlbumArtists: []string{"ImgPerf1"},
+			Composer: "ImgCredit2", Lyricist: "ImgRunning", Arranger: "ImgStaleCustom",
+			DiscNumber: 1, TrackNumber: 1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.importArtistTrack(t, "iaq_diag/2.flac", "ImgStaleCached")
+	f.importArtistTrack(t, "iaq_diag/3.flac", "ImgStaleMergedSrc")
+	f.importArtistTrack(t, "iaq_diag/4.flac", "ImgStaleMergedDst")
+	f.importArtistTrack(t, "iaq_diag/5.flac", "ImgStaleUnbound")
+	f.importArtistTrack(t, "iaq_diag/6.flac", "ImgPerf3")
+
+	perf1 := f.artistID(t, "ImgPerf1")
+	credit2 := f.artistID(t, "ImgCredit2")
+	runningID := f.artistID(t, "ImgRunning")
+	staleCustom := f.artistID(t, "ImgStaleCustom")
+	staleCached := f.artistID(t, "ImgStaleCached")
+	staleMergedSrc := f.artistID(t, "ImgStaleMergedSrc")
+	staleMergedDst := f.artistID(t, "ImgStaleMergedDst")
+	staleUnbound := f.artistID(t, "ImgStaleUnbound")
+	perf3 := f.artistID(t, "ImgPerf3")
+
+	for i, aid := range []int64{perf1, credit2, runningID, staleCustom, staleCached, staleMergedSrc, staleUnbound, perf3} {
+		f.confirmIdentity(t, aid, "musicbrainz", "mbid-iaq-"+string(rune('a'+i)), "")
+		if ok, err := f.store.EnqueueArtistImageAutoQueue(ctx, aid, "auto_match"); err != nil || !ok {
+			t.Fatalf("enqueue %d: (%v, %v)", aid, ok, err)
+		}
+	}
+	if _, err := f.store.db.ExecContext(ctx, `UPDATE artist_image_auto_queue SET status='running' WHERE artist_id=?`, runningID); err != nil {
+		t.Fatal(err)
+	}
+
+	markFailed := func(aid int64, errText string) {
+		for attempt := 0; attempt < 3; attempt++ {
+			if _, err := f.store.RetryArtistImageAutoQueueItem(ctx, aid, time.Second, 3, errText); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	markFailed(perf1, `Get "https://webservice.fanart.tv/v3/music/mbid?api_key=fanart-secret-42": context deadline exceeded after 20s`)
+	markFailed(credit2, "HTTP 403 Forbidden from image host")
+	markFailed(perf3, "HTTP 403 Forbidden from cdn")
+	markFailed(staleCustom, "timeout")
+	markFailed(staleCached, "timeout")
+	markFailed(staleMergedSrc, "timeout")
+	markFailed(staleUnbound, "timeout")
+
+	// Make 4 rows stale after failing: custom image, cached avatar, merged artist, and unbound MBID.
+	if _, err := f.store.SaveCustomArtistImage(ctx, staleCustom, CustomImageInput{
+		Hash: "stale-custom-hash", MIMEType: "image/png", FileName: "c.png", Width: 400, Height: 400, ByteSize: 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.db.ExecContext(ctx, `INSERT INTO artist_image_cache(artist_id,source,remote_url,content_hash,mime_type,cache_path,byte_size,fetched_at) VALUES(?,?,?,?,?,?,?,?)`,
+		staleCached, "deezer", "https://example.com/a.jpg", "h1", "image/jpeg", "/tmp/a.jpg", 123, "2099-01-01T00:00:00.000Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.MergeArtists(ctx, staleMergedSrc, staleMergedDst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.db.ExecContext(ctx, `DELETE FROM artist_external_profiles WHERE artist_id=?`, staleUnbound); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stats excludes and lazily deletes all 4 stale failed rows.
+	stats, err := f.store.ArtistImageAutoQueueStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Failed != 3 || stats.Running != 1 || stats.Pending != 0 {
+		t.Fatalf("stats after stale pruning = %+v, want failed=3 running=1 pending=0", stats)
+	}
+	var rawFailed int
+	if err := f.store.db.QueryRowContext(ctx, `SELECT count(*) FROM artist_image_auto_queue WHERE status='failed'`).Scan(&rawFailed); err != nil || rawFailed != 3 {
+		t.Fatalf("raw failed count = (%d, %v), want 3", rawFailed, err)
+	}
+
+	// Inject legacy unsanitized error directly to verify read-boundary sanitization too.
+	if _, err := f.store.db.ExecContext(ctx, `UPDATE artist_image_auto_queue SET last_error=? WHERE artist_id=?`, `https://webservice.fanart.tv/v3/music/x?api_key=legacy-raw-key HTTP 403 Forbidden`, credit2); err != nil {
+		t.Fatal(err)
+	}
+
+	page1, err := f.store.ListFailedArtistImageAutoQueueItems(ctx, 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page1.Total != 3 || len(page1.Items) != 2 {
+		t.Fatalf("page1 = %+v", page1)
+	}
+	if len(page1.ReasonSummary) != 3 {
+		t.Fatalf("unexpected reasonSummary = %+v, want 3 buckets (timeout, auth_401, http_403)", page1.ReasonSummary)
+	}
+	reasonCounts := map[string]int{}
+	for _, rc := range page1.ReasonSummary {
+		reasonCounts[rc.Kind] = rc.Count
+	}
+	if reasonCounts[DiagnosticReasonTimeout] != 1 || reasonCounts[DiagnosticReasonAuth401] != 1 || reasonCounts[DiagnosticReasonHTTP403] != 1 {
+		t.Fatalf("unexpected reasonCounts = %+v", reasonCounts)
+	}
+	page2, err := f.store.ListFailedArtistImageAutoQueueItems(ctx, 2, 2)
+	if err != nil || len(page2.Items) != 1 {
+		t.Fatalf("page2 = (%+v, %v)", page2, err)
+	}
+	byID := map[int64]ArtistImageAutoQueueFailedItem{}
+	for _, it := range append(page1.Items, page2.Items...) {
+		byID[it.ArtistID] = it
+		if strings.Contains(it.LastError, "fanart-secret-42") || strings.Contains(it.LastError, "legacy-raw-key") {
+			t.Fatalf("leaked credential in image auto queue LastError: %+v", it)
+		}
+		if it.MaxAttempts != ArtistImageAutoQueueMaxAttempts || it.Attempts != 3 {
+			t.Fatalf("unexpected metadata: %+v", it)
+		}
+	}
+	if !byID[perf1].IsPerformer || byID[credit2].IsPerformer || !byID[perf3].IsPerformer {
+		t.Fatalf("performer flags mismatch: perf1=%v credit2=%v perf3=%v", byID[perf1].IsPerformer, byID[credit2].IsPerformer, byID[perf3].IsPerformer)
+	}
+
+	// Single dismiss state guard: running untouched, failed deleted, absent idempotent.
+	resRun, err := f.store.DismissFailedArtistImageAutoQueueItem(ctx, runningID)
+	if err != nil || resRun.Matched || resRun.Status != "running" {
+		t.Fatalf("dismiss running = (%+v, %v)", resRun, err)
+	}
+	resDel, err := f.store.DismissFailedArtistImageAutoQueueItem(ctx, perf1)
+	if err != nil || !resDel.Matched || resDel.Status != "" {
+		t.Fatalf("dismiss perf1 = (%+v, %v)", resDel, err)
+	}
+	resAgain, err := f.store.DismissFailedArtistImageAutoQueueItem(ctx, perf1)
+	if err != nil || resAgain.Matched || resAgain.Status != "" {
+		t.Fatalf("idempotent dismiss perf1 = (%+v, %v)", resAgain, err)
+	}
+
+	// Bulk clear guards.
+	if _, err := f.store.ClearFailedArtistImageAutoQueueItems(ctx, nil); !errors.Is(err, ErrAutoQueueInvalidBatch) {
+		t.Fatalf("empty bulk clear err = %v", err)
+	}
+	cleared, err := f.store.ClearFailedArtistImageAutoQueueItems(ctx, []int64{credit2, runningID})
+	if err != nil || cleared != 1 {
+		t.Fatalf("bulk clear = (%d, %v), want 1", cleared, err)
+	}
+	// perf3 remains failed, runningID remains running.
+	finalStats, err := f.store.ArtistImageAutoQueueStats(ctx)
+	if err != nil || finalStats.Failed != 1 || finalStats.Running != 1 {
+		t.Fatalf("finalStats = (%+v, %v), want failed=1 running=1", finalStats, err)
+	}
+}
+
+func TestArtistImageAutoQueuePreservesUnauditedAuditFailuresAndAtomicRetry(t *testing.T) {
+	f := newBackfillFixture(t)
+	ctx := f.ctx
+
+	f.importArtistTrack(t, "iaq_vlm/1.flac", "UnauditedCachedFail")
+	f.importArtistTrack(t, "iaq_vlm/2.flac", "KeptCachedFail")
+	f.importArtistTrack(t, "iaq_vlm/3.flac", "DismissedBeforeRetry")
+	f.importArtistTrack(t, "iaq_vlm/4.flac", "PendingGuardArtist")
+	unauditedID := f.artistID(t, "UnauditedCachedFail")
+	keptID := f.artistID(t, "KeptCachedFail")
+	dismissedID := f.artistID(t, "DismissedBeforeRetry")
+	pendingID := f.artistID(t, "PendingGuardArtist")
+
+	for i, id := range []int64{unauditedID, keptID, dismissedID, pendingID} {
+		f.confirmIdentity(t, id, "musicbrainz", "mbid-vlm-"+string(rune('a'+i)), "")
+	}
+
+	// Seed an OLD unaudited cached avatar BEFORE enqueue/failure (simulating Policy 2B VLM audit failure).
+	if _, err := f.store.db.ExecContext(ctx, `INSERT INTO artist_image_cache(artist_id,source,remote_url,content_hash,mime_type,cache_path,byte_size,fetched_at) VALUES(?,?,?,?,?,?,?,?)`,
+		unauditedID, "deezer", "https://example.com/old.jpg", "hash-unaudited", "image/jpeg", "/tmp/old.jpg", 100, "2020-01-01T00:00:00.000Z"); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a cached avatar + verdict='keep' review for keptID.
+	if _, err := f.store.db.ExecContext(ctx, `INSERT INTO artist_image_cache(artist_id,source,remote_url,content_hash,mime_type,cache_path,byte_size,fetched_at) VALUES(?,?,?,?,?,?,?,?)`,
+		keptID, "deezer", "https://example.com/kept.jpg", "hash-kept", "image/jpeg", "/tmp/kept.jpg", 100, "2020-01-01T00:00:00.000Z"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.SaveArtistImageReview(ctx, ArtistImageReview{
+		ArtistID: keptID, ImageHash: "hash-kept", Verdict: "keep", IssueType: "none", Confidence: 95, Model: "vlm",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []int64{unauditedID, keptID, pendingID} {
+		if ok, err := f.store.EnqueueArtistImageAutoQueue(ctx, id, "auto_match"); err != nil || !ok {
+			t.Fatalf("enqueue %d: (%v, %v)", id, ok, err)
+		}
+	}
+	for _, id := range []int64{unauditedID, keptID} {
+		for a := 0; a < 3; a++ {
+			if _, err := f.store.RetryArtistImageAutoQueueItem(ctx, id, time.Second, 3, "VLM timeout"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Finding #3 & #4: atomic prune must delete keptID (verdict='keep'), but MUST preserve unauditedID!
+	pruned, err := f.store.PruneStaleFailedArtistImageAutoQueue(ctx)
+	if err != nil || pruned != 1 {
+		t.Fatalf("PruneStaleFailedArtistImageAutoQueue = (%d, %v), want 1", pruned, err)
+	}
+	page, err := f.store.ListFailedArtistImageAutoQueueItems(ctx, 20, 0)
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].ArtistID != unauditedID {
+		t.Fatalf("expected unauditedID preserved in failed list, got (%+v, %v)", page, err)
+	}
+
+	// Finding #2: atomic retry-only tx MUST NOT insert a missing/dismissed row or clobber pending row.
+	resMissing, err := f.store.RetryFailedArtistImageAutoQueueItem(ctx, dismissedID, "")
+	if err != nil || resMissing.Matched || resMissing.Retried || resMissing.ClearedNoLongerNeeded || resMissing.Status != "" {
+		t.Fatalf("retry on absent/dismissed row = (%+v, %v)", resMissing, err)
+	}
+	if _, exists, err := f.store.ArtistImageAutoQueueItemStatus(ctx, dismissedID); err != nil || exists {
+		t.Fatalf("absent/dismissed row must NEVER be re-inserted, exists=%v err=%v", exists, err)
+	}
+
+	resPending, err := f.store.RetryFailedArtistImageAutoQueueItem(ctx, pendingID, "")
+	if err != nil || resPending.Matched || resPending.Retried || resPending.Status != "pending" {
+		t.Fatalf("retry on pending row = (%+v, %v)", resPending, err)
+	}
+
+	// Finding #3: retrying unauditedID with valid disk hash MUST retry (not clear) because no keep review exists.
+	resUnaudited, err := f.store.RetryFailedArtistImageAutoQueueItem(ctx, unauditedID, "hash-unaudited")
+	if err != nil || !resUnaudited.Matched || !resUnaudited.Retried || resUnaudited.ClearedNoLongerNeeded || resUnaudited.Status != "pending" {
+		t.Fatalf("retry unaudited cached artist = (%+v, %v), want retried=true", resUnaudited, err)
+	}
+
+	// Re-fail keptID (without running prune) to verify atomic retry behavior with vs without verifiedDiskHash:
+	if ok, err := f.store.EnqueueArtistImageAutoQueue(ctx, keptID, "auto_match"); err != nil || !ok {
+		t.Fatalf("re-enqueue keptID: (%v, %v)", ok, err)
+	}
+	for a := 0; a < 3; a++ {
+		if _, err := f.store.RetryArtistImageAutoQueueItem(ctx, keptID, time.Second, 3, "VLM timeout"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Missing disk file (verifiedDiskHash == "") -> MUST allow retry even though DB has keep review!
+	resMissingDisk, err := f.store.RetryFailedArtistImageAutoQueueItem(ctx, keptID, "")
+	if err != nil || !resMissingDisk.Matched || !resMissingDisk.Retried || resMissingDisk.ClearedNoLongerNeeded {
+		t.Fatalf("retry keptID with missing disk file = (%+v, %v), want retried=true", resMissingDisk, err)
+	}
+	// Fail keptID again and retry WITH verifiedDiskHash=="hash-kept" -> atomically cleared!
+	for a := 0; a < 3; a++ {
+		if _, err := f.store.RetryArtistImageAutoQueueItem(ctx, keptID, time.Second, 3, "VLM timeout"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resKeptOnDisk, err := f.store.RetryFailedArtistImageAutoQueueItem(ctx, keptID, "hash-kept")
+	if err != nil || !resKeptOnDisk.Matched || resKeptOnDisk.Retried || !resKeptOnDisk.ClearedNoLongerNeeded {
+		t.Fatalf("retry keptID with valid kept disk file = (%+v, %v), want clearedNoLongerNeeded=true", resKeptOnDisk, err)
 	}
 }

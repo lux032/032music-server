@@ -319,31 +319,36 @@ func indexLettersWhere(kana bool) []string {
 }
 
 type dashboardPageData struct {
-	Identity         storage.ReleaseGroupRebuild
-	IdentityFailures []storage.ScanFailure
-	BackupStatus     *storage.BackupStatus
-	TOTPEnabled      bool
-	BannedCount      int
-	AllowlistCount   int
+	Identity             storage.ReleaseGroupRebuild
+	ReleaseGroupRebuild  storage.ReleaseGroupRebuild
+	IdentityFailures     []storage.ScanFailure
+	BackupStatus         *storage.BackupStatus
+	TOTPEnabled          bool
+	BannedCount          int
+	AllowlistCount       int
 	Chrome
-	Version        string
-	Uptime         string
-	DatabaseStatus string
-	LibraryName    string
-	MusicDirectory string
-	Statistics     storage.Statistics
-	Scan           storage.ScanJob
-	LibraryWatch   libraryWatchView
-	PurgeMissing   purgeMissingView
-	AlbumRules     albumRulesSummary
-	AudioAnalysis  audioAnalysisView
-	Loudness       loudnessView
-	AITagging      aiTaggingView
-	DailyMixes     string
-	Translation    string
-	OnlineLyrics   string
-	SetupWizard    dashboardSetupView
-	Notice         string
+	Version              string
+	Uptime               string
+	DatabaseStatus       string
+	LibraryName          string
+	MusicDirectory       string
+	Statistics           storage.Statistics
+	Scan                 storage.ScanJob
+	LatestFinishedScan   *storage.ScanJob
+	ScanIsMountProtected bool
+	ScanDiagKey          string
+	RecentScanJobs       []scanJobHistoryItem
+	LibraryWatch         libraryWatchView
+	PurgeMissing         purgeMissingView
+	AlbumRules           albumRulesSummary
+	AudioAnalysis        audioAnalysisView
+	Loudness             loudnessView
+	AITagging            aiTaggingView
+	DailyMixes           string
+	Translation          string
+	OnlineLyrics         string
+	SetupWizard          dashboardSetupView
+	Notice               string
 }
 
 func NewApp(cfg config.Config, store *storage.Store, scannerManager *scanner.Manager, enrichmentManager *enrichment.Manager, logger *slog.Logger, version string) (*App, error) {
@@ -414,6 +419,8 @@ func NewApp(cfg config.Config, store *storage.Store, scannerManager *scanner.Man
 		"mul":                    func(a, b int) int { return a * b },
 		"subtract":               func(a, b int) int { return a - b },
 		"scanStatusLabel":        scanStatusLabel,
+		"scanErrorCodeLabel":     storage.ScanErrorCodeLabel,
+		"formatDurationRange":    formatRunDuration,
 		"scanProgress": func(scan storage.ScanJob) int {
 			if scan.DiscoveredFiles == 0 {
 				return 0
@@ -666,7 +673,10 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("GET /admin/home/chronicle", a.requireAdmin(http.HandlerFunc(a.handleHomeChronicle)))
 	mux.Handle("GET /admin/home/works", a.requireAdmin(http.HandlerFunc(a.handleHomeWorks)))
 	mux.Handle("GET /admin/home/songs", a.requireAdmin(http.HandlerFunc(a.handleHomeSongs)))
-	mux.Handle("GET /admin/status", a.requireAdmin(http.HandlerFunc(a.handleAdminStatus)))
+	mux.Handle("GET /admin/status", a.requireAdminJSON(http.HandlerFunc(a.handleAdminStatus)))
+	mux.Handle("GET /admin/scan/jobs.json", a.requireAdminJSON(http.HandlerFunc(a.handleScanJobsHistory)))
+	mux.Handle("GET /admin/scan/jobs/{id}/errors.json", a.requireAdminJSON(http.HandlerFunc(a.handleScanJobErrors)))
+	mux.Handle("GET /admin/scan/rg/errors.json", a.requireAdminJSON(http.HandlerFunc(a.handleReleaseGroupRebuildErrors)))
 	mux.Handle("GET /admin/options/artists", a.requireAdminJSON(http.HandlerFunc(a.handleAdminArtistOptions)))
 	mux.Handle("GET /admin/settings/acquisition", a.requireAdmin(http.HandlerFunc(a.handleAcquisitionSettings)))
 	mux.Handle("POST /admin/settings/acquisition", a.requireAdmin(http.HandlerFunc(a.handleAcquisitionSettings)))
@@ -748,6 +758,7 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("POST /admin/ai-review/runs/{id}/resume", a.requireAdmin(http.HandlerFunc(a.handleResumeAIReviewRun)))
 	mux.Handle("POST /admin/ai-review/runs/{id}/cancel", a.requireAdmin(http.HandlerFunc(a.handleCancelAIReviewRun)))
 	mux.Handle("GET /admin/ai-review/runs/active.json", a.requireAdminJSON(http.HandlerFunc(a.handleActiveAIReviewRun)))
+	mux.Handle("GET /admin/ai-review/runs/{id}/items.json", a.requireAdminJSON(http.HandlerFunc(a.handleAIReviewRunItems)))
 	mux.Handle("POST /admin/ai-review/decisions/{id}/revert", a.requireAdmin(http.HandlerFunc(a.handleRevertAIReviewDecision)))
 	mux.Handle("POST /admin/artists/{id}/apply-credit-split", a.requireAdmin(http.HandlerFunc(a.handleApplyCreditSplit)))
 	mux.Handle("POST /admin/artists/{id}/exempt-composite", a.requireAdmin(http.HandlerFunc(a.handleExemptCompositeArtist)))
@@ -851,12 +862,15 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("GET /admin/matches/runs/active.json", a.requireAdmin(http.HandlerFunc(a.handleActiveArtistRun)))
 	mux.Handle("GET /admin/matches/runs", a.requireAdmin(http.HandlerFunc(a.handleArtistRunList)))
 	mux.Handle("GET /admin/matches/runs/{id}", a.requireAdmin(http.HandlerFunc(a.handleArtistRunDetail)))
+	mux.Handle("GET /admin/matches/runs/{id}/items.json", a.requireAdminJSON(http.HandlerFunc(a.handleArtistMatchRunItems)))
+	mux.Handle("GET /admin/matches/auto-queues/status.json", a.requireAdminJSON(http.HandlerFunc(a.handleAutoQueuesCombinedStatus)))
 
 	mux.Handle("POST /admin/matches/images/backfill", a.requireAdmin(http.HandlerFunc(a.handleStartArtistImageBackfill)))
 	mux.Handle("POST /admin/matches/images/runs/{id}/pause", a.requireAdmin(http.HandlerFunc(a.handlePauseArtistImageBackfill)))
 	mux.Handle("POST /admin/matches/images/runs/{id}/resume", a.requireAdmin(http.HandlerFunc(a.handleResumeArtistImageBackfill)))
 	mux.Handle("POST /admin/matches/images/runs/{id}/cancel", a.requireAdmin(http.HandlerFunc(a.handleCancelArtistImageBackfill)))
 	mux.Handle("GET /admin/matches/images/runs/active.json", a.requireAdmin(http.HandlerFunc(a.handleActiveArtistImageBackfill)))
+	mux.Handle("GET /admin/matches/images/runs/{id}/items.json", a.requireAdminJSON(http.HandlerFunc(a.handleArtistImageRunItems)))
 	mux.Handle("GET /admin/matches/images/candidates.json", a.requireAdminJSON(http.HandlerFunc(a.handleListArtistImageCandidates)))
 	mux.Handle("GET /admin/matches/images/candidates/{id}/preview", a.requireAdmin(http.HandlerFunc(a.handleArtistImageCandidatePreview)))
 	mux.Handle("POST /admin/matches/images/candidates/{id}/approve", a.requireAdmin(http.HandlerFunc(a.handleApproveArtistImageCandidate)))
@@ -867,6 +881,11 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("POST /admin/matches/images/candidates/batch-keep", a.requireAdmin(http.HandlerFunc(a.handleBatchKeepArtistImageCandidates)))
 	mux.Handle("POST /admin/matches/images/candidates/batch-clear", a.requireAdmin(http.HandlerFunc(a.handleBatchClearArtistImageCandidates)))
 	mux.Handle("GET /admin/matches/images/auto-queue.json", a.requireAdminJSON(http.HandlerFunc(a.handleArtistImageAutoQueueStatus)))
+	mux.Handle("GET /admin/matches/images/auto-queue/items.json", a.requireAdminJSON(http.HandlerFunc(a.handleListImageAutoQueueItems)))
+	mux.Handle("POST /admin/matches/images/auto-queue/{artistId}/retry", a.requireAdminJSON(http.HandlerFunc(a.handleRetryImageAutoQueueItem)))
+	mux.Handle("POST /admin/matches/images/auto-queue/{artistId}/dismiss", a.requireAdminJSON(http.HandlerFunc(a.handleDismissImageAutoQueueItem)))
+	mux.Handle("POST /admin/matches/images/auto-queue/retry-failed", a.requireAdminJSON(http.HandlerFunc(a.handleRetryFailedImageAutoQueueBatch)))
+	mux.Handle("POST /admin/matches/images/auto-queue/clear-failed", a.requireAdminJSON(http.HandlerFunc(a.handleClearFailedImageAutoQueueBatch)))
 	mux.Handle("GET /admin/matches/images/search-queue.json", a.requireAdminJSON(http.HandlerFunc(a.handleArtistImageSearchQueueStatus)))
 	mux.Handle("POST /admin/matches/images/search-queue/enqueue", a.requireAdminJSON(http.HandlerFunc(a.handleEnqueueArtistImageSearchQueue)))
 	mux.Handle("POST /admin/matches/images/search-queue/remove", a.requireAdminJSON(http.HandlerFunc(a.handleRemoveArtistImageSearchQueue)))
@@ -881,7 +900,13 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("POST /admin/matches/biographies/runs/{id}/resume", a.requireAdmin(http.HandlerFunc(a.handleResumeArtistBiographyBackfill)))
 	mux.Handle("POST /admin/matches/biographies/runs/{id}/cancel", a.requireAdmin(http.HandlerFunc(a.handleCancelArtistBiographyBackfill)))
 	mux.Handle("GET /admin/matches/biographies/runs/active.json", a.requireAdmin(http.HandlerFunc(a.handleActiveArtistBiographyBackfill)))
+	mux.Handle("GET /admin/matches/biographies/runs/{id}/items.json", a.requireAdminJSON(http.HandlerFunc(a.handleArtistBioRunItems)))
 	mux.Handle("GET /admin/matches/biographies/auto-queue.json", a.requireAdminJSON(http.HandlerFunc(a.handleArtistBiographyAutoQueueStatus)))
+	mux.Handle("GET /admin/matches/biographies/auto-queue/items.json", a.requireAdminJSON(http.HandlerFunc(a.handleListBioAutoQueueItems)))
+	mux.Handle("POST /admin/matches/biographies/auto-queue/{artistId}/retry", a.requireAdminJSON(http.HandlerFunc(a.handleRetryBioAutoQueueItem)))
+	mux.Handle("POST /admin/matches/biographies/auto-queue/{artistId}/dismiss", a.requireAdminJSON(http.HandlerFunc(a.handleDismissBioAutoQueueItem)))
+	mux.Handle("POST /admin/matches/biographies/auto-queue/retry-failed", a.requireAdminJSON(http.HandlerFunc(a.handleRetryFailedBioAutoQueueBatch)))
+	mux.Handle("POST /admin/matches/biographies/auto-queue/clear-failed", a.requireAdminJSON(http.HandlerFunc(a.handleClearFailedBioAutoQueueBatch)))
 
 	mux.Handle("GET /admin/review", a.requireAdmin(http.HandlerFunc(a.handleReviewHub)))
 	mux.Handle("GET /admin/review/tasks/active.json", a.requireAdminJSON(http.HandlerFunc(a.handleReviewHubActiveTasks)))
@@ -896,8 +921,12 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("GET /admin/enrichment/runs/active.json", a.requireAdmin(http.HandlerFunc(a.handleActiveEnrichmentRun)))
 	mux.Handle("GET /admin/enrichment/runs", a.requireAdmin(http.HandlerFunc(a.handleEnrichmentRunList)))
 	mux.Handle("GET /admin/enrichment/runs/{id}", a.requireAdmin(http.HandlerFunc(a.handleEnrichmentRunDetail)))
+	mux.Handle("GET /admin/enrichment/runs/{id}/items.json", a.requireAdminJSON(http.HandlerFunc(a.handleEnrichmentRunItems)))
 
 	mux.Handle("POST /admin/enrichment/posters/backfill", a.requireAdmin(http.HandlerFunc(a.handleWorkPosterBackfill)))
+	mux.Handle("GET /admin/enrichment/posters/status.json", a.requireAdminJSON(http.HandlerFunc(a.handleWorkPosterStatus)))
+	mux.Handle("GET /admin/enrichment/posters/failures.json", a.requireAdminJSON(http.HandlerFunc(a.handleWorkPosterFailures)))
+	mux.Handle("POST /admin/enrichment/posters/{workId}/retry", a.requireAdminJSON(http.HandlerFunc(a.handleRetryWorkPoster)))
 	mux.Handle("POST /admin/enrichment/albums/{albumId}/subjects/{candidateId}/accept", a.requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.handleAdminAlbumSubjectDecision(w, r, true) })))
 	mux.Handle("POST /admin/enrichment/albums/{albumId}/subjects/{candidateId}/reject", a.requireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.handleAdminAlbumSubjectDecision(w, r, false) })))
 	mux.Handle("POST /admin/enrichment/albums/{albumId}/subjects/search", a.requireAdmin(http.HandlerFunc(a.handleAdminAlbumSubjectSearch)))
@@ -1132,11 +1161,33 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	session, _ := a.sessions.get(r)
 	scan := latestScan(a.store, r)
-	stats, err := a.cachedStatistics(r.Context(), scanCacheKey(scan))
+	stats, err := a.cachedStatistics(r.Context(), latestAnyScanKey(a.store, r.Context(), scan))
 	if err != nil {
 		a.logger.Error("query dashboard statistics", "error", err)
 		http.Error(w, "dashboard unavailable", http.StatusInternalServerError)
 		return
+	}
+
+	var latestFinishedScan *storage.ScanJob
+	scanDiagKey := ""
+	scanIsMountProtected := false
+	if finished, ok := latestFinishedRegularScan(a.store, r.Context()); ok {
+		cp := finished
+		latestFinishedScan = &cp
+		if finished.ID > 0 && (finished.Status == "failed" || finished.FailedFiles > 0 || finished.RecordedErrorCount > 0) {
+			scanDiagKey = fmt.Sprintf("scan:%d", finished.ID)
+		}
+		scanIsMountProtected = finished.Status == "failed" && isMountProtectedScanError(finished.ErrorMessage)
+	}
+
+	var recentScanJobs []scanJobHistoryItem
+	if page, histErr := a.store.ListRecentScanJobs(r.Context(), 10, 0); histErr == nil {
+		recentScanJobs = make([]scanJobHistoryItem, 0, len(page.Items))
+		for _, j := range page.Items {
+			recentScanJobs = append(recentScanJobs, scanJobHistoryItemFrom(j))
+		}
+	} else {
+		a.logger.Warn("query recent scan jobs", "error", histErr)
 	}
 
 	identity, identityErr := a.store.ReleaseGroupRebuildState(r.Context())
@@ -1158,31 +1209,36 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	bans := a.loginLimiter.activeBans(time.Now())
 	envAllow, pageAllow := a.loginLimiter.allowlists()
 	a.render(w, http.StatusOK, "dashboard.html", dashboardPageData{
-		BackupStatus:     backupStatus,
-		TOTPEnabled:      a.currentCredentials().totpEnabled(),
-		BannedCount:      len(bans),
-		AllowlistCount:   len(envAllow) + len(pageAllow),
-		Identity:         identity,
-		IdentityFailures: identityFailures,
-		Chrome:           a.chromeFor(r.Context(), session, "console"),
-		Version:          a.version,
-		Uptime:           time.Since(a.startedAt).Round(time.Second).String(),
-		DatabaseStatus:   "正常",
-		LibraryName:      a.config.LibraryName,
-		MusicDirectory:   a.config.MusicDirectory,
-		Statistics:       stats,
-		Scan:             scan,
-		LibraryWatch:     a.libraryWatchView(r.Context()),
-		PurgeMissing:     a.purgeMissingView(r.Context()),
-		AlbumRules:       a.albumRulesSummary(r.Context()),
-		AudioAnalysis:    a.dashboardAudioAnalysisView(r.Context()),
-		Loudness:         a.dashboardLoudnessView(r.Context()),
-		AITagging:        a.dashboardAITaggingView(r.Context()),
-		DailyMixes:       a.dashboardDailyMixSummary(r.Context()),
-		Translation:      a.dashboardLyricsTranslationSummary(r.Context()),
-		OnlineLyrics:     a.dashboardOnlineLyricsSummary(r.Context()),
-		SetupWizard:      a.dashboardSetupView(r.Context()),
-		Notice:           r.URL.Query().Get("notice"),
+		BackupStatus:         backupStatus,
+		TOTPEnabled:          a.currentCredentials().totpEnabled(),
+		BannedCount:          len(bans),
+		AllowlistCount:       len(envAllow) + len(pageAllow),
+		Identity:             identity,
+		ReleaseGroupRebuild:  identity,
+		IdentityFailures:     identityFailures,
+		Chrome:               a.chromeFor(r.Context(), session, "console"),
+		Version:              a.version,
+		Uptime:               time.Since(a.startedAt).Round(time.Second).String(),
+		DatabaseStatus:       "正常",
+		LibraryName:          a.config.LibraryName,
+		MusicDirectory:       a.config.MusicDirectory,
+		Statistics:           stats,
+		Scan:                 scan,
+		LatestFinishedScan:   latestFinishedScan,
+		ScanIsMountProtected: scanIsMountProtected,
+		ScanDiagKey:          scanDiagKey,
+		RecentScanJobs:       recentScanJobs,
+		LibraryWatch:         a.libraryWatchView(r.Context()),
+		PurgeMissing:         a.purgeMissingView(r.Context()),
+		AlbumRules:           a.albumRulesSummary(r.Context()),
+		AudioAnalysis:        a.dashboardAudioAnalysisView(r.Context()),
+		Loudness:             a.dashboardLoudnessView(r.Context()),
+		AITagging:            a.dashboardAITaggingView(r.Context()),
+		DailyMixes:           a.dashboardDailyMixSummary(r.Context()),
+		Translation:          a.dashboardLyricsTranslationSummary(r.Context()),
+		OnlineLyrics:         a.dashboardOnlineLyricsSummary(r.Context()),
+		SetupWizard:          a.dashboardSetupView(r.Context()),
+		Notice:               r.URL.Query().Get("notice"),
 	})
 }
 
@@ -1451,7 +1507,7 @@ func (a *App) logRequests(next http.Handler) http.Handler {
 // quietAccessLogPath keeps high-frequency asset, artwork and polling
 // requests out of the Info log so real events stay visible.
 func quietAccessLogPath(path string) bool {
-	if strings.HasPrefix(path, "/admin/assets/") || strings.HasPrefix(path, "/api/v1/artwork/") || path == "/admin/status" || path == "/api/v1/health" || path == "/api/v1/playback/events" || path == "/admin/review/tasks/active.json" || path == "/admin/matches/runs/active.json" || path == "/admin/matches/images/runs/active.json" || path == "/admin/matches/images/search-queue.json" || path == "/admin/matches/images/auto-queue.json" || path == "/admin/matches/biographies/runs/active.json" || path == "/admin/matches/biographies/auto-queue.json" || path == "/admin/enrichment/runs/active.json" || path == "/admin/ai-review/runs/active.json" {
+	if strings.HasPrefix(path, "/admin/assets/") || strings.HasPrefix(path, "/api/v1/artwork/") || path == "/admin/status" || path == "/api/v1/health" || path == "/api/v1/playback/events" || path == "/admin/review/tasks/active.json" || path == "/admin/matches/runs/active.json" || path == "/admin/matches/images/runs/active.json" || path == "/admin/matches/images/search-queue.json" || path == "/admin/matches/images/auto-queue.json" || path == "/admin/matches/biographies/runs/active.json" || path == "/admin/matches/biographies/auto-queue.json" || path == "/admin/matches/auto-queues/status.json" || path == "/admin/enrichment/runs/active.json" || path == "/admin/ai-review/runs/active.json" {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/v1/playlists/") && strings.HasSuffix(path, "/artwork") {

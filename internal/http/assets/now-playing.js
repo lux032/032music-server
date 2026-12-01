@@ -272,6 +272,17 @@ import { layoutArtistLinks, renderCompactArtists } from './artist-links.js';
 
   function applyPanelState() {
     document.body.classList.toggle('admin-workspace', isAdminWorkspace());
+    if (document.body.classList.contains('diag-open')) {
+      if (window.innerWidth <= 900) {
+        document.body.classList.remove('np-open');
+        document.body.classList.remove('np-collapsed');
+      } else {
+        document.body.classList.add('np-collapsed');
+        document.body.classList.remove('np-open');
+      }
+      syncPanelA11y();
+      return;
+    }
     if (window.innerWidth <= 900) {
       document.body.classList.remove('np-collapsed');
     } else {
@@ -295,6 +306,9 @@ import { layoutArtistLinks, renderCompactArtists } from './artist-links.js';
       document.body.classList.remove('np-open');
     }
     syncPanelA11y();
+    if (!collapsed) {
+      document.dispatchEvent(new CustomEvent('032:nowplaying-opened'));
+    }
   }
 
   export function toggleNowPlayingPanel(preferredTab) {
@@ -314,7 +328,10 @@ import { layoutArtistLinks, renderCompactArtists } from './artist-links.js';
       const nextOpen = !document.body.classList.contains('np-open');
       document.body.classList.toggle('np-open', nextOpen);
       syncPanelA11y();
-      if (nextOpen) document.getElementById('np-collapse')?.focus();
+      if (nextOpen) {
+        document.dispatchEvent(new CustomEvent('032:nowplaying-opened'));
+        document.getElementById('np-collapse')?.focus();
+      }
       return;
     }
     setPanelCollapsed(!document.body.classList.contains('np-collapsed'), true);
@@ -327,6 +344,9 @@ import { layoutArtistLinks, renderCompactArtists } from './artist-links.js';
     document.getElementById('np-tab-queue')?.addEventListener('click', () => setNowPlayingTab('queue'));
     document.getElementById('np-tab-lyrics')?.addEventListener('click', () => setNowPlayingTab('lyrics'));
     document.addEventListener('032:nav-mode-changed', () => applyPanelState());
+    document.addEventListener('032:diag-opened', () => {
+      if (isPanelOpen()) setPanelCollapsed(true, false);
+    });
 
     const collapseBtn = document.getElementById('np-collapse');
     if (collapseBtn) collapseBtn.addEventListener('click', () => {

@@ -1,0 +1,4280 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="032 Music Server 管理端失败诊断交互原型">
+  <title>艺术家与身份审核 · 032 Music Server</title>
+  <style>
+    @font-face {
+      font-family: "Inter";
+      font-style: normal;
+      font-weight: 400 800;
+      font-display: swap;
+      src: url("../internal/http/assets/inter-latin.woff2") format("woff2");
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    }
+    @font-face {
+      font-family: "Inter";
+      font-style: normal;
+      font-weight: 400 800;
+      font-display: swap;
+      src: url("../internal/http/assets/inter-latin-ext.woff2") format("woff2");
+      unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+    }
+
+    /* =========================================================================
+       1. Design Tokens (paired exactly with internal/http/assets/tokens.css)
+       ========================================================================= */
+    :root {
+      color-scheme: light;
+
+      --bg: #f7f7f9;
+      --bg-chrome: #efeff3;
+      --bg-soft: #f0f0f4;
+      --bg-panel: #ffffff;
+      --stage: #f4f4f7;
+      --surface-alt: #f3f3f6;
+      --surface: #ffffff;
+      --surface-hover: #eaeaf0;
+      --surface-sunken: #e6e6ec;
+      --fill: #e8e8ee;
+      --fill-hover: #dcdce5;
+      --scrim: rgba(17, 17, 19, 0.48);
+
+      --line: #e2e2e9;
+      --line-strong: #cfcfd9;
+
+      --text: #111113;
+      --text-secondary: #4c4c57;
+      --muted: #6c6c78;
+      --text-on-accent: #ffffff;
+      --text-on-danger: #ffffff;
+
+      --accent: #5b47e0;
+      --accent-hover: #4a36d0;
+      --accent-active: #3d2db0;
+      --accent-soft: rgba(91, 71, 224, 0.09);
+      --accent-soft-strong: rgba(91, 71, 224, 0.16);
+      --accent-line: rgba(91, 71, 224, 0.36);
+      --accent-strong-text: #4a36d0;
+
+      --danger: #c42b44;
+      --danger-soft: rgba(196, 43, 68, 0.09);
+      --success: #16794c;
+      --success-soft: rgba(22, 121, 76, 0.10);
+      --warning: #9a5b00;
+      --warning-soft: rgba(154, 91, 0, 0.10);
+
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-xl: 18px;
+      --radius-cover: 0px;
+      --radius-pill: 999px;
+
+      --shadow-xs: 0 1px 2px rgba(17, 17, 19, 0.06);
+      --shadow-card: 0 2px 8px rgba(17, 17, 19, 0.08);
+      --shadow-cover: 0 22px 44px -18px rgba(17, 17, 19, 0.34);
+      --shadow-pop: 0 16px 40px rgba(17, 17, 19, 0.16);
+      --shadow-drawer: -12px 0 36px rgba(17, 17, 19, 0.14);
+      --shadow-sheet: 0 -12px 36px rgba(17, 17, 19, 0.18);
+      --shadow-bar: 0 -1px 0 var(--line);
+
+      --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --fs-xs: 0.76rem;
+      --fs-sm: 0.85rem;
+      --fs-md: 0.9375rem;
+      --fs-lg: 1.06rem;
+      --fs-title: clamp(1.65rem, 2.2vw, 2.05rem);
+
+      --dur-fast: 0.14s;
+      --dur: 0.2s;
+      --dur-slow: 0.28s;
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+      --sidebar-w: 248px;
+      --nowplaying-w: 396px;
+      --content-right: 0px;
+      --player-h: 86px;
+      --mobile-nav-h: 60px;
+      --mobile-top-h: 48px;
+      --content-gutter: clamp(24px, 2.4vw, 40px);
+      --admin-max: 1860px;
+    }
+
+    @media (min-width: 1760px) {
+      :root {
+        --sidebar-w: 268px;
+        --nowplaying-w: 420px;
+        --player-h: 92px;
+        --content-gutter: 48px;
+        --admin-max: 2040px;
+      }
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+
+      --bg: #0f0f13;
+      --bg-chrome: #0b0b0e;
+      --bg-soft: #131319;
+      --bg-panel: #15151b;
+      --stage: #0d0d11;
+      --surface-alt: #121218;
+      --surface: #15151b;
+      --surface-hover: #1f1f27;
+      --surface-sunken: #1b1b22;
+      --fill: #1f1f27;
+      --fill-hover: #282833;
+      --scrim: rgba(0, 0, 0, 0.66);
+
+      --line: #24242d;
+      --line-strong: #353542;
+
+      --text: #f3f2f7;
+      --text-secondary: #a9a7b6;
+      --muted: #828094;
+      --text-on-accent: #120d2e;
+      --text-on-danger: #2a0710;
+
+      --accent: #8d7dff;
+      --accent-hover: #a194ff;
+      --accent-active: #b6abff;
+      --accent-soft: rgba(141, 125, 255, 0.14);
+      --accent-soft-strong: rgba(141, 125, 255, 0.24);
+      --accent-line: rgba(141, 125, 255, 0.48);
+      --accent-strong-text: #b4aaff;
+
+      --danger: #ff7a85;
+      --danger-soft: rgba(255, 122, 133, 0.13);
+      --success: #5fd38d;
+      --success-soft: rgba(95, 211, 141, 0.13);
+      --warning: #f2b84b;
+      --warning-soft: rgba(242, 184, 75, 0.13);
+
+      --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.45);
+      --shadow-card: 0 2px 8px rgba(0, 0, 0, 0.42);
+      --shadow-cover: 0 28px 56px -22px rgba(0, 0, 0, 0.88);
+      --shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.62);
+      --shadow-drawer: -12px 0 40px rgba(0, 0, 0, 0.55);
+      --shadow-sheet: 0 -14px 40px rgba(0, 0, 0, 0.62);
+    }
+
+    /* =========================================================================
+       2. Reset & Base
+       ========================================================================= */
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    ::selection { background: var(--accent-soft-strong); color: var(--text); }
+    * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+
+    html { background: var(--bg); }
+    body.roon-shell {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-ui);
+      font-size: var(--fs-md);
+      line-height: 1.55;
+      font-synthesis: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    h1, h2, h3, p { margin: 0; }
+    ul, ol { margin: 0; padding: 0; list-style: none; }
+    a { color: inherit; text-decoration: none; text-underline-offset: 3px; }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: pointer; border: 0; background: transparent; padding: 0; }
+    button:disabled { opacity: 0.48; cursor: not-allowed; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; overflow: hidden;
+      clip-path: inset(50%); white-space: nowrap;
+    }
+    .icon { display: inline-block; width: 16px; height: 16px; flex: none; vertical-align: middle; fill: none; }
+    .icon-sm { width: 14px; height: 14px; }
+    .icon-lg { width: 18px; height: 18px; }
+    .mono { font-family: var(--font-mono); }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted); }
+    .secondary-text { color: var(--text-secondary); }
+
+    /* =========================================================================
+       3. Real 032 Application Shell (Sidebar + Main + Now Playing + Player Bar)
+       ========================================================================= */
+    #app-main {
+      min-height: 100vh;
+      margin-left: var(--sidebar-w);
+      margin-right: var(--content-right);
+      padding: 30px var(--content-gutter) calc(var(--player-h) + 40px);
+      max-width: none;
+      container: app-main / inline-size;
+    }
+    body.np-animated #app-main {
+      transition: margin-right var(--dur-slow) var(--ease);
+    }
+    .admin-wrap > section {
+      max-width: var(--admin-max);
+      margin-inline: auto;
+    }
+
+    /* Push main content only at >=1600px when diagnostics rail is open */
+    @media (min-width: 901px) {
+      body.admin-workspace { --content-right: 0px; }
+      body.admin-workspace:not(.np-collapsed) .now-playing { box-shadow: var(--shadow-drawer); }
+    }
+    @media (min-width: 1600px) {
+      body.admin-workspace.diag-open { --content-right: var(--nowplaying-w); }
+    }
+
+    /* --- Left Sidebar --- */
+    .sidebar {
+      position: fixed;
+      inset: 0 auto var(--player-h) 0;
+      z-index: 900;
+      display: flex;
+      flex-direction: column;
+      width: var(--sidebar-w);
+      border-right: 1px solid var(--line);
+      padding: 16px 12px 12px;
+      background: var(--bg-chrome);
+    }
+    .brand-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 2px 10px 14px;
+    }
+    .wordmark {
+      display: inline-flex; align-items: center; gap: 8px;
+      color: var(--text); font-weight: 800; letter-spacing: -0.02em;
+    }
+    .wordmark-mark {
+      width: 26px; height: 26px; border-radius: 7px;
+      display: grid; place-items: center; flex: none;
+      background: var(--accent); color: var(--text-on-accent);
+    }
+    .wordmark span { font-size: 1.05rem; line-height: 1; }
+    .wordmark small {
+      font-size: var(--fs-xs); font-weight: 600;
+      color: var(--text-secondary); letter-spacing: 0.04em;
+    }
+    .wordmark-badge {
+      font-size: var(--fs-xs); font-weight: 600;
+      padding: 2px 8px; border-radius: 6px;
+      color: var(--accent-strong-text); background: var(--accent-soft);
+    }
+    .sidebar-back-library {
+      display: flex; align-items: center; gap: 10px;
+      min-height: 38px; padding: 0 11px; margin-bottom: 8px;
+      border-radius: 10px; border: 1px solid var(--line);
+      background: var(--surface); color: var(--text);
+      font-size: var(--fs-sm); font-weight: 600; width: 100%; text-align: left;
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .sidebar-back-library:hover { background: var(--surface-hover); }
+    .sidebar-back-library .icon { width: 17px; height: 17px; color: var(--accent-strong-text); }
+
+    .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+    .admin-nav-section {
+      margin: 0; padding: 13px 10px 5px;
+      color: var(--text-secondary); font-size: var(--fs-xs); font-weight: 600;
+    }
+    .sidebar-scroll > nav > .admin-nav-section:first-child { padding-top: 4px; }
+    .sidebar-admin-nav { display: grid; gap: 2px; }
+    .sidebar-nav-btn {
+      display: flex; align-items: center; gap: 10px;
+      min-height: 38px; width: 100%; padding: 0 11px;
+      border-radius: 9px; color: var(--text-secondary);
+      font-size: var(--fs-sm); font-weight: 500; text-align: left;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .sidebar-nav-btn .icon { width: 18px; height: 18px; flex: none; }
+    .sidebar-nav-btn:hover { color: var(--text); background: var(--surface-hover); }
+    .sidebar-nav-btn.active { color: var(--text); background: var(--fill); font-weight: 600; }
+    .sidebar-nav-btn.active .icon { color: var(--accent-strong-text); }
+    .sidebar .nav-badge {
+      margin-left: auto; border-radius: var(--radius-pill);
+      padding: 1px 7px; min-width: 22px; text-align: center;
+      color: var(--accent-strong-text); background: var(--accent-soft);
+      font-size: var(--fs-xs); font-weight: 700; font-variant-numeric: tabular-nums;
+    }
+
+    @media (min-width: 1760px) {
+      .sidebar-nav-btn { min-height: 42px; font-size: var(--fs-md); }
+    }
+
+    .sidebar-footer {
+      display: flex; align-items: center; gap: 4px;
+      margin-top: 8px; padding-top: 10px;
+      border-top: 1px solid var(--line);
+    }
+    .health-line {
+      display: flex; align-items: center; flex: 1; min-width: 0;
+      gap: 9px; padding: 6px 8px; border-radius: 8px; text-align: left;
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .health-line:hover { background: var(--surface-hover); }
+    .health-copy { min-width: 0; display: grid; gap: 1px; }
+    .health-copy strong, .health-copy small {
+      display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .health-copy strong { font-size: var(--fs-xs); font-weight: 600; color: var(--text); }
+    .health-copy small { font-size: var(--fs-xs); color: var(--text-secondary); }
+    .health-line[data-scan-state="idle"] .health-copy small { display: none; }
+
+    .status-dot {
+      width: 8px; height: 8px; border-radius: 50%; flex: none;
+      background: var(--muted);
+    }
+    .health-line[data-scan-state="idle"] .status-dot {
+      background: var(--success); box-shadow: 0 0 0 3px var(--success-soft);
+    }
+    .health-line[data-scan-state="warn"] .status-dot {
+      background: var(--warning); box-shadow: 0 0 0 3px var(--warning-soft);
+    }
+    .health-line[data-scan-state="failed"] .status-dot {
+      background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft);
+    }
+
+    .icon-button {
+      display: inline-grid; place-items: center; flex: none;
+      min-width: 34px; min-height: 34px; border-radius: var(--radius-sm);
+      padding: 4px 6px; color: var(--text-secondary); background: transparent;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .icon-button:hover { color: var(--text); background: var(--surface-hover); }
+
+    /* Mobile-only elements hidden on desktop */
+    .mobile-topbar, .mobile-bottom-nav, .sidebar-more-sheet { display: none; }
+
+    /* --- Right Now Playing Panel (shared right-rail slot, z-index 900) --- */
+    .now-playing {
+      position: fixed;
+      inset: 0 0 var(--player-h) auto;
+      z-index: 900;
+      display: flex;
+      flex-direction: column;
+      width: var(--nowplaying-w);
+      border-left: 1px solid var(--line);
+      background: var(--surface);
+    }
+    body.np-collapsed .now-playing { transform: translateX(100%); visibility: hidden; }
+    body.np-animated .now-playing { transition: transform var(--dur-slow) var(--ease), visibility var(--dur-slow); }
+    .np-current { padding: 18px 20px 14px; }
+    .np-cover-art {
+      width: min(100%, 240px); aspect-ratio: 1; margin: 0 auto;
+      border-radius: var(--radius-cover); overflow: hidden;
+      background-color: #272343;
+      background-image: linear-gradient(135deg, #272343 0%, #3a2e7a 52%, #181629 100%);
+      box-shadow: var(--shadow-cover);
+      display: grid; place-items: center; color: #f3f2f7;
+      position: relative;
+    }
+    .np-cover-art-inner { text-align: center; padding: 16px; }
+    .np-cover-art-inner strong { display: block; font-size: 1.5rem; font-weight: 800; letter-spacing: -0.02em; }
+    .np-cover-art-inner span { display: block; margin-top: 4px; font-size: var(--fs-xs); color: #d5d0f2; }
+    .np-meta-row {
+      display: flex; justify-content: space-between; align-items: flex-start;
+      gap: 10px; margin-top: 16px;
+    }
+    .np-meta { flex: 1; min-width: 0; }
+    .np-meta strong { display: block; font-size: 1.15rem; font-weight: 700; line-height: 1.25; }
+    .np-sub { margin-top: 4px; font-size: var(--fs-sm); color: var(--text-secondary); }
+    .np-actions { display: flex; gap: 4px; }
+    .np-icon-btn {
+      display: inline-grid; place-items: center; flex: none;
+      width: 32px; height: 32px; border-radius: 8px;
+      color: var(--text-secondary); background: transparent;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .np-icon-btn:hover { color: var(--text); background: var(--fill-hover); }
+    .np-icon-btn.btn-icon-round { border-radius: 50%; background: var(--fill); }
+    .np-tabs-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 10px 20px 8px; border-top: 1px solid var(--line);
+    }
+    .np-tabs { display: flex; gap: 4px; }
+    .np-tab {
+      min-height: 32px; padding: 0 12px; border-radius: 8px;
+      color: var(--text-secondary); font-size: var(--fs-sm); font-weight: 500;
+    }
+    .np-tab:hover { color: var(--text); background: var(--surface-hover); }
+    .np-tab.is-active { color: var(--text); background: var(--fill); font-weight: 600; }
+    .np-queue-section, .np-lyrics-section {
+      flex: 1; min-height: 0; display: flex; flex-direction: column;
+    }
+    .np-queue-list {
+      flex: 1; min-height: 0; overflow-y: auto; padding: 6px 12px 14px;
+      display: grid; align-content: start; gap: 2px;
+    }
+    .np-q-btn {
+      display: grid; grid-template-columns: 24px minmax(0, 1fr) auto;
+      align-items: center; gap: 10px; width: 100%;
+      padding: 8px 10px; border-radius: 8px; text-align: left;
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .np-q-btn:hover { background: var(--surface-hover); }
+    .np-q-btn.is-current { background: var(--accent-soft); }
+    .np-q-num { font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; text-align: center; }
+    .np-q-btn.is-current .np-q-num { color: var(--accent-strong-text); font-weight: 700; }
+    .np-q-meta { min-width: 0; }
+    .np-q-title {
+      display: block; font-size: var(--fs-sm); font-weight: 500; color: var(--text);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .np-q-btn.is-current .np-q-title { color: var(--accent-strong-text); font-weight: 600; }
+    .np-q-artist {
+      display: block; font-size: var(--fs-xs); color: var(--muted);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .np-q-btn:hover .np-q-artist, .np-q-btn:hover .np-q-num, .np-q-btn:hover .np-q-dur { color: var(--text-secondary); }
+    .np-q-dur { font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+    .np-lyrics-scroll {
+      flex: 1; overflow-y: auto; padding: 20px; display: grid; gap: 12px; align-content: start;
+      color: var(--text-secondary); font-size: var(--fs-sm);
+    }
+    .np-lyrics-scroll p.is-active { color: var(--text); font-weight: 600; }
+
+    /* --- Bottom Global Player Bar (z-index 1000) --- */
+    .global-player {
+      position: fixed;
+      z-index: 1000;
+      inset: auto 0 0 0;
+      display: grid;
+      grid-template-columns: minmax(220px, 1fr) minmax(340px, 640px) minmax(220px, 1fr);
+      align-items: center;
+      gap: 16px;
+      height: var(--player-h);
+      border-top: 1px solid var(--line);
+      padding: 0 20px;
+      background: var(--bg-chrome);
+      box-shadow: var(--shadow-bar);
+    }
+    .player-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .player-cover-wrap {
+      width: 52px; height: 52px; flex: none; border-radius: 8px;
+      background-color: #272343;
+      background-image: linear-gradient(135deg, #272343 0%, #443490 100%);
+      color: #f3f2f7; display: grid; place-items: center;
+      font-size: var(--fs-xs); font-weight: 800; letter-spacing: -0.02em;
+    }
+    .player-meta { min-width: 0; display: grid; gap: 2px; }
+    .player-meta strong {
+      font-size: var(--fs-sm); font-weight: 600; color: var(--text);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .player-meta small {
+      font-size: var(--fs-xs); color: var(--text-secondary);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .player-center { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; }
+    .player-controls { display: flex; align-items: center; gap: 10px; }
+    .player-ctrl-btn {
+      display: grid; place-items: center;
+      min-width: 34px; min-height: 34px; border-radius: 50%;
+      color: var(--text-secondary);
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+    }
+    .player-ctrl-btn:hover { color: var(--text); background: var(--surface-hover); }
+    .player-ctrl-btn .icon { width: 18px; height: 18px; }
+    .player-ctrl-btn.play-main-btn {
+      width: 42px; height: 42px;
+      color: var(--bg); background: var(--text);
+    }
+    .player-ctrl-btn.play-main-btn:hover { background: var(--text); transform: scale(1.05); }
+    .player-progress-row { display: flex; align-items: center; gap: 10px; width: 100%; }
+    .player-time { min-width: 34px; color: var(--text-secondary); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; text-align: center; }
+    .player-progress-bar {
+      position: relative; flex: 1; height: 5px; border-radius: var(--radius-pill);
+      background: var(--surface-sunken); cursor: pointer;
+    }
+    .player-progress-fill {
+      position: absolute; inset: 0 auto 0 0; width: 39%;
+      border-radius: inherit; background: var(--text);
+    }
+    .player-right { display: flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0; }
+    .player-tool-btn {
+      display: inline-grid; place-items: center;
+      min-width: 34px; min-height: 34px; border-radius: var(--radius-sm); padding: 4px 6px;
+      color: var(--text-secondary);
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .player-tool-btn:hover { color: var(--text); background: var(--surface-hover); }
+    .player-tool-btn.active { color: var(--accent-strong-text); background: var(--accent-soft); }
+    .player-tool-btn .icon { width: 18px; height: 18px; }
+    .bar-sep { width: 1px; height: 20px; margin-inline: 2px; background: var(--line-strong); flex: none; }
+    .player-volume-wrap { display: flex; align-items: center; gap: 6px; }
+    .player-volume-wrap input[type="range"] { width: 68px; accent-color: var(--text); cursor: pointer; }
+
+    @media (min-width: 1760px) {
+      .global-player { grid-template-columns: minmax(260px, 1fr) minmax(480px, 780px) minmax(260px, 1fr); padding-inline: 26px; }
+    }
+
+    /* =========================================================================
+       4. Shared Admin Primitives
+       ========================================================================= */
+    .admin-header {
+      display: flex; align-items: flex-end; justify-content: space-between;
+      gap: 14px 20px; flex-wrap: wrap;
+      padding-bottom: 16px; margin-bottom: 16px;
+      border-bottom: 1px solid var(--line);
+    }
+    .admin-header h1 {
+      font-size: var(--fs-title); font-weight: 800;
+      letter-spacing: -0.025em; line-height: 1.15;
+    }
+    .title-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .core-pending-pill {
+      display: inline-flex; align-items: center;
+      padding: 3px 10px; border-radius: var(--radius-pill);
+      background: var(--accent-soft); color: var(--accent-strong-text);
+      font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+    }
+    .core-pending-pill.is-clear { background: var(--success-soft); color: var(--success); }
+    .result-count {
+      margin-top: 6px; font-size: var(--fs-sm);
+      color: var(--text-secondary); max-width: 68ch;
+    }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* Buttons (The One Violet Rule: violet ONLY for primary action) */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 36px; padding: 0 15px; border: 1px solid transparent;
+      border-radius: var(--radius-pill); font-size: var(--fs-sm); font-weight: 600;
+      white-space: nowrap;
+      transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn-compact { height: 30px; padding: 0 12px; font-size: var(--fs-xs); }
+    .btn-primary { background: var(--accent); color: var(--text-on-accent); }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn-secondary { background: var(--fill); color: var(--text); }
+    .btn-secondary:hover:not(:disabled) { background: var(--fill-hover); }
+    .btn-ghost { background: transparent; border-color: var(--line); color: var(--text-secondary); }
+    .btn-ghost:hover:not(:disabled) { background: var(--fill); color: var(--text); border-color: var(--line-strong); }
+    .btn-plain {
+      background: transparent; color: var(--text-secondary);
+      height: 28px; padding: 0 9px; border-radius: var(--radius-sm);
+      font-size: var(--fs-xs); font-weight: 600;
+      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    }
+    .btn-plain:hover:not(:disabled) { background: var(--fill); color: var(--text); }
+    .btn-danger-solid { background: var(--danger); color: var(--text-on-danger); }
+    .btn-danger-solid:hover:not(:disabled) { background: color-mix(in oklab, var(--danger) 85%, var(--text)); }
+
+    /* Subtle segmented state switcher for prototype scenarios */
+    .demo-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px 14px; flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .demo-switch-wrap {
+      display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .demo-label { font-size: var(--fs-xs); color: var(--muted); font-weight: 500; }
+    .seg-switch {
+      display: inline-flex; gap: 3px; padding: 3px; flex-wrap: wrap;
+      border-radius: var(--radius-pill); background: var(--fill);
+    }
+    .seg-switch button {
+      height: 28px; padding: 0 11px; border-radius: var(--radius-pill);
+      font-size: var(--fs-xs); font-weight: 600; color: var(--text-secondary);
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .seg-switch button:hover { color: var(--text); }
+    .seg-switch button.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-xs); }
+
+    /* Quiet flat cards (The Quiet Card Rule: 1px hairline border, zero shadow) */
+    .card {
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      background: var(--surface);
+      padding: 18px;
+      min-width: 0;
+    }
+    .card-head {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+    }
+    .card-head h2 { font-size: 1.02rem; font-weight: 700; letter-spacing: -0.01em; color: var(--text); }
+    .card-head p { margin-top: 4px; font-size: var(--fs-xs); color: var(--muted); }
+
+    /* Status pills (Three-tier semantic restraint) */
+    .run-status {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 9px; border-radius: var(--radius-pill);
+      font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
+      border: 1px solid transparent; font-variant-numeric: tabular-nums;
+    }
+    .status-completed { background: var(--success-soft); color: var(--success); border-color: color-mix(in oklab, var(--success) 32%, transparent); }
+    .status-warning { background: var(--warning-soft); color: var(--warning); border-color: color-mix(in oklab, var(--warning) 34%, transparent); }
+    .status-failed { background: var(--danger-soft); color: var(--danger); border-color: color-mix(in oklab, var(--danger) 36%, transparent); }
+    .status-idle { background: var(--fill); color: var(--text-secondary); }
+
+    /* Subtle clickable failure count trigger (replaces screaming red pills) */
+    .diag-link-btn {
+      display: inline-flex; align-items: center; gap: 5px;
+      height: 28px; padding: 0 10px; border-radius: var(--radius-pill);
+      background: var(--warning-soft); color: var(--warning);
+      border: 1px solid color-mix(in oklab, var(--warning) 34%, transparent);
+      font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+    }
+    .diag-link-btn:hover {
+      background: color-mix(in oklab, var(--warning) 18%, transparent);
+      border-color: color-mix(in oklab, var(--warning) 55%, transparent);
+    }
+    .diag-link-btn.is-danger {
+      background: var(--danger-soft); color: var(--danger);
+      border-color: color-mix(in oklab, var(--danger) 36%, transparent);
+    }
+    .diag-link-btn.is-danger:hover {
+      background: color-mix(in oklab, var(--danger) 18%, transparent);
+      border-color: color-mix(in oklab, var(--danger) 58%, transparent);
+    }
+    .diag-link-btn.is-active {
+      outline: 2px solid var(--accent); outline-offset: 1px;
+    }
+
+    /* Job-level danger alert (ONLY for fatal aborts / config errors) */
+    .job-danger-box {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 10px 14px; flex-wrap: wrap;
+      padding: 10px 12px; border-radius: var(--radius-md);
+      background: var(--danger-soft);
+      border: 1px solid color-mix(in oklab, var(--danger) 34%, transparent);
+      font-size: var(--fs-xs); line-height: 1.5;
+    }
+    .job-danger-main {
+      display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1 1 220px;
+      color: var(--danger);
+    }
+    .job-danger-main strong { font-weight: 600; }
+    .job-danger-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    /* Quiet warning note (for non-fatal isolated errors like RG rebuild) */
+    .job-warn-box {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 10px 14px; flex-wrap: wrap;
+      padding: 10px 12px; border-radius: var(--radius-md);
+      background: var(--bg-soft); border: 1px solid var(--line);
+      font-size: var(--fs-xs); line-height: 1.5; color: var(--text-secondary);
+    }
+    .job-warn-lead { display: flex; align-items: flex-start; gap: 8px; min-width: 0; flex: 1 1 220px; }
+
+    .progress {
+      height: 5px; border-radius: var(--radius-pill);
+      background: var(--surface-sunken); overflow: hidden;
+    }
+    .progress > span {
+      display: block; height: 100%; border-radius: var(--radius-pill);
+      background: var(--accent); transition: width var(--dur) var(--ease);
+    }
+    .progress > span.ok { background: var(--success); }
+    .progress > span.is-warn { background: var(--warning); }
+    .progress > span.is-failed { background: var(--danger); }
+
+    .sem-dot {
+      width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block;
+    }
+    .sem-dot.is-warning { background: var(--warning); }
+    .sem-dot.is-danger { background: var(--danger); }
+    .sem-dot.is-running { background: var(--accent); }
+    .sem-dot.is-success { background: var(--success); }
+    .sem-dot.is-muted { background: var(--muted); }
+
+    /* =========================================================================
+       5. L1 Issue Strip (.issue-strip) — Max 1 per page, quiet, single-line
+       ========================================================================= */
+    .issue-strip {
+      display: flex; align-items: center; justify-content: flex-start;
+      gap: 8px 16px; flex-wrap: wrap;
+      min-height: 38px; padding: 5px 12px;
+      margin-bottom: 16px;
+      border-radius: var(--radius-md);
+      background: var(--bg-soft);
+      border: 1px solid var(--line);
+      font-size: var(--fs-xs);
+      font-variant-numeric: tabular-nums;
+      position: relative;
+    }
+    .issue-strip-lead {
+      display: flex; align-items: center; gap: 9px;
+      min-width: 0; flex: 0 1 auto;
+    }
+    .issue-strip-text {
+      color: var(--text); line-height: 1.45;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .issue-strip-text strong { font-weight: 600; }
+    .issue-strip-sep { color: var(--muted); margin-inline: 4px; }
+    .issue-strip-sub { color: var(--text-secondary); }
+    .issue-strip-warn-inline {
+      display: inline-flex; align-items: center; gap: 5px;
+      color: var(--warning); font-weight: 600;
+    }
+    .issue-strip-actions {
+      display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; flex: none;
+    }
+    .strip-btn {
+      height: 28px; padding: 0 10px; border-radius: var(--radius-pill);
+      font-size: var(--fs-xs); font-weight: 600; color: var(--text);
+      background: var(--fill); white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 4px;
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .strip-btn:hover:not(:disabled) { background: var(--fill-hover); }
+    .strip-btn.is-ghost { background: transparent; color: var(--text-secondary); }
+    .strip-btn.is-ghost:hover:not(:disabled) { background: var(--fill); color: var(--text); }
+    .strip-more-wrap { position: relative; }
+
+    @container app-main (min-width: 1480px) {
+      .issue-strip { justify-content: flex-start; gap: 8px 24px; }
+      .issue-strip-lead { flex: 0 1 auto; }
+    }
+
+    /* Popover menu (for strip ⋯ and rail ⋯) */
+    .popover-menu {
+      position: absolute; top: calc(100% + 6px); right: 0; z-index: 1200;
+      min-width: 224px; padding: 6px;
+      border: 1px solid var(--line-strong); border-radius: var(--radius-md);
+      background: var(--surface); box-shadow: var(--shadow-pop);
+    }
+    .popover-item {
+      display: grid; gap: 2px; width: 100%; padding: 8px 10px;
+      border-radius: 7px; text-align: left;
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .popover-item:hover, .popover-item:focus-visible { background: var(--surface-hover); }
+    .popover-item strong { font-size: var(--fs-xs); font-weight: 600; color: var(--text); }
+    .popover-item span { font-size: var(--fs-xs); color: var(--text-secondary); }
+
+    /* =========================================================================
+       6. L2 Diagnostics Rail (.diag-rail) + L3 Raw Error
+       ========================================================================= */
+    .diag-rail {
+      position: fixed;
+      inset: 0 0 var(--player-h) auto;
+      z-index: 900;
+      width: var(--nowplaying-w);
+      display: flex;
+      flex-direction: column;
+      border-left: 1px solid var(--line);
+      background: var(--surface);
+      transform: translateX(100%);
+      visibility: hidden;
+    }
+    body.np-animated .diag-rail {
+      transition: transform var(--dur-slow) var(--ease), visibility 0s linear var(--dur-slow);
+    }
+    .diag-rail.is-open {
+      transform: none;
+      visibility: visible;
+    }
+    body.np-animated .diag-rail.is-open {
+      transition: transform var(--dur-slow) var(--ease), visibility 0s;
+    }
+    @media (min-width: 901px) and (max-width: 1599px) {
+      .diag-rail.is-open { box-shadow: var(--shadow-drawer); }
+    }
+
+    .diag-sheet-handle { display: none; }
+
+    .diag-rail-head {
+      padding: 16px 16px 12px;
+      border-bottom: 1px solid var(--line);
+      display: grid; gap: 10px;
+      background: var(--surface);
+      flex: none;
+    }
+    .diag-rail-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .diag-rail-title {
+      font-size: 1rem; font-weight: 700; color: var(--text);
+      letter-spacing: -0.01em; line-height: 1.3;
+      min-width: 0; font-variant-numeric: tabular-nums;
+    }
+    .diag-rail-title:focus { outline: none; }
+    .diag-rail-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+    .diag-rail-toolbar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap;
+    }
+    .diag-filters { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .diag-chip {
+      height: 26px; padding: 0 9px; border-radius: var(--radius-pill);
+      font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums;
+      background: var(--fill); color: var(--text-secondary);
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    }
+    .diag-chip:hover { background: var(--fill-hover); color: var(--text); }
+    .diag-chip.is-active { background: var(--accent); color: var(--text-on-accent); }
+
+    .diag-head-actions { display: flex; align-items: center; gap: 4px; position: relative; }
+    .diag-causes {
+      font-size: var(--fs-xs); color: var(--muted); line-height: 1.45;
+      font-variant-numeric: tabular-nums;
+    }
+    .diag-confirm-bar {
+      padding: 10px 12px; border-radius: var(--radius-md);
+      background: var(--bg-soft); border: 1px solid var(--line-strong);
+      display: grid; gap: 8px; font-size: var(--fs-xs); color: var(--text);
+    }
+    .diag-confirm-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    .diag-rail-body {
+      flex: 1; min-height: 0; overflow-y: auto;
+      padding: 8px 10px 14px;
+      background: var(--surface);
+    }
+    .diag-rail-list { display: grid; gap: 4px; }
+
+    /* Zero divider lines between rows; rounded hover surface differentiates rows */
+    .diag-item {
+      padding: 10px 10px;
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      display: grid; gap: 5px;
+      transition: background var(--dur-fast) var(--ease);
+    }
+    .diag-item:hover { background: var(--surface-hover); }
+    .diag-item:hover .diag-item-time,
+    .diag-item:hover .diag-item-meta,
+    .diag-item:hover .raw-toggle { color: var(--text-secondary); }
+
+    .diag-item-top {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 8px; min-width: 0;
+    }
+    .diag-item-entity {
+      display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; flex-wrap: wrap;
+    }
+    .diag-entity-link {
+      font-size: var(--fs-sm); font-weight: 600; color: var(--text);
+      overflow-wrap: anywhere;
+    }
+    .diag-entity-link:hover { color: var(--accent-strong-text); text-decoration: underline; }
+    .diag-item.is-subdued .diag-entity-link { color: var(--text-secondary); font-weight: 500; }
+    .diag-file-path {
+      font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 600;
+      color: var(--text); overflow-wrap: anywhere; line-height: 1.45;
+    }
+    .diag-role-tag {
+      padding: 1px 6px; border-radius: var(--radius-sm);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: var(--fs-xs); font-weight: 500; white-space: nowrap;
+    }
+    .diag-resolved-tag {
+      padding: 1px 7px; border-radius: var(--radius-pill);
+      background: var(--success-soft); color: var(--success);
+      font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
+    }
+    .diag-queued-tag {
+      padding: 1px 7px; border-radius: var(--radius-pill);
+      background: var(--bg-soft); color: var(--text-secondary);
+      font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
+    }
+    .diag-item-time {
+      font-size: var(--fs-xs); color: var(--muted);
+      font-variant-numeric: tabular-nums; white-space: nowrap; flex: none;
+    }
+    .diag-item-reason {
+      font-size: var(--fs-xs); color: var(--text-secondary); line-height: 1.5;
+      overflow-wrap: anywhere;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .diag-item.is-subdued .diag-item-reason { color: var(--muted); }
+    .diag-item-meta {
+      font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums;
+    }
+    .diag-item-foot {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; margin-top: 2px; flex-wrap: wrap;
+    }
+    .diag-item-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .diag-ghost-btn {
+      height: 26px; padding: 0 9px; border-radius: var(--radius-sm);
+      border: 1px solid var(--line); background: transparent;
+      color: var(--text-secondary); font-size: var(--fs-xs); font-weight: 600;
+      transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+    }
+    .diag-ghost-btn:hover:not(:disabled) {
+      background: var(--fill); color: var(--text); border-color: var(--line-strong);
+    }
+    .raw-toggle {
+      height: 26px; padding: 0 6px; border-radius: var(--radius-sm);
+      color: var(--muted); font-size: var(--fs-xs); font-weight: 500;
+      margin-left: auto;
+    }
+    .raw-toggle:hover { color: var(--text); background: var(--fill); }
+
+    /* L3 Raw Error Block */
+    .diag-raw-box {
+      margin-top: 4px; padding: 9px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-soft); border: 1px solid var(--line);
+      display: grid; gap: 7px;
+    }
+    .diag-raw-code {
+      margin: 0; font-family: var(--font-mono); font-size: var(--fs-xs);
+      color: var(--text); line-height: 1.45;
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .diag-raw-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .diag-raw-note { font-size: var(--fs-xs); color: var(--text-secondary); }
+
+    .diag-rail-empty {
+      padding: 36px 16px; text-align: center;
+      display: grid; justify-items: center; gap: 8px;
+      color: var(--text-secondary); font-size: var(--fs-sm);
+    }
+    .diag-rail-foot {
+      padding: 11px 16px;
+      border-top: 1px solid var(--line);
+      background: var(--surface);
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap;
+      font-size: var(--fs-xs); color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      flex: none;
+    }
+    .diag-foot-btns { display: flex; align-items: center; gap: 6px; }
+
+    /* =========================================================================
+       7. Page-Specific Layouts (4 Core Admin Pages)
+       ========================================================================= */
+    /* --- Page 1: /admin/matches --- */
+    .match-tabs {
+      display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 18px;
+    }
+    .match-tab {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 10px 14px; border-bottom: 2px solid transparent;
+      color: var(--text-secondary); font-size: var(--fs-sm); font-weight: 600;
+      margin-bottom: -1px;
+      transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+    }
+    .match-tab:hover { color: var(--text); }
+    .match-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+    .tab-count {
+      padding: 1px 7px; border-radius: var(--radius-pill);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: var(--fs-xs); font-variant-numeric: tabular-nums;
+    }
+    .match-tab[aria-selected="true"] .tab-count { background: var(--accent-soft); color: var(--accent-strong-text); }
+
+    .filter-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+    .filter-input, .filter-select {
+      height: 36px; padding: 0 12px; border: 1px solid var(--line);
+      border-radius: var(--radius-md); background: var(--fill); color: var(--text); font-size: var(--fs-sm);
+    }
+    .filter-input { width: min(260px, 100%); }
+    .zero-state {
+      border: 1px solid var(--line); border-radius: var(--radius-lg);
+      background: var(--surface); padding: 40px 20px; text-align: center;
+      display: grid; justify-items: center; gap: 8px;
+    }
+    .zero-state strong { font-size: var(--fs-md); font-weight: 700; color: var(--text); }
+    .zero-state p { font-size: var(--fs-sm); color: var(--muted); max-width: 48ch; }
+    .zero-state-ic {
+      width: 40px; height: 40px; border-radius: 50%;
+      background: var(--success-soft); color: var(--success);
+      display: grid; place-items: center; margin-bottom: 2px;
+    }
+
+    .match-pipeline-grid {
+      display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start;
+    }
+    @container app-main (min-width: 840px) {
+      .match-pipeline-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @container app-main (min-width: 1900px) {
+      .match-pipeline-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    .match-pipeline-card { display: grid; gap: 12px; }
+
+    /* Single run list: latest run IS first row, zero duplication */
+    .run-row {
+      padding: 11px 12px; border-radius: var(--radius-md);
+      background: var(--bg-soft); display: grid; gap: 7px;
+      font-size: var(--fs-xs); font-variant-numeric: tabular-nums;
+    }
+    .run-row-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap;
+    }
+    .run-row-title { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; color: var(--text); }
+    .run-latest-tag {
+      padding: 1px 6px; border-radius: var(--radius-sm);
+      background: var(--fill); color: var(--text-secondary);
+      font-size: var(--fs-xs); font-weight: 600;
+    }
+    .run-row-time { color: var(--text-secondary); font-size: var(--fs-xs); }
+    .run-counts-row {
+      display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap;
+      color: var(--text-secondary);
+    }
+    .legacy-no-detail { color: var(--muted); font-size: var(--fs-xs); }
+
+    .history-disclosure { border-top: 1px solid var(--line); padding-top: 10px; }
+    .history-disclosure summary {
+      cursor: pointer; font-size: var(--fs-xs); font-weight: 600; color: var(--text-secondary);
+      list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 2px 0;
+    }
+    .history-disclosure summary::-webkit-details-marker { display: none; }
+    .history-disclosure[open] summary .chev-ic { transform: rotate(180deg); }
+    .history-list { display: grid; gap: 8px; margin-top: 10px; }
+
+    /* --- Page 2: /admin/enrichment --- */
+    .admin-grid-2 {
+      display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px;
+      margin-bottom: 16px; align-items: start;
+    }
+    @container app-main (min-width: 880px) {
+      .admin-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .enrichment-entry-card {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+    }
+    .enrichment-entry-copy { display: grid; gap: 4px; min-width: 0; }
+    .enrichment-entry-copy h2 { font-size: 1rem; font-weight: 700; }
+    .enrichment-entry-copy p { font-size: var(--fs-xs); color: var(--text-secondary); }
+    .enrichment-entry-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .data-table-wrap { width: 100%; overflow-x: auto; }
+    .data-table {
+      width: 100%; border-collapse: collapse;
+      font-size: var(--fs-xs); font-variant-numeric: tabular-nums;
+    }
+    .data-table th {
+      text-align: left; padding: 10px; border-bottom: 1px solid var(--line);
+      color: var(--muted); font-weight: 600; white-space: nowrap;
+    }
+    .data-table td {
+      padding: 12px 10px; border-bottom: 1px solid var(--line);
+      vertical-align: top; color: var(--text-secondary);
+    }
+    .data-table tbody tr:last-child td { border-bottom: 0; }
+
+    /* --- Page 3: /admin Dashboard --- */
+    .admin-split {
+      display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start;
+    }
+    @container app-main (min-width: 1020px) {
+      .admin-split { grid-template-columns: minmax(0, 1.3fr) minmax(320px, 0.9fr); }
+    }
+    .stack-col { display: grid; gap: 16px; min-width: 0; }
+    .scan-card-highlight { outline: 2px solid var(--danger); outline-offset: 2px; }
+
+    /* --- Page 4: /admin/review --- */
+    .hub-section { margin-bottom: 22px; display: grid; gap: 12px; }
+    .hub-section-head {
+      display: flex; align-items: baseline; justify-content: space-between;
+      gap: 8px 14px; flex-wrap: wrap;
+    }
+    .hub-section-head h2 { font-size: 1.05rem; font-weight: 700; color: var(--text); }
+    .hub-tasks-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    @container app-main (min-width: 860px) {
+      .hub-tasks-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .hub-task-card {
+      border: 1px solid var(--line); border-radius: var(--radius-lg);
+      background: var(--surface); padding: 16px;
+      display: grid; gap: 10px; font-size: var(--fs-xs);
+    }
+    .hub-task-card.is-warn-finish { border-color: color-mix(in oklab, var(--warning) 42%, var(--line)); }
+    .hub-task-card.is-failed-finish { border-color: color-mix(in oklab, var(--danger) 42%, var(--line)); }
+    .hub-task-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .hub-ops-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    @container app-main (min-width: 900px) {
+      .hub-ops-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @container app-main (min-width: 1520px) {
+      .hub-ops-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    .hub-ops-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 13px 15px;
+      border: 1px solid var(--line); border-radius: var(--radius-md);
+      background: var(--surface);
+      transition: border-color var(--dur-fast) var(--ease);
+    }
+    .hub-ops-row:hover { border-color: var(--line-strong); }
+    .hub-ops-left { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+    .hub-ops-left .sem-dot { margin-top: 6px; }
+    .hub-ops-copy { display: grid; gap: 3px; min-width: 0; }
+    .hub-ops-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+    .hub-ops-sub { font-size: var(--fs-xs); color: var(--muted); }
+    .hub-ops-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+
+    /* Toast (centered above player bar like real 032 client-toast, never covering right rail) */
+    .toast-bar {
+      position: fixed;
+      bottom: calc(var(--player-h) + 18px);
+      left: calc(50% + (var(--sidebar-w) - var(--content-right)) / 2);
+      transform: translateX(-50%);
+      z-index: 1300;
+      max-width: min(420px, calc(100vw - var(--sidebar-w) - 32px));
+      padding: 10px 14px; border-radius: var(--radius-md);
+      border: 1px solid var(--line-strong);
+      background: var(--bg-panel); color: var(--text);
+      box-shadow: var(--shadow-pop);
+      font-size: var(--fs-xs); font-weight: 500;
+      display: flex; align-items: center; gap: 8px;
+    }
+
+    /* =========================================================================
+       8. Mobile Shell (<= 900px): Compact Topbar + 60px Bottom Nav + Bottom Sheet
+       ========================================================================= */
+    @media (max-width: 900px) {
+      :root {
+        --sidebar-w: 0px;
+        --nowplaying-w: 0px;
+        --player-h: 54px;
+      }
+
+      #app-main {
+        margin: 0;
+        padding: 16px 14px calc(var(--player-h) + var(--mobile-nav-h) + 28px);
+      }
+
+      /* Compact Mobile Topbar */
+      .mobile-topbar {
+        display: flex; align-items: center; justify-content: space-between;
+        gap: 8px; height: var(--mobile-top-h); padding: 0 12px;
+        position: sticky; top: 0; z-index: 880;
+        background: var(--bg-chrome); border-bottom: 1px solid var(--line);
+      }
+      .mobile-topbar-right { display: flex; align-items: center; gap: 4px; }
+
+      /* Sidebar turns into 60px bottom navigation bar above the 54px player bar */
+      .sidebar {
+        inset: auto 0 var(--player-h) 0;
+        width: auto; height: var(--mobile-nav-h);
+        flex-direction: row; align-items: stretch; justify-content: space-around;
+        border-right: 0; border-top: 1px solid var(--line);
+        padding: 4px 6px;
+        z-index: 900;
+      }
+      .sidebar > .brand-row,
+      .sidebar > .sidebar-back-library,
+      .sidebar > .sidebar-scroll,
+      .sidebar > .sidebar-footer { display: none; }
+
+      .mobile-bottom-nav {
+        display: flex; flex: 1; align-items: stretch; justify-content: space-around; gap: 2px;
+      }
+      .mobile-nav-btn {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 2px; flex: 1; min-width: 0; border-radius: 8px;
+        color: var(--text-secondary); font-size: var(--fs-xs); font-weight: 500;
+        padding: 4px 2px;
+      }
+      .mobile-nav-btn .icon { width: 18px; height: 18px; }
+      .mobile-nav-btn.active { color: var(--accent-strong-text); background: var(--accent-soft); font-weight: 600; }
+
+      .sidebar-more-sheet {
+        display: block; position: fixed; z-index: 960;
+        right: 10px; bottom: calc(var(--player-h) + var(--mobile-nav-h) + 8px);
+        width: min(290px, calc(100vw - 20px));
+        padding: 10px; border-radius: var(--radius-lg);
+        border: 1px solid var(--line-strong); background: var(--surface);
+        box-shadow: var(--shadow-pop);
+      }
+      .sidebar-more-sheet .health-line {
+        border: 1px solid var(--line); background: var(--bg-soft); margin-bottom: 8px;
+      }
+      .sidebar-more-sheet .sheet-links { display: grid; gap: 2px; }
+
+      /* Compact 54px Mobile Player Bar */
+      .global-player {
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 8px; padding: 0 10px; height: var(--player-h);
+      }
+      .player-cover-wrap { width: 38px; height: 38px; border-radius: 6px; }
+      .player-center { display: none; }
+      .player-right { gap: 2px; }
+      .player-right .bar-sep,
+      .player-right .player-volume-wrap,
+      .player-right #player-btn-cast,
+      .player-right #player-btn-fullscreen { display: none; }
+      .player-mobile-play { display: inline-grid !important; }
+
+      /* Mobile Now-Playing Full Drawer above Player Bar */
+      .now-playing {
+        inset: var(--mobile-top-h) 0 var(--player-h) 0;
+        width: auto; border-left: 0; border-top: 1px solid var(--line);
+        z-index: 940;
+        transform: translateY(104%);
+      }
+      body.np-open .now-playing { transform: none; visibility: visible; }
+      body.np-collapsed .now-playing { transform: translateY(104%); visibility: hidden; }
+
+      /* Mobile Diagnostics Bottom Sheet: sits right above bottom nav + player, auto height */
+      .diag-rail {
+        inset: auto 0 calc(var(--player-h) + var(--mobile-nav-h)) 0;
+        width: auto;
+        height: auto;
+        max-height: calc(100dvh - var(--player-h) - var(--mobile-nav-h) - var(--mobile-top-h) - 12px);
+        border-left: 0;
+        border-top: 1px solid var(--line-strong);
+        border-radius: 16px 16px 0 0;
+        box-shadow: var(--shadow-sheet);
+        z-index: 920;
+        transform: translateY(104%);
+      }
+      .diag-rail.is-open { transform: none; visibility: visible; }
+      .diag-sheet-handle {
+        display: block; width: 36px; height: 4px; border-radius: var(--radius-pill);
+        background: var(--line-strong); margin: 8px auto 0; flex: none;
+      }
+      .diag-rail-head { padding: 10px 14px 10px; }
+      .diag-rail-body { padding: 6px 8px 10px; }
+      .diag-rail-foot { padding: 10px 14px; }
+
+      /* Mobile Issue Strip: max 2 lines, compact action */
+      .issue-strip { padding: 8px 10px; gap: 6px 10px; }
+      .issue-strip-text {
+        white-space: normal;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+      }
+      .issue-strip-actions { width: 100%; justify-content: flex-end; }
+      .issue-strip-single-extra { display: none; }
+
+      .toast-bar {
+        left: 50%; transform: translateX(-50%);
+        width: calc(100vw - 24px); max-width: 420px;
+        bottom: calc(var(--player-h) + var(--mobile-nav-h) + 12px);
+      }
+    }
+
+    .player-mobile-play { display: none; }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body class="roon-shell admin-workspace np-collapsed">
+  <!-- Inline SVG Sprite (exact paths from internal/http/assets/icons.svg) -->
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+    <symbol id="icon-console" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-6"/><path d="M4 9V3"/><path d="M12 21v-9"/><path d="M12 6V3"/><path d="M20 21v-4"/><path d="M20 11V3"/><path d="M1.5 15h5"/><path d="M9.5 6h5"/><path d="M17.5 17h5"/></g></symbol>
+    <symbol id="icon-inbox" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 13 6 5.5h12L20.5 13v6a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19v-6Z"/><path d="M3.5 13h4.8l1.7 2.4h4l1.7-2.4h4.8"/></g></symbol>
+    <symbol id="icon-matches" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.4 2.3 4.6-4.8"/></g></symbol>
+    <symbol id="icon-enrichment" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4l1.7 4.6L17.5 10.3l-4.8 1.7L11 16.8l-1.7-4.8L4.5 10.3l4.8-1.7z"/><path d="M18.5 14.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></g></symbol>
+    <symbol id="icon-works" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3h11L21.5 9 12 21 2.5 9z"/><path d="M2.5 9h19"/><path d="M9.5 3 8 9l4 12"/><path d="M14.5 3 16 9l-4 12"/></g></symbol>
+    <symbol id="icon-folder-x" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.6l2 2.2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="m10 11.5 4 4"/><path d="m14 11.5-4 4"/></g></symbol>
+    <symbol id="icon-rules" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/><circle cx="17" cy="18" r="3"/><path d="m14.9 15.9 4.2 4.2"/></g></symbol>
+    <symbol id="icon-wave" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h2"/><path d="M7.5 8v8"/><path d="M12 4.5v15"/><path d="M16.5 7.5v9"/><path d="M21 10.5v3"/></g></symbol>
+    <symbol id="icon-lyrics" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M4 11h16"/><path d="M4 16h8"/><circle cx="17.5" cy="16.5" r="2.4"/><path d="M19.9 16.5V11"/></g></symbol>
+    <symbol id="icon-ai" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2.5"/><path d="M9.5 9.5h5v5h-5z"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></g></symbol>
+    <symbol id="icon-arrow-left" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></g></symbol>
+    <symbol id="icon-arrow-right" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5l7 7-7 7"/></g></symbol>
+    <symbol id="icon-alert-circle" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.8v5.2"/></g><circle cx="12" cy="16.4" r="1.15" fill="currentColor"/></symbol>
+    <symbol id="icon-chevron-down" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M6 9.5l6 6 6-6"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.7-4.4L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.7 4.4L20 16"/><path d="M20 20v-4h-4"/></g></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M5.5 12.5l4.2 4.2 8.8-9.2"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M17.5 6.5l-11 11"/><path d="M6.5 6.5l11 11"/></g></symbol>
+    <symbol id="icon-sun" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></g></symbol>
+    <symbol id="icon-moon" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.1A8.5 8.5 0 1 1 9.9 3.5a6.6 6.6 0 0 0 10.6 10.6z"/></g></symbol>
+    <symbol id="icon-dots" viewBox="0 0 24 24"><g fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g></symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24"><path fill="currentColor" d="M8 5.4v13.2c0 .9 1 1.4 1.7 1L19.9 13a1.15 1.15 0 0 0 0-2L9.7 4.5C9 4 8 4.5 8 5.4z"/></symbol>
+    <symbol id="icon-pause" viewBox="0 0 24 24"><path fill="currentColor" d="M7.2 5h3.2c.4 0 .7.3.7.7v12.6c0 .4-.3.7-.7.7H7.2a.7.7 0 0 1-.7-.7V5.7c0-.4.3-.7.7-.7zm6.4 0h3.2c.4 0 .7.3.7.7v12.6c0 .4-.3.7-.7.7h-3.2a.7.7 0 0 1-.7-.7V5.7c0-.4.3-.7.7-.7z"/></symbol>
+    <symbol id="icon-prev" viewBox="0 0 24 24"><path fill="currentColor" d="M19 5.6v12.8c0 .8-.9 1.3-1.6.9L7.6 13a1.05 1.05 0 0 1 0-1.8l9.8-6.4c.7-.4 1.6 0 1.6.8z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M5 5v14"/></symbol>
+    <symbol id="icon-next" viewBox="0 0 24 24"><path fill="currentColor" d="M5 5.6v12.8c0 .8.9 1.3 1.6.9l9.8-6.3a1.05 1.05 0 0 0 0-1.8L6.6 4.8c-.7-.4-1.6 0-1.6.8z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M19 5v14"/></symbol>
+    <symbol id="icon-shuffle" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3.5h4.5V8"/><path d="M3.5 20.5 20.5 3.5"/><path d="M20.5 16v4.5H16"/><path d="M14.5 14.5l6 6"/><path d="M3.5 3.5l5 5"/></g></symbol>
+    <symbol id="icon-repeat" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3.5 11V9.5a4 4 0 0 1 4-4H21"/><path d="M7 22l-4-4 4-4"/><path d="M20.5 13v1.5a4 4 0 0 1-4 4H3"/></g></symbol>
+    <symbol id="icon-volume" viewBox="0 0 24 24"><path fill="currentColor" d="M11.2 5.1 6.7 8.8H3.6a.8.8 0 0 0-.8.8v4.8c0 .4.4.8.8.8h3.1l4.5 3.7c.7.5 1.6 0 1.6-.9V6c0-.9-.9-1.4-1.6-.9z"/><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18.2 6.4a8 8 0 0 1 0 11.2"/></g></symbol>
+    <symbol id="icon-cast" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.8" width="11" height="18.4" rx="2.2"/><circle cx="12" cy="14.2" r="3.4"/><path d="M12 7h.01"/></g></symbol>
+    <symbol id="icon-queue" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11.5"/><path d="M9 12h11.5"/><path d="M9 18h11.5"/><path d="M3.5 6h.01"/><path d="M3.5 12h.01"/><path d="M3.5 18h.01"/></g></symbol>
+    <symbol id="icon-fullscreen" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5H5a1.5 1.5 0 0 0-1.5 1.5v3"/><path d="M16 3.5h3A1.5 1.5 0 0 1 20.5 5v3"/><path d="M8 20.5H5A1.5 1.5 0 0 1 3.5 19v-3"/><path d="M16 20.5h3a1.5 1.5 0 0 0 1.5-1.5v-3"/></g></symbol>
+    <symbol id="icon-heart" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.4 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3.4 1-4.5 2.5C10.9 4 9.3 3 7.5 3A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.1 3 5.5l7 7z"/></g></symbol>
+    <symbol id="icon-panel" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M14.5 4.5v15"/></g></symbol>
+  </svg>
+
+  <!-- Mobile Compact Topbar (<=900px) -->
+  <header class="mobile-topbar">
+    <div class="wordmark">
+      <span class="wordmark-mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6" fill="currentColor"/></svg></span>
+      <span>032</span>
+      <small>ADMIN</small>
+    </div>
+    <div class="mobile-topbar-right">
+      <button type="button" class="icon-button" data-toggle-theme aria-label="切换深浅主题" title="切换深浅主题">
+        <svg class="icon" aria-hidden="true"><use href="#icon-sun" data-theme-icon></use></svg>
+      </button>
+      <button type="button" class="icon-button" data-reset-demo aria-label="重置演示状态" title="重置演示状态">
+        <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Real 032 Left Admin Sidebar (Desktop) / 60px Bottom Nav (Mobile <=900px) -->
+  <aside class="sidebar is-admin-workspace" id="app-sidebar" aria-label="管理工作区导航">
+    <div class="brand-row">
+      <div class="wordmark">
+        <span class="wordmark-mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6" fill="currentColor"/></svg></span>
+        <span>032</span>
+        <small>ADMIN</small>
+      </div>
+      <span class="wordmark-badge">工作区</span>
+    </div>
+
+    <button type="button" class="sidebar-back-library" data-demo-toast="返回音乐库首页（/admin/home）">
+      <svg class="icon" aria-hidden="true"><use href="#icon-arrow-left"></use></svg>
+      <span>返回音乐库</span>
+    </button>
+
+    <div class="sidebar-scroll">
+      <nav class="sidebar-admin-nav" aria-label="管理菜单">
+        <p class="admin-nav-section">总览与运维</p>
+        <button type="button" class="sidebar-nav-btn" data-view-switch="dashboard">
+          <svg class="icon" aria-hidden="true"><use href="#icon-console"></use></svg>
+          <span>控制台总览</span>
+        </button>
+        <button type="button" class="sidebar-nav-btn" data-demo-toast="缺失文件与清理（/admin/library/missing）">
+          <svg class="icon" aria-hidden="true"><use href="#icon-folder-x"></use></svg>
+          <span>缺失文件与清理</span>
+        </button>
+        <button type="button" class="sidebar-nav-btn" data-demo-toast="专辑规则（/admin/library/rules）">
+          <svg class="icon" aria-hidden="true"><use href="#icon-rules"></use></svg>
+          <span>专辑规则</span>
+        </button>
+
+        <p class="admin-nav-section">审核中心</p>
+        <!-- nav-badge ONLY represents core pending review count (never failure count) -->
+        <button type="button" class="sidebar-nav-btn" data-view-switch="review">
+          <svg class="icon" aria-hidden="true"><use href="#icon-inbox"></use></svg>
+          <span>待审总览</span>
+          <span class="nav-badge" id="nav-badge-core" title="核心待审数量">3</span>
+        </button>
+        <button type="button" class="sidebar-nav-btn" data-demo-toast="作品关联审核（3 条待审，/admin/work-review）">
+          <svg class="icon" aria-hidden="true"><use href="#icon-works"></use></svg>
+          <span>作品关联审核</span>
+          <span class="nav-badge" title="作品待审数量">3</span>
+        </button>
+        <button type="button" class="sidebar-nav-btn active" data-view-switch="matches" aria-current="page">
+          <svg class="icon" aria-hidden="true"><use href="#icon-matches"></use></svg>
+          <span>艺术家与身份审核</span>
+        </button>
+
+        <p class="admin-nav-section">内容与后台任务</p>
+        <button type="button" class="sidebar-nav-btn" data-view-switch="enrichment">
+          <svg class="icon" aria-hidden="true"><use href="#icon-enrichment"></use></svg>
+          <span>元数据自动增强</span>
+        </button>
+        <button type="button" class="sidebar-nav-btn" data-demo-toast="声学分析与 AI 打标（/admin/audio-analysis）">
+          <svg class="icon" aria-hidden="true"><use href="#icon-wave"></use></svg>
+          <span>声学分析与 AI 打标</span>
+        </button>
+        <button type="button" class="sidebar-nav-btn" data-demo-toast="歌词与翻译（/admin/online-lyrics）">
+          <svg class="icon" aria-hidden="true"><use href="#icon-lyrics"></use></svg>
+          <span>歌词与翻译</span>
+        </button>
+
+        <p class="admin-nav-section">集成与模型配置</p>
+        <button type="button" class="sidebar-nav-btn" data-demo-toast="AI 设置中心（/admin/settings/ai）">
+          <svg class="icon" aria-hidden="true"><use href="#icon-ai"></use></svg>
+          <span>AI 设置中心</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="sidebar-footer">
+      <button type="button" class="health-line" id="sidebar-scan" data-scan-state="warn" aria-label="曲库扫描状态">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="health-copy">
+          <strong id="sidebar-scan-title">扫描完成 · 3 个文件失败</strong>
+          <small id="sidebar-scan-detail">查看失败文件明细</small>
+        </span>
+      </button>
+      <button type="button" class="icon-button" data-toggle-theme title="切换主题" aria-label="切换主题">
+        <svg class="icon" aria-hidden="true"><use href="#icon-sun" data-theme-icon></use></svg>
+      </button>
+      <button type="button" class="icon-button" data-reset-demo title="重置演示状态" aria-label="重置演示状态">
+        <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>
+      </button>
+    </div>
+
+    <!-- Mobile 60px Bottom Nav -->
+    <nav class="mobile-bottom-nav" aria-label="移动端管理导航">
+      <button type="button" class="mobile-nav-btn" data-view-switch="dashboard">
+        <svg class="icon" aria-hidden="true"><use href="#icon-console"></use></svg>
+        <span>控制台</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-view-switch="review">
+        <svg class="icon" aria-hidden="true"><use href="#icon-inbox"></use></svg>
+        <span>待审</span>
+      </button>
+      <button type="button" class="mobile-nav-btn active" data-view-switch="matches" aria-current="page">
+        <svg class="icon" aria-hidden="true"><use href="#icon-matches"></use></svg>
+        <span>艺术家</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" data-view-switch="enrichment">
+        <svg class="icon" aria-hidden="true"><use href="#icon-enrichment"></use></svg>
+        <span>增强</span>
+      </button>
+      <button type="button" class="mobile-nav-btn" id="mobile-more-btn" aria-expanded="false" aria-controls="sidebar-more-sheet">
+        <svg class="icon" aria-hidden="true"><use href="#icon-dots"></use></svg>
+        <span>更多</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-more-sheet" id="sidebar-more-sheet" hidden>
+      <button type="button" class="health-line" id="mobile-sidebar-scan" data-scan-state="warn">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="health-copy">
+          <strong id="mobile-scan-title">扫描完成 · 3 个文件失败</strong>
+          <small id="mobile-scan-detail">查看失败文件明细</small>
+        </span>
+      </button>
+      <div class="sheet-links">
+        <button type="button" class="sidebar-nav-btn" data-demo-toast="AI 设置中心（/admin/settings/ai）">
+          <svg class="icon" aria-hidden="true"><use href="#icon-ai"></use></svg>
+          <span>AI 设置中心</span>
+        </button>
+        <button type="button" class="sidebar-nav-btn" data-demo-toast="返回音乐库首页（/admin/home）">
+          <svg class="icon" aria-hidden="true"><use href="#icon-arrow-left"></use></svg>
+          <span>返回音乐库</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Real 032 Right Now-Playing Panel (z-index: 900, mutually exclusive with .diag-rail) -->
+  <aside id="now-playing" class="now-playing" aria-label="当前播放与播放队列">
+    <section class="np-current" aria-label="当前曲目">
+      <div class="np-cover-art" aria-hidden="true">
+        <div class="np-cover-art-inner">
+          <strong id="np-cover-title">iv</strong>
+          <span id="np-cover-sub">SawanoHiroyuki[nZk]</span>
+        </div>
+      </div>
+      <div class="np-meta-row">
+        <div class="np-meta">
+          <strong id="np-title">Avid</strong>
+          <div class="np-sub" id="np-sub">SawanoHiroyuki[nZk] · iv</div>
+        </div>
+        <div class="np-actions">
+          <button type="button" class="np-icon-btn btn-icon-round" data-demo-toast="已切换当前曲目收藏状态" aria-label="收藏" title="收藏">
+            <svg class="icon" aria-hidden="true"><use href="#icon-heart"></use></svg>
+          </button>
+          <button type="button" id="np-collapse" class="np-icon-btn btn-icon-round" aria-label="收起播放面板" title="收起播放面板">
+            <svg class="icon" aria-hidden="true"><use href="#icon-panel"></use></svg>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <div class="np-tabs-bar">
+      <div class="np-tabs" role="tablist" aria-label="播放面板视图">
+        <button type="button" id="np-tab-queue" class="np-tab is-active" role="tab" aria-selected="true" aria-controls="np-queue-pane" data-np-tab="queue">队列 <span class="tabular">4</span></button>
+        <button type="button" id="np-tab-lyrics" class="np-tab" role="tab" aria-selected="false" aria-controls="np-lyrics-pane" data-np-tab="lyrics">歌词</button>
+      </div>
+    </div>
+
+    <section id="np-queue-pane" class="np-queue-section" role="tabpanel" aria-labelledby="np-tab-queue">
+      <ol id="np-queue-list" class="np-queue-list"></ol>
+    </section>
+    <section id="np-lyrics-pane" class="np-lyrics-section" role="tabpanel" aria-labelledby="np-tab-lyrics" hidden>
+      <div class="np-lyrics-scroll">
+        <p>The noise fades out across the midnight rail</p>
+        <p class="is-active">Still searching for the voice beyond the quiet static</p>
+        <p>Every signal leaves a trace we can recover</p>
+        <p>Hold the tempo steady until dawn</p>
+      </div>
+    </section>
+  </aside>
+
+  <!-- Shared L2 Diagnostics Rail (shares right slot with #now-playing, mutually exclusive, non-modal) -->
+  <aside id="diag-rail" class="diag-rail" role="complementary" aria-labelledby="diag-rail-title" hidden>
+    <span class="diag-sheet-handle" aria-hidden="true"></span>
+    <header class="diag-rail-head">
+      <div class="diag-rail-top">
+        <h2 id="diag-rail-title" class="diag-rail-title" tabindex="-1">失败诊断</h2>
+        <button type="button" id="diag-rail-close" class="icon-button" aria-label="关闭诊断面板" title="关闭（Esc）">
+          <svg class="icon" aria-hidden="true"><use href="#icon-close"></use></svg>
+        </button>
+      </div>
+      <div id="diag-rail-toolbar" class="diag-rail-toolbar" hidden></div>
+      <div id="diag-rail-confirm" class="diag-confirm-bar" hidden></div>
+      <p id="diag-rail-causes" class="diag-causes" hidden></p>
+      <div id="diag-rail-job-alert" hidden></div>
+    </header>
+    <div id="diag-rail-body" class="diag-rail-body">
+      <ul id="diag-rail-list" class="diag-rail-list"></ul>
+      <div id="diag-rail-empty" class="diag-rail-empty" hidden></div>
+    </div>
+    <footer id="diag-rail-foot" class="diag-rail-foot"></footer>
+  </aside>
+
+  <!-- Main Workspace Canvas (no fixed max-width on #app-main) -->
+  <main id="app-main" class="admin-wrap">
+    <!-- ==================== VIEW 1: /admin/matches ==================== -->
+    <section id="view-matches" data-view-panel="matches">
+      <header class="admin-header">
+        <div>
+          <h1>艺术家与身份审核</h1>
+          <p class="result-count">以 MusicBrainz / Last.fm 为来源扫描艺术家身份；低于自动确认阈值的候选在这里人工审核。</p>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn btn-primary" data-demo-toast="已启动初次增量身份匹配扫描">扫描未检查的艺术家</button>
+          <button type="button" class="btn btn-secondary" data-demo-toast="已启动全局补全扫描">全局补全扫描</button>
+          <button type="button" class="btn btn-secondary" data-demo-toast="已启动 AI 预审任务">AI 预审</button>
+        </div>
+      </header>
+
+      <!-- Lightweight 4-state switcher for L1 adaptive strip preview -->
+      <div class="demo-bar">
+        <div class="demo-switch-wrap">
+          <span class="demo-label">状态预览：</span>
+          <div class="seg-switch" role="group" aria-label="自动补全异常条状态切换">
+            <button type="button" class="active" data-matches-preset="single">1 条失败</button>
+            <button type="button" data-matches-preset="multi">3 条失败</button>
+            <button type="button" data-matches-preset="running">进行中 + 失败</button>
+            <button type="button" data-matches-preset="healthy">全部健康</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- L1 Adaptive Issue Strip (max 1 per page, single line, zero red wall, hidden when healthy) -->
+      <section id="matches-issue-strip" class="issue-strip" aria-label="自动补全状态提醒"></section>
+
+      <!-- Matches Sub-Tabs (clean role=tablist, zero non-tab capsules inside) -->
+      <div class="match-tabs" role="tablist" aria-label="艺术家审核子页签">
+        <button type="button" class="match-tab" role="tab" aria-selected="true" aria-controls="match-pane-identity" data-match-subtab="identity">
+          <span>待审身份</span><span class="tab-count">0</span>
+        </button>
+        <button type="button" class="match-tab" role="tab" aria-selected="false" aria-controls="match-pane-credits" data-match-subtab="credits">
+          <span>复合署名</span><span class="tab-count">0</span>
+        </button>
+        <button type="button" class="match-tab" role="tab" aria-selected="false" aria-controls="match-pane-avatars" data-match-subtab="avatars">
+          <span>待审头像</span><span class="tab-count">0</span>
+        </button>
+        <button type="button" class="match-tab" role="tab" aria-selected="false" aria-controls="match-pane-tasks" data-match-subtab="tasks">
+          <span>任务与补全</span><span class="tab-count">4</span>
+        </button>
+      </div>
+
+      <div id="match-pane-identity" role="tabpanel" data-match-pane="identity">
+        <div class="filter-bar">
+          <input class="filter-input" type="search" placeholder="搜索艺术家" aria-label="搜索艺术家">
+          <select class="filter-select" aria-label="按来源筛选">
+            <option>全部来源</option>
+            <option>MusicBrainz</option>
+            <option>Last.fm</option>
+          </select>
+          <button type="button" class="btn btn-secondary">筛选</button>
+        </div>
+        <div class="zero-state">
+          <div class="zero-state-ic" aria-hidden="true"><svg class="icon"><use href="#icon-check"></use></svg></div>
+          <strong>没有等待审核的候选</strong>
+          <p>待审队列已清零；需要排查历史批量任务时，可切换到「任务与补全」按任务打开右侧诊断面板。</p>
+          <div style="margin-top:6px;">
+            <button type="button" class="btn btn-secondary btn-compact" data-match-subtab="tasks">查看「任务与补全」 →</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="match-pane-credits" role="tabpanel" data-match-pane="credits" hidden>
+        <div class="zero-state">
+          <div class="zero-state-ic" aria-hidden="true"><svg class="icon"><use href="#icon-check"></use></svg></div>
+          <strong>没有待审复合署名</strong>
+          <p>高置信复合署名拆分已全部清零。</p>
+        </div>
+      </div>
+
+      <div id="match-pane-avatars" role="tabpanel" data-match-pane="avatars" hidden>
+        <div class="zero-state">
+          <div class="zero-state-ic" aria-hidden="true"><svg class="icon"><use href="#icon-check"></use></svg></div>
+          <strong>没有待审头像</strong>
+          <p>自动补图状态统一汇总在页面上方异常条中，无需在多个位置重复排查。</p>
+        </div>
+      </div>
+
+      <!-- Sub-tab: Tasks & Backfill (latest run = first row, zero duplication) -->
+      <div id="match-pane-tasks" role="tabpanel" data-match-pane="tasks" hidden>
+        <div class="match-pipeline-grid">
+          <!-- Pipeline 1: Identity Match -->
+          <article class="card match-pipeline-card">
+            <header class="card-head">
+              <div>
+                <h2>艺术家身份匹配扫描</h2>
+                <p>以 MusicBrainz / Last.fm 匹配外部身份，低置信候选送入待审。</p>
+              </div>
+              <span class="run-status status-idle">空闲</span>
+            </header>
+            <div class="run-row">
+              <div class="run-row-head">
+                <span class="run-row-title">#42 · 增量匹配 <span class="run-latest-tag">最近</span></span>
+                <span class="run-status status-completed">已完成</span>
+              </div>
+              <span class="run-row-time">今天 14:10 – 14:12 · 耗时 2 分 18 秒</span>
+              <div class="run-counts-row">
+                <span>处理 48 / 48 · 匹配 41 · 审核 4 · 跳过 1</span>
+                <button type="button" class="diag-link-btn" data-open-diag="run:artist:42">失败 2</button>
+              </div>
+            </div>
+            <details class="history-disclosure">
+              <summary><span>更早记录（1 条）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="#icon-chevron-down"></use></svg></summary>
+              <div class="history-list">
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#41 · 全局补全</span>
+                    <span class="run-status status-completed">已完成</span>
+                  </div>
+                  <span class="run-row-time">昨天 21:04 – 21:19 · 耗时 15 分 02 秒</span>
+                  <div class="run-counts-row"><span>处理 120 / 120 · 匹配 28 · 无结果 92 · 失败 0</span></div>
+                </div>
+              </div>
+            </details>
+          </article>
+
+          <!-- Pipeline 2: AI Review -->
+          <article class="card match-pipeline-card">
+            <header class="card-head">
+              <div>
+                <h2>AI 艺术家预审与复合署名分析</h2>
+                <p>批量消歧待审身份并分析复合署名。</p>
+              </div>
+              <span class="run-status status-idle">就绪</span>
+            </header>
+            <div class="run-row">
+              <div class="run-row-head">
+                <span class="run-row-title">#19 · 全部（身份 + 署名） <span class="run-latest-tag">最近</span></span>
+                <span class="run-status status-completed">已完成</span>
+              </div>
+              <span class="run-row-time">今天 13:45 – 13:46 · 耗时 48 秒</span>
+              <div class="run-counts-row">
+                <span>处理 26 / 26 · 自动 18 · 建议 5 · 跳过 1</span>
+                <button type="button" class="diag-link-btn" data-open-diag="run:ai:19">失败 1</button>
+              </div>
+            </div>
+            <details class="history-disclosure">
+              <summary><span>更早记录（1 条）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="#icon-chevron-down"></use></svg></summary>
+              <div class="history-list">
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#18 · 仅复合署名</span>
+                    <span class="run-status status-failed">已失败</span>
+                  </div>
+                  <span class="run-row-time">11-29 19:20 – 19:21 · 耗时 14 秒</span>
+                  <div class="job-danger-box">
+                    <div class="job-danger-main">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-alert-circle"></use></svg>
+                      <span>AI 模型鉴权失败（HTTP 401），请核对模型密钥配置。</span>
+                    </div>
+                    <div class="job-danger-actions">
+                      <button type="button" class="btn btn-compact btn-secondary" data-demo-toast="已打开 AI 设置中心（/admin/settings/ai）">前往 AI 设置</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </article>
+
+          <!-- Pipeline 3: Artist Image Backfill -->
+          <article class="card match-pipeline-card">
+            <header class="card-head">
+              <div>
+                <h2>艺术家头像补全</h2>
+                <p class="tabular">已确认身份 612 位 · 本地有效头像 598 · 待补 14</p>
+              </div>
+              <span class="run-status status-failed">已暂停</span>
+            </header>
+            <div class="progress"><span class="is-failed" style="width:97.6%"></span></div>
+            <div class="run-row">
+              <div class="run-row-head">
+                <span class="run-row-title">#11 · 全量审查与自动替换 <span class="run-latest-tag">最近</span></span>
+                <span class="run-status status-failed">存储只读暂停</span>
+              </div>
+              <span class="run-row-time">今天 11:12 启动 · 处理 410 / 420</span>
+              <div class="job-danger-box">
+                <div class="job-danger-main">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-alert-circle"></use></svg>
+                  <span>缓存目录 /data/artist-images 当前只读，写入失败导致任务暂停。</span>
+                </div>
+                <div class="job-danger-actions">
+                  <button type="button" class="btn btn-compact btn-secondary" data-demo-toast="请检查容器数据卷读写权限后恢复任务">检查存储权限</button>
+                </div>
+              </div>
+              <div class="run-counts-row">
+                <span>已保留 385 · 已替换 22</span>
+                <button type="button" class="diag-link-btn" data-open-diag="run:image:11">失败 3</button>
+              </div>
+            </div>
+            <details class="history-disclosure">
+              <summary><span>更早记录（1 条）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="#icon-chevron-down"></use></svg></summary>
+              <div class="history-list">
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#10 · 全库补全</span>
+                    <span class="run-status status-completed">已完成</span>
+                  </div>
+                  <span class="run-row-time">11-28 03:00 – 03:14 · 耗时 14 分 06 秒</span>
+                  <div class="run-counts-row"><span>处理 84 / 84 · 已缓存 76 · 无地址 8 · 失败 0</span></div>
+                </div>
+              </div>
+            </details>
+          </article>
+
+          <!-- Pipeline 4: Artist Biography Backfill (includes resolved current-state & legacy no-detail row) -->
+          <article class="card match-pipeline-card">
+            <header class="card-head">
+              <div>
+                <h2>人物简介补全</h2>
+                <p class="tabular">共 940 位 · 缺简介待补 23（歌手 7 · 幕后 16）</p>
+              </div>
+              <span class="run-status status-idle">97%</span>
+            </header>
+            <div class="progress"><span style="width:97.5%"></span></div>
+            <div class="run-row">
+              <div class="run-row-head">
+                <span class="run-row-title">#28 · 全部人员（歌手 + 幕后） <span class="run-latest-tag">最近</span></span>
+                <span class="run-status status-warning">完成 · 含失败</span>
+              </div>
+              <span class="run-row-time">今天 12:30 – 12:36 · 耗时 6 分 04 秒</span>
+              <div class="run-counts-row">
+                <span>处理 58 / 58 · 已补全 19 · 无简介 4 · 跳过 12</span>
+                <button type="button" class="diag-link-btn" data-open-diag="run:bio:28">失败 23</button>
+              </div>
+            </div>
+            <details class="history-disclosure">
+              <summary><span>更早记录（2 条）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="#icon-chevron-down"></use></svg></summary>
+              <div class="history-list">
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#27 · 仅幕后人员</span>
+                    <span class="run-status status-completed">已完成</span>
+                  </div>
+                  <span class="run-row-time">11-29 10:15 – 10:21 · 耗时 5 分 41 秒</span>
+                  <div class="run-counts-row">
+                    <span>处理 40 / 40 · 已补全 38 · 无简介 1</span>
+                    <button type="button" class="diag-link-btn" data-open-diag="run:bio:27">失败 1</button>
+                  </div>
+                </div>
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#26 · 全部人员</span>
+                    <span class="run-status status-completed">已完成</span>
+                  </div>
+                  <span class="run-row-time">11-24 02:10 – 02:26 · 耗时 16 分 12 秒</span>
+                  <div class="run-counts-row">
+                    <span>处理 86 / 86 · 已补全 79 · 跳过 3</span>
+                    <!-- Plain non-clickable text for pre-upgrade legacy run -->
+                    <span class="legacy-no-detail">失败 4（早于诊断升级，未记录明细）</span>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 2: /admin/enrichment ==================== -->
+    <section id="view-enrichment" data-view-panel="enrichment" hidden>
+      <header class="admin-header">
+        <div>
+          <h1>元数据自动增强</h1>
+          <p class="result-count">以 Bangumi 为来源将作品对齐到日本动画、游戏条目，并维护作品海报本地缓存。</p>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn btn-primary" data-demo-toast="已启动 Bangumi 全量元数据增强">启动增强</button>
+        </div>
+      </header>
+
+      <div class="admin-grid-2">
+        <!-- Work Poster Current State Card -->
+        <section class="card enrichment-entry-card">
+          <div class="enrichment-entry-copy">
+            <h2>作品海报补全</h2>
+            <p class="tabular" id="enrichment-poster-summary">已缓存 312 / 应有 315 · 3 部作品缺海报</p>
+          </div>
+          <div class="enrichment-entry-actions">
+            <button type="button" class="diag-link-btn" id="btn-poster-diag" data-open-diag="poster">查看 (3)</button>
+            <button type="button" class="btn btn-compact btn-secondary" id="btn-poster-backfill">补全缺失海报</button>
+          </div>
+        </section>
+
+        <!-- Core Work Review Entry Card (matches core nav-badge = 3) -->
+        <section class="card enrichment-entry-card">
+          <div class="enrichment-entry-copy">
+            <h2>作品关联待审</h2>
+            <p class="tabular">专辑 2 · 曲目 1 · 作品 0（共 3 项待审）</p>
+          </div>
+          <div class="enrichment-entry-actions">
+            <button type="button" class="btn btn-compact btn-secondary" data-view-switch="review">待审总览</button>
+            <button type="button" class="btn btn-compact btn-ghost" data-demo-toast="前往作品关联审核队列（/admin/work-review）">去审核 →</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Enrichment History Table (opens right rail without inline table row insertion) -->
+      <section class="card" style="display:grid;gap:12px;">
+        <div class="card-head">
+          <div>
+            <h2>增强任务记录</h2>
+            <p>记录每次任务的起止时间、耗时与处理结果；点击失败计数可在右侧面板查看受影响条目。</p>
+          </div>
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>任务</th>
+                <th>状态</th>
+                <th>起止时间 / 耗时</th>
+                <th>处理结果</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>#68 · 全部（专辑、曲目及作品）</strong></td>
+                <td><span class="run-status status-failed">已失败</span></td>
+                <td>今天 10:12 – 10:15<br><span class="muted">耗时 3 分 08 秒</span></td>
+                <td>
+                  <div style="display:grid;gap:8px;">
+                    <div class="run-counts-row">
+                      <span>处理 34 / 120 · 成功 25 · 跳过 4 · 审核 0</span>
+                      <button type="button" class="diag-link-btn is-danger" data-open-diag="run:enrichment:68">失败 5</button>
+                    </div>
+                    <div class="job-danger-box">
+                      <div class="job-danger-main">
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-alert-circle"></use></svg>
+                        <span>连续 5 次来源请求失败，任务已中止（Bangumi 服务暂时不可用，HTTP 503）。</span>
+                      </div>
+                      <div class="job-danger-actions">
+                        <button type="button" class="btn btn-compact btn-secondary" data-demo-toast="前往数据来源与同步设置（/admin/settings/metadata）">检查来源配置</button>
+                      </div>
+                    </div>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td><strong>#67 · 仅动画专辑</strong></td>
+                <td><span class="run-status status-completed">已完成</span></td>
+                <td>昨天 22:00 – 22:04<br><span class="muted">耗时 4 分 11 秒</span></td>
+                <td>处理 18 / 18 · 成功 15 · 跳过 2 · 审核 1 · 失败 0</td>
+              </tr>
+              <tr>
+                <td><strong>#64 · 全部（专辑、曲目及作品）</strong></td>
+                <td><span class="run-status status-completed">已完成</span></td>
+                <td>11-26 03:00 – 03:19<br><span class="muted">耗时 19 分 04 秒</span></td>
+                <td>
+                  <div class="run-counts-row">
+                    <span>处理 96 / 96 · 成功 94 · 跳过 0</span>
+                    <span class="legacy-no-detail">失败 2（早于诊断升级，未记录明细）</span>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <!-- ==================== VIEW 3: /admin Dashboard ==================== -->
+    <section id="view-dashboard" data-view-panel="dashboard" hidden>
+      <header class="admin-header">
+        <div>
+          <h1>控制台总览</h1>
+          <p class="result-count">主曲库 · /music · 本地标签优先，源文件始终只读。</p>
+        </div>
+        <div class="header-actions">
+          <div class="seg-switch" role="group" aria-label="控制台扫描状态预览">
+            <button type="button" class="active" data-scan-demo="partial">单文件失败 #184</button>
+            <button type="button" data-scan-demo="s1">S1 挂载保护中止 #186</button>
+            <button type="button" data-scan-demo="healthy">新扫描已成功 #185</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="admin-split">
+        <div class="stack-col">
+          <!-- Library Scanner Card -->
+          <article class="card" id="dash-scan-card" style="display:grid;gap:12px;">
+            <div class="card-head">
+              <div>
+                <h2 id="dash-scan-heading">扫描完成 · 3 个文件读取失败</h2>
+                <p id="dash-scan-meta" class="tabular">增量扫描 #184 · 今天 15:02 – 15:02 · 耗时 12 秒</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-compact" data-demo-toast="已启动增量扫描">增量扫描</button>
+                <button type="button" class="btn btn-secondary btn-compact" data-demo-toast="已启动完整重扫">完整重扫</button>
+              </div>
+            </div>
+
+            <div class="progress"><span id="dash-scan-bar" class="is-warn" style="width:100%"></span></div>
+
+            <!-- Job-level S1 abort danger summary (visible only in S1 mode) -->
+            <div id="dash-scan-fatal" class="job-danger-box" tabindex="-1" hidden>
+              <div class="job-danger-main">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-alert-circle"></use></svg>
+                <div style="display:grid;gap:6px;">
+                  <span id="dash-scan-fatal-text"></span>
+                  <div>
+                    <button type="button" class="raw-toggle" id="btn-s1-raw-toggle" aria-expanded="false" style="margin-left:0;">原始错误 ▸</button>
+                  </div>
+                  <div id="dash-s1-raw-box" class="diag-raw-box" hidden>
+                    <pre class="diag-raw-code" id="dash-s1-raw-code"></pre>
+                    <div class="diag-raw-foot">
+                      <span class="diag-raw-note">系统原始返回</span>
+                      <button type="button" class="diag-ghost-btn" id="btn-s1-copy-raw">复制</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="job-danger-actions">
+                <button type="button" class="btn btn-compact btn-secondary" data-demo-toast="正在检查 /music 挂载点并重新扫描">检查挂载并重试</button>
+              </div>
+            </div>
+
+            <div class="run-counts-row tabular" id="dash-scan-counts">
+              <span id="dash-cnt-discovered">发现 17,420</span>
+              <span id="dash-cnt-processed">已处理 18</span>
+              <span id="dash-cnt-skipped">跳过 17,399</span>
+              <span id="dash-cnt-missing">丢失 0</span>
+              <button type="button" class="diag-link-btn" id="btn-scan-errors-current" data-open-diag="scan:184">3 个文件读取失败 · 查看</button>
+            </div>
+
+            <!-- Scan History (DEFAULT COLLAPSED) -->
+            <details class="history-disclosure" id="dash-scan-history">
+              <summary><span>扫描历史（最近 3 次）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="#icon-chevron-down"></use></svg></summary>
+              <div class="history-list">
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#185 · 增量扫描</span>
+                    <span class="run-status status-completed">已完成</span>
+                  </div>
+                  <span class="run-row-time">今天 15:10 – 15:10 · 耗时 2 秒</span>
+                  <div class="run-counts-row"><span>发现 17,420 · 已处理 0 · 跳过 17,420 · 失败 0 · 丢失 0</span></div>
+                </div>
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#184 · 增量扫描</span>
+                    <span class="run-status status-warning">完成 · 含失败</span>
+                  </div>
+                  <span class="run-row-time">今天 15:02 – 15:02 · 耗时 12 秒</span>
+                  <div class="run-counts-row">
+                    <span>发现 17,420 · 已处理 18 · 跳过 17,399 · 丢失 0</span>
+                    <button type="button" class="diag-link-btn" data-open-diag="scan:184">失败 3</button>
+                  </div>
+                </div>
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#183 · 增量扫描</span>
+                    <span class="run-status status-failed">已中止</span>
+                  </div>
+                  <span class="run-row-time">昨天 04:00 – 04:00 · 耗时 1 秒</span>
+                  <div class="job-danger-box">
+                    <div class="job-danger-main">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-alert-circle"></use></svg>
+                      <span>挂载保护中止：目录返回 0 个音频文件，未标记任何现有曲目缺失。</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </article>
+        </div>
+
+        <div class="stack-col">
+          <!-- MusicBrainz Release Group Rebuild Card (separated from regular scan) -->
+          <article class="card" style="display:grid;gap:12px;">
+            <div class="card-head">
+              <div>
+                <h2>MusicBrainz Release Group</h2>
+                <p class="tabular">已重读标签 17,285 / 17,420 · 最近更新：昨天 23:18</p>
+              </div>
+              <span class="run-status status-completed">身份已就绪</span>
+            </div>
+            <div class="job-warn-box">
+              <div class="job-warn-lead">
+                <span class="sem-dot is-warning" style="margin-top:5px;" aria-hidden="true"></span>
+                <span>身份重建已完成，135 个文件因标签损坏或权限受限未能读取；修复文件后执行增量扫描即可纳入。</span>
+              </div>
+              <div>
+                <button type="button" class="diag-link-btn" data-open-diag="rg">135 个文件读取失败 · 查看</button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: /admin/review ==================== -->
+    <section id="view-review" data-view-panel="review" hidden>
+      <header class="admin-header">
+        <div>
+          <div class="title-inline">
+            <h1>审核中心总览</h1>
+            <span class="core-pending-pill" id="review-core-pill">核心待审 3 项</span>
+          </div>
+          <p class="result-count">汇总需人工确认的元数据候选与近期后台任务结果；点「查看」可在当前页直接展开右侧诊断面板。</p>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn btn-secondary" id="btn-toggle-all-healthy">模拟全部健康</button>
+          <button type="button" class="btn btn-ghost" data-demo-toast="已刷新全站审核与运行状态">刷新统计</button>
+        </div>
+      </header>
+
+      <!-- Top Batch Task Status Cards -->
+      <section class="hub-section" id="review-tasks-section" aria-label="批量任务动态">
+        <div class="hub-section-head">
+          <h2>批量任务动态</h2>
+          <span class="muted" style="font-size:var(--fs-xs);">最近追踪任务在结束时保留失败状态与定位入口</span>
+        </div>
+        <div class="hub-tasks-grid">
+          <!-- Warning tone for completed-with-item-failures -->
+          <article class="hub-task-card is-warn-finish">
+            <div class="run-row-head">
+              <strong style="font-size:var(--fs-sm);">人物简介补全 #28 · 全部人员</strong>
+              <span class="run-status status-warning">已完成 · 23 项失败</span>
+            </div>
+            <div class="progress"><span class="is-warn" style="width:100%"></span></div>
+            <p class="secondary-text tabular">处理 58 / 58 · 已补全 19 · 无简介 4 · 跳过 12 · 失败 23</p>
+            <div class="hub-task-actions">
+              <button type="button" class="diag-link-btn" data-open-diag="run:bio:28">查看</button>
+              <button type="button" class="btn-plain" data-goto-matches-tasks>前往任务页 →</button>
+            </div>
+          </article>
+
+          <!-- Danger tone for aborted job -->
+          <article class="hub-task-card is-failed-finish">
+            <div class="run-row-head">
+              <strong style="font-size:var(--fs-sm);">Bangumi 元数据增强 #68 · 全部</strong>
+              <span class="run-status status-failed">已失败</span>
+            </div>
+            <div class="progress"><span class="is-failed" style="width:28%"></span></div>
+            <p class="secondary-text tabular">处理 34 / 120 · 成功 25 · 跳过 4 · 失败 5</p>
+            <div class="job-danger-box">
+              <div class="job-danger-main">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-alert-circle"></use></svg>
+                <span>连续 5 次来源请求失败中止（Bangumi 返回 HTTP 503）。</span>
+              </div>
+            </div>
+            <div class="hub-task-actions">
+              <button type="button" class="diag-link-btn is-danger" data-open-diag="run:enrichment:68">查看</button>
+              <button type="button" class="btn-plain" data-view-switch="enrichment">前往增强页 →</button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Ring 3: Ops Alerts (opens rail IN-PLACE on /admin/review; completely hidden when all healthy) -->
+      <section class="hub-section" id="review-ring3-section" aria-label="曲库整理与运维提醒">
+        <div class="hub-section-head">
+          <h2>曲库整理与运维提醒</h2>
+          <span class="muted" id="ring3-count-note" style="font-size:var(--fs-xs);">仅存在异常时展示，全部健康时自动隐藏</span>
+        </div>
+        <div class="hub-ops-list" id="review-ops-list"></div>
+      </section>
+
+      <!-- Healthy summary shown only when all healthy mode active -->
+      <section id="review-healthy-note" class="zero-state" hidden>
+        <div class="zero-state-ic" aria-hidden="true"><svg class="icon"><use href="#icon-check"></use></svg></div>
+        <strong>全部后台任务与曲库运行健康</strong>
+        <p>曲库整理与运维提醒区域已自动隐藏；仅保留核心待审队列入口。</p>
+      </section>
+    </section>
+  </main>
+
+  <!-- Real 032 Persistent Bottom Player Bar (z-index: 1000) -->
+  <div id="global-player" class="global-player" role="region" aria-label="播放控制">
+    <div class="player-left">
+      <div class="player-cover-wrap" aria-hidden="true" id="player-cover-badge">iv</div>
+      <div class="player-meta">
+        <strong id="player-title">Avid</strong>
+        <small id="player-artist">SawanoHiroyuki[nZk] · iv</small>
+      </div>
+    </div>
+
+    <div class="player-center">
+      <div class="player-controls">
+        <button type="button" class="player-ctrl-btn" data-demo-toast="随机播放已切换" aria-label="随机播放" title="随机播放">
+          <svg class="icon" aria-hidden="true"><use href="#icon-shuffle"></use></svg>
+        </button>
+        <button type="button" class="player-ctrl-btn" id="player-btn-prev" aria-label="上一首" title="上一首">
+          <svg class="icon" aria-hidden="true"><use href="#icon-prev"></use></svg>
+        </button>
+        <button type="button" class="player-ctrl-btn play-main-btn" id="player-btn-play" aria-label="播放" aria-pressed="false" title="播放 / 暂停">
+          <svg class="icon" aria-hidden="true"><use href="#icon-play" id="player-play-icon"></use></svg>
+        </button>
+        <button type="button" class="player-ctrl-btn" id="player-btn-next" aria-label="下一首" title="下一首">
+          <svg class="icon" aria-hidden="true"><use href="#icon-next"></use></svg>
+        </button>
+        <button type="button" class="player-ctrl-btn" data-demo-toast="循环模式已切换" aria-label="循环模式" title="循环模式">
+          <svg class="icon" aria-hidden="true"><use href="#icon-repeat"></use></svg>
+        </button>
+      </div>
+      <div class="player-progress-row">
+        <span class="player-time" id="player-time-cur">1:38</span>
+        <div class="player-progress-bar" id="player-progress-bar" role="slider" tabindex="0" aria-label="播放进度" aria-valuemin="0" aria-valuemax="252" aria-valuenow="98">
+          <div class="player-progress-fill" id="player-progress-fill"></div>
+        </div>
+        <span class="player-time" id="player-time-total">4:12</span>
+      </div>
+    </div>
+
+    <div class="player-right">
+      <button type="button" class="player-tool-btn player-mobile-play" id="player-btn-play-mobile" aria-label="播放 / 暂停">
+        <svg class="icon" aria-hidden="true"><use href="#icon-play" id="player-play-icon-mobile"></use></svg>
+      </button>
+      <button type="button" id="player-btn-cast" class="player-tool-btn" data-demo-toast="当前无可投送设备" aria-label="投送设备" title="投送设备">
+        <svg class="icon" aria-hidden="true"><use href="#icon-cast"></use></svg>
+      </button>
+      <span class="bar-sep" aria-hidden="true"></span>
+      <button type="button" id="player-btn-lyrics" class="player-tool-btn" aria-label="歌词" title="歌词" aria-expanded="false">
+        <svg class="icon" aria-hidden="true"><use href="#icon-lyrics"></use></svg>
+      </button>
+      <button type="button" id="player-btn-queue" class="player-tool-btn" aria-label="播放队列" title="播放队列" aria-expanded="false" aria-controls="now-playing">
+        <svg class="icon" aria-hidden="true"><use href="#icon-queue"></use></svg>
+      </button>
+      <button type="button" id="player-btn-fullscreen" class="player-tool-btn" data-demo-toast="全屏播放舞台" aria-label="全屏" title="全屏">
+        <svg class="icon" aria-hidden="true"><use href="#icon-fullscreen"></use></svg>
+      </button>
+      <span class="bar-sep" aria-hidden="true"></span>
+      <div class="player-volume-wrap">
+        <button type="button" class="player-tool-btn" data-demo-toast="音量控制" aria-label="音量" title="音量">
+          <svg class="icon" aria-hidden="true"><use href="#icon-volume"></use></svg>
+        </button>
+        <input type="range" min="0" max="1" step="0.05" value="0.8" aria-label="音量滑块">
+      </div>
+    </div>
+  </div>
+
+  <!-- Live region & visual toast -->
+  <div id="sr-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-root" aria-hidden="true"></div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const DIAG_WHITELIST = /^(auto:(all|bio|image)|run:(artist|ai|image|bio|enrichment):\d+|scan:\d+|rg|poster)$/;
+
+      const QUEUE_TRACKS = [
+        { title: 'Avid', artist: 'SawanoHiroyuki[nZk]', album: 'iv', code: 'iv', duration: '4:12' },
+        { title: '残響散歌', artist: 'Aimer', album: 'Open α Door', code: 'AD', duration: '3:04' },
+        { title: 'Storyteller', artist: '梶浦由記 / FictionJunction', album: 'PARADE', code: 'PR', duration: '5:18' },
+        { title: '勇者', artist: 'YOASOBI', album: 'THE BOOK 3', code: 'B3', duration: '3:14' }
+      ];
+
+      function generateUniqueRgItems() {
+        const archives = [
+          'Comiket-104/SoundHorizon-Tribute',
+          'Comiket-103/M3-Autumn-Ensemble',
+          'Comiket-102/Akiba-Strings',
+          'OST/NieR-Automata-Arranged',
+          'OST/Frieren-Complete-Edition',
+          'OST/Made-in-Abyss-Soundtrack',
+          'OST/Violet-Evergarden-Echo',
+          'OST/Attack-on-Titan-Final',
+          'OST/Xenoblade-Chronicles-3',
+          'Doujin/Touhou-Chamber-Works',
+          'Doujin/M3-Spring-2025-Piano',
+          'Singles/Sawano-nZk-Collection',
+          'Singles/Aimer-HiRes-Archive',
+          'Live/Kajiura-Yuki-Vol18-BD',
+          'Game/Persona-5-Royal-VinylRip'
+        ];
+        const trackTitles = [
+          'Overture', 'Nocturne in D', 'Crimson Horizon', 'Silent Interlude',
+          'Echoes of Dawn', 'Glass Cathedral', 'Starlight Prelude', 'Epilogue', 'Bonus Acoustic'
+        ];
+        const failures = [
+          {
+            codeLabel: '标签读取失败',
+            category: '标签编码损坏',
+            reason: '文件内嵌标签的 UTF-16 字节序损坏，无法读取 Release Group 标识',
+            raw: 'id3v2: malformed UTF-16 BOM in TXXX:MUSICBRAINZ_RELEASEGROUPID frame (offset 0x04a2)'
+          },
+          {
+            codeLabel: '权限不足',
+            category: '文件权限受限',
+            reason: '无权打开目标音频文件，请检查存储目录读取权限',
+            raw: 'open /music/{path}: permission denied (mode 0600, uid mismatch)'
+          },
+          {
+            codeLabel: '音频探测失败',
+            category: '音频封装损坏',
+            reason: 'FLAC 元数据块长度异常，音频头部校验未通过',
+            raw: 'flac: invalid METADATA_BLOCK_VORBIS_COMMENT length (declared 48120 > remaining 1024)'
+          },
+          {
+            codeLabel: '读取超时',
+            category: '网络存储 I/O 超时',
+            reason: '读取远端挂载卷时发生 I/O 超时，文件句柄意外中断',
+            raw: 'read /music/{path}: input/output error (SMB session timeout after 15s)'
+          }
+        ];
+
+        const items = [];
+        for (let a = 0; a < archives.length; a++) {
+          for (let t = 0; t < trackTitles.length; t++) {
+            const idx = a * trackTitles.length + t;
+            const num = idx + 1;
+            const disc = (t % 2) + 1;
+            const ext = num % 5 === 0 ? 'm4a' : (num % 7 === 0 ? 'wav' : 'flac');
+            const path = `${archives[a]}/Disc-${disc}/${String(t + 1).padStart(2, '0')} - ${trackTitles[t]} (#${String(num).padStart(3, '0')}).${ext}`;
+            const f = failures[idx % failures.length];
+            const min = 12 + Math.floor(idx / 20);
+            const sec = (idx * 3) % 60;
+            items.push({
+              id: `rg-${num}`,
+              index: num,
+              path,
+              codeLabel: f.codeLabel,
+              category: f.category,
+              reason: f.reason,
+              raw: f.raw.replace('{path}', path),
+              time: `昨天 23:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
+            });
+          }
+        }
+        return items; // Strictly 15 * 9 = 135 unique paths
+      }
+
+      function generateBio28Items() {
+        const people = [
+          '神前暁', '牛尾憲輔', 'Evan Call', '田中秀和', '横山克',
+          '林ゆうき', '高梨康治', '椎名豪', '佐藤直紀', '光田康典',
+          '下村陽子', '植松伸夫', '目黒将司', '冈部启一', '川井憲次',
+          '鷺巣詩郎', '久石譲', '坂本龍一', '岩崎琢', '崎元仁',
+          '近藤浩治', '伊藤賢治', '梶浦由記'
+        ];
+        const templates = [
+          {
+            category: '检索超时',
+            reason: 'Wikipedia 词条拉取超时（60s），未能生成人物简介',
+            raw: 'GET https://ja.wikipedia.org/w/api.php?action=query&titles=... -> context deadline exceeded (60s)'
+          },
+          {
+            category: '限流 429',
+            reason: 'AI 翻译与概括接口触发速率限制（HTTP 429），已达到单条退避上限',
+            raw: 'POST https://api.provider.example/v1/chat/completions -> HTTP 429 Too Many Requests (retry-after: 42s)'
+          },
+          {
+            category: '检索额度冷却',
+            reason: '联网搜索密钥池全部处于冷却期，暂无法补充背景资料',
+            raw: 'tavily: all 3 configured keys in cooldown window until 12:45:00Z'
+          },
+          {
+            category: '资料源缺失',
+            reason: 'Wikidata 实体缺少可用多语言词条且联网兜底超时',
+            raw: 'wikidata Q11483921: no zh/ja/en sitelinks; web fallback timed out after 45s'
+          }
+        ];
+
+        return people.map((name, idx) => {
+          const isCredit = idx % 3 !== 0;
+          const t = templates[idx % templates.length];
+          const alreadyResolved = idx === 1 || idx === 4 || idx === 8 || idx === 13;
+          return {
+            id: 300 + idx,
+            title: name,
+            role: isCredit ? '幕后' : '歌手',
+            url: isCredit ? `/admin/credits/${300 + idx}` : `/admin/artists/${300 + idx}?view=profile`,
+            category: t.category,
+            reason: alreadyResolved ? '历史任务中曾失败，随后已由自动队列成功补全简介' : t.reason,
+            raw: t.raw,
+            meta: `限流等待 ${idx % 3} 次`,
+            time: `今天 12:${String(35 - Math.floor(idx / 4)).padStart(2, '0')}`,
+            resolved: alreadyResolved,
+            enqueued: false
+          };
+        });
+      }
+
+      function buildInitialState() {
+        return {
+          view: 'matches',
+          matchSubtab: 'identity',
+          matchesPreset: 'single',
+          scanDemoMode: 'partial',
+          reviewAllHealthy: false,
+          autoFilter: 'all',
+          bio28Filter: 'all',
+          currentTrackIdx: 0,
+          isPlaying: false,
+          autoQueues: {
+            bio: {
+              running: false,
+              runningCount: 0,
+              runningArtist: '',
+              items: [
+                {
+                  id: 108,
+                  kind: 'bio',
+                  title: '澤野弘之',
+                  role: '幕后',
+                  url: '/admin/credits/108',
+                  category: '检索超时',
+                  reason: 'AI 联网检索超时（60s）',
+                  raw: 'bio.websearch: POST https://api.tavily.com/search?api_key=[REDACTED] -> context deadline exceeded after 60.0s (attempt 3/3)',
+                  attempts: 3,
+                  maxAttempts: 3,
+                  updatedAt: '今天 14:22',
+                  status: 'failed',
+                  failOnceOnRetry: false
+                }
+              ]
+            },
+            image: {
+              running: false,
+              runningCount: 0,
+              runningArtist: '',
+              items: []
+            }
+          },
+          posterFailures: [
+            {
+              id: 104,
+              title: '進撃の巨人 Season 3',
+              role: '作品',
+              url: '/admin/works/104',
+              category: '连接超时',
+              reason: 'Bangumi 海报主机响应超时（15s），未能下载封面',
+              raw: 'GET https://lain.bgm.tv/pic/cover/l/2b/104.jpg -> dial tcp: i/o timeout (15s)',
+              time: '今天 11:05',
+              status: 'failed'
+            },
+            {
+              id: 218,
+              title: '劇場版 魔法少女まどか☆マギカ',
+              role: '作品',
+              url: '/admin/works/218',
+              category: '资源 404',
+              reason: '上游海报链接返回 404，目标图片已被移除',
+              raw: 'GET https://lain.bgm.tv/pic/cover/l/9a/218.jpg -> HTTP 404 Not Found',
+              time: '今天 11:05',
+              status: 'failed'
+            },
+            {
+              id: 389,
+              title: 'NieR:Automata Ver1.1a',
+              role: '作品',
+              url: '/admin/works/389',
+              category: '限流 429',
+              reason: '触发图源主机请求限流（HTTP 429），本轮已提前暂停',
+              raw: 'GET https://lain.bgm.tv/pic/cover/l/c4/389.jpg -> HTTP 429 Too Many Requests',
+              time: '今天 11:05',
+              status: 'failed'
+            }
+          ],
+          runDiags: {
+            'run:artist:42': {
+              title: '身份匹配扫描 #42',
+              pageSize: 10,
+              items: [
+                {
+                  id: 312,
+                  title: 'Linked Horizon',
+                  role: '歌手',
+                  url: '/admin/artists/312?view=profile',
+                  category: '请求超时',
+                  reason: 'MusicBrainz 查询超时（30s），且未配置备用 Last.fm 密钥',
+                  raw: 'GET https://ws.audioscrobbler.com/2.0/?method=artist.getinfo&api_key=[REDACTED] -> fallback skipped; musicbrainz context deadline exceeded',
+                  meta: '重试 2 次',
+                  time: '今天 14:11'
+                },
+                {
+                  id: 198,
+                  title: 'EGOIST',
+                  role: '歌手',
+                  url: '/admin/artists/198?view=profile',
+                  category: '上游 503',
+                  reason: 'MusicBrainz 服务暂时过载（HTTP 503）',
+                  raw: 'GET https://musicbrainz.org/ws/2/artist/?query=EGOIST -> HTTP 503 Service Unavailable',
+                  meta: '重试 1 次',
+                  time: '今天 14:12'
+                }
+              ]
+            },
+            'run:ai:19': {
+              title: 'AI 预审 #19',
+              pageSize: 10,
+              items: [
+                {
+                  id: 501,
+                  title: '澤野弘之 / SennaRin',
+                  role: '复合署名',
+                  url: '/admin/matches?tab=credits',
+                  category: '响应格式异常',
+                  reason: 'AI 返回结果缺少成员列表字段，已保留原待审状态',
+                  raw: 'aireview.parse: invalid JSON payload: missing required key "members" in <response>{"confidence":0.81}</response>',
+                  meta: '已回退待审',
+                  time: '今天 13:45'
+                }
+              ]
+            },
+            'run:image:11': {
+              title: '头像补全 #11',
+              pageSize: 10,
+              jobAlert: {
+                text: '缓存目录 /data/artist-images 当前处于只读状态，任务已在第 410 项暂停。',
+                actionLabel: '检查存储权限',
+                actionToast: '请检查宿主机挂载卷权限后恢复任务'
+              },
+              items: [
+                {
+                  id: 14,
+                  title: '米津玄師',
+                  role: '歌手',
+                  url: '/admin/artists/14?view=profile',
+                  category: '存储只读',
+                  reason: '写入本地头像缓存目录失败（文件系统只读）',
+                  raw: 'open /data/artist-images/14.webp: read-only file system',
+                  meta: '导致任务暂停',
+                  time: '今天 11:16'
+                },
+                {
+                  id: 73,
+                  title: '菅野よう子',
+                  role: '幕后',
+                  url: '/admin/credits/73',
+                  category: '图片解码失败',
+                  reason: '候选图片为不受支持的编码格式，已跳过写入',
+                  raw: 'image.decode: unsupported format "avif" from fanart.tv?api_key=[REDACTED]',
+                  meta: '重试 1 次',
+                  time: '今天 11:15'
+                },
+                {
+                  id: 205,
+                  title: 'ReoNa',
+                  role: '歌手',
+                  url: '/admin/artists/205?view=profile',
+                  category: '质检超时',
+                  reason: '视觉质量评估响应超时（45s）',
+                  raw: 'vlm.inspect: context deadline exceeded after 45s',
+                  meta: '重试 1 次',
+                  time: '今天 11:14'
+                }
+              ]
+            },
+            'run:bio:28': {
+              title: '人物简介补全 #28',
+              pageSize: 10,
+              supportsEnqueue: true,
+              items: generateBio28Items()
+            },
+            'run:bio:27': {
+              title: '人物简介补全 #27',
+              pageSize: 10,
+              items: [
+                {
+                  id: 415,
+                  title: '出羽良彰',
+                  role: '幕后',
+                  url: '/admin/credits/415',
+                  category: '模型空返回',
+                  reason: 'AI 联网概括返回空正文，未写入简介缓存',
+                  raw: 'ai.summarize: empty response body (finish_reason=content_filter)',
+                  meta: '限流等待 0 次',
+                  time: '11-29 10:19'
+                }
+              ]
+            },
+            'run:enrichment:68': {
+              title: 'Bangumi 元数据增强 #68',
+              pageSize: 10,
+              jobAlert: {
+                text: 'Bangumi 接口连续 5 次返回 503，任务已自动中止；请稍后重试或检查来源配置。',
+                actionLabel: '前往数据来源设置',
+                actionToast: '已打开数据来源与同步设置（/admin/settings/metadata）'
+              },
+              items: [
+                { id: 88, title: 'THE BOOK 3', role: '专辑', url: '/admin/albums/88', category: '上游 503', reason: 'Bangumi 服务暂时不可用（HTTP 503）', raw: 'GET https://api.bgm.tv/v0/search/subjects -> HTTP 503 Service Unavailable', meta: '阶段：专辑', time: '今天 10:15' },
+                { id: 1420, title: 'アイドル (Idol)', role: '曲目', url: '/admin/tracks/1420', category: '上游 503', reason: 'Bangumi 服务暂时不可用（HTTP 503）', raw: 'GET https://api.bgm.tv/v0/subjects/400602 -> HTTP 503 Service Unavailable', meta: '阶段：曲目', time: '今天 10:15' },
+                { id: 91, title: '葬送のフリーレン Original Soundtrack', role: '专辑', url: '/admin/albums/91', category: '上游 503', reason: 'Bangumi 服务暂时不可用（HTTP 503）', raw: 'GET https://api.bgm.tv/v0/search/subjects -> HTTP 503 Service Unavailable', meta: '阶段：专辑', time: '今天 10:14' },
+                { id: 1422, title: '勇者', role: '曲目', url: '/admin/tracks/1422', category: '上游 503', reason: 'Bangumi 服务暂时不可用（HTTP 503）', raw: 'GET https://api.bgm.tv/v0/subjects/400602/persons -> HTTP 503 Service Unavailable', meta: '阶段：曲目', time: '今天 10:14' },
+                { id: 402, title: '推しの子', role: '作品', url: '/admin/works/402', category: '上游 503', reason: 'Bangumi 服务暂时不可用（HTTP 503）', raw: 'GET https://api.bgm.tv/v0/subjects/386809 -> HTTP 503 Service Unavailable', meta: '阶段：作品', time: '今天 10:14' }
+              ]
+            },
+            'scan:184': {
+              title: '曲库扫描 #184',
+              pageSize: 10,
+              isFile: true,
+              items: [
+                {
+                  id: 'scan-1',
+                  path: 'ACG/SawanoHiroyuki/2024 - IV/07 - Avid (Bonus).flac',
+                  codeLabel: '标签读取失败',
+                  category: '文件头损坏',
+                  reason: 'FLAC 注释块长度异常，文件头部可能已损坏',
+                  raw: 'flac: invalid METADATA_BLOCK_VORBIS_COMMENT length at byte 0x118',
+                  time: '今天 15:02:04'
+                },
+                {
+                  id: 'scan-2',
+                  path: 'OST/NieR Automata/Disc 2/11 - Weight of the World.wav',
+                  codeLabel: '音频探测失败',
+                  category: '音轨无法解码',
+                  reason: '音频流探测失败，文件格式或数据块不完整',
+                  raw: 'ffprobe exit status 1: Invalid data found when processing input',
+                  time: '今天 15:02:07'
+                },
+                {
+                  id: 'scan-3',
+                  path: 'Singles/Aimer/2025 - Scope/01 - Scope.m4a',
+                  codeLabel: '入库校验失败',
+                  category: '时长元数据异常',
+                  reason: '读取到的音轨时长为负值，已阻止异常数据写入曲库',
+                  raw: 'SQLITE_CONSTRAINT: CHECK constraint failed: duration_ms >= 0 (got -1)',
+                  time: '今天 15:02:11'
+                }
+              ]
+            },
+            'scan:186': {
+              title: '曲库扫描 #186',
+              pageSize: 10,
+              isFile: true,
+              jobAlert: {
+                text: '挂载保护中止：音乐目录返回 0 个音频文件，而曲库现有 17,420 个在线文件。已阻止批量标记缺失，请检查 /music 存储卷是否已挂载。',
+                actionLabel: '前往控制台检查',
+                actionView: 'dashboard'
+              },
+              items: []
+            },
+            'rg': {
+              title: 'Release Group 重建',
+              pageSize: 10,
+              isFile: true,
+              items: generateUniqueRgItems()
+            }
+          }
+        };
+      }
+
+      const EXTRA_IMAGE_FAILURES = [
+        {
+          id: 42,
+          kind: 'image',
+          title: 'Aimer',
+          role: '歌手',
+          url: '/admin/artists/42?view=profile',
+          category: '限流 429',
+          reason: '视觉质检触发限流（HTTP 429）',
+          raw: 'vlm.inspect: POST https://api.provider.example/v1/vision -> HTTP 429 Too Many Requests (attempt 3/3)',
+          attempts: 3,
+          maxAttempts: 3,
+          updatedAt: '今天 13:58',
+          status: 'failed',
+          failOnceOnRetry: false
+        },
+        {
+          id: 89,
+          kind: 'image',
+          title: '梶浦由記',
+          role: '幕后',
+          url: '/admin/credits/89',
+          category: '上游 403',
+          reason: '上游图源拒绝访问（HTTP 403）',
+          raw: 'GET https://webservice.fanart.tv/v3/music/89?api_key=[REDACTED] -> <html><script>alert("xss")<\/script>403 Forbidden</html>',
+          attempts: 3,
+          maxAttempts: 3,
+          updatedAt: '昨天 22:14',
+          status: 'failed',
+          failOnceOnRetry: true
+        }
+      ];
+
+      let state = buildInitialState();
+      let activeDiagKey = null;
+      let lastDiagTrigger = null;
+      let diagVisibleLimit = {};
+      let diagConfirmPending = false;
+      let openRawIds = new Set();
+      let demoEpoch = 0;
+      const activeTimers = new Map();
+
+      function clearAllTimers() {
+        demoEpoch += 1;
+        activeTimers.forEach(tid => clearTimeout(tid));
+        activeTimers.clear();
+      }
+
+      function scheduleTimer(key, fn, delayMs) {
+        if (activeTimers.has(key)) {
+          clearTimeout(activeTimers.get(key));
+        }
+        const myEpoch = demoEpoch;
+        const tid = setTimeout(() => {
+          activeTimers.delete(key);
+          if (myEpoch !== demoEpoch) return;
+          fn();
+        }, delayMs);
+        activeTimers.set(key, tid);
+      }
+
+      function announce(msg) {
+        const sr = document.getElementById('sr-live');
+        sr.textContent = '';
+        requestAnimationFrame(() => { sr.textContent = msg; });
+      }
+
+      function showToast(msg) {
+        announce(msg);
+        const root = document.getElementById('toast-root');
+        root.textContent = '';
+        const el = document.createElement('div');
+        el.className = 'toast-bar';
+        const svg = createUseIcon('#icon-alert-circle', 'icon icon-sm');
+        const span = document.createElement('span');
+        span.textContent = msg;
+        el.append(svg, span);
+        root.append(el);
+        clearTimeout(showToast._tid);
+        showToast._tid = setTimeout(() => { root.textContent = ''; }, 3200);
+      }
+
+      function createUseIcon(href, cls) {
+        const ns = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(ns, 'svg');
+        svg.setAttribute('class', cls || 'icon');
+        svg.setAttribute('aria-hidden', 'true');
+        const use = document.createElementNS(ns, 'use');
+        use.setAttribute('href', href);
+        svg.append(use);
+        return svg;
+      }
+
+      function closeAllPopovers(except) {
+        document.querySelectorAll('.popover-menu').forEach(menu => {
+          if (menu !== except) {
+            menu.hidden = true;
+            const owner = document.querySelector(`[aria-controls="${menu.id}"]`);
+            if (owner) owner.setAttribute('aria-expanded', 'false');
+          }
+        });
+      }
+
+      function copyTextSafe(text, btn) {
+        const finish = () => {
+          const orig = btn.textContent;
+          btn.textContent = '已复制 ✓';
+          announce('原始错误信息已复制');
+          setTimeout(() => {
+            if (btn.isConnected) btn.textContent = orig;
+          }, 1500);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(finish).catch(() => finish());
+        } else {
+          finish();
+        }
+      }
+
+      /* =======================================================================
+         Mutual Exclusion: #now-playing <-> .diag-rail
+         ======================================================================= */
+      function isNowPlayingOpen() {
+        return !document.body.classList.contains('np-collapsed');
+      }
+
+      function setNowPlayingOpen(open, tab) {
+        const queueBtn = document.getElementById('player-btn-queue');
+        const lyricsBtn = document.getElementById('player-btn-lyrics');
+        if (open) {
+          // Strict mutual exclusion: opening Now Playing closes Diagnostics Rail
+          if (activeDiagKey) {
+            closeDiagRail({ restoreFocus: false });
+          }
+          document.body.classList.remove('np-collapsed');
+          document.body.classList.add('np-open');
+          if (tab) switchNpTab(tab);
+          if (queueBtn) {
+            queueBtn.classList.toggle('active', tab !== 'lyrics');
+            queueBtn.setAttribute('aria-expanded', 'true');
+          }
+          if (lyricsBtn) {
+            lyricsBtn.classList.toggle('active', tab === 'lyrics');
+            lyricsBtn.setAttribute('aria-expanded', String(tab === 'lyrics'));
+          }
+          announce('已展开播放队列面板');
+        } else {
+          document.body.classList.add('np-collapsed');
+          document.body.classList.remove('np-open');
+          if (queueBtn) {
+            queueBtn.classList.remove('active');
+            queueBtn.setAttribute('aria-expanded', 'false');
+          }
+          if (lyricsBtn) {
+            lyricsBtn.classList.remove('active');
+            lyricsBtn.setAttribute('aria-expanded', 'false');
+          }
+        }
+      }
+
+      function switchNpTab(tab) {
+        const qTab = document.getElementById('np-tab-queue');
+        const lTab = document.getElementById('np-tab-lyrics');
+        const qPane = document.getElementById('np-queue-pane');
+        const lPane = document.getElementById('np-lyrics-pane');
+        const isQueue = tab !== 'lyrics';
+        qTab.classList.toggle('is-active', isQueue);
+        qTab.setAttribute('aria-selected', String(isQueue));
+        lTab.classList.toggle('is-active', !isQueue);
+        lTab.setAttribute('aria-selected', String(!isQueue));
+        qPane.hidden = !isQueue;
+        lPane.hidden = isQueue;
+      }
+
+      function renderQueue() {
+        const list = document.getElementById('np-queue-list');
+        list.textContent = '';
+        QUEUE_TRACKS.forEach((tr, idx) => {
+          const li = document.createElement('li');
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `np-q-btn${idx === state.currentTrackIdx ? ' is-current' : ''}`;
+          const num = document.createElement('span');
+          num.className = 'np-q-num';
+          num.textContent = String(idx + 1);
+          const meta = document.createElement('span');
+          meta.className = 'np-q-meta';
+          const title = document.createElement('span');
+          title.className = 'np-q-title';
+          title.textContent = tr.title;
+          const artist = document.createElement('span');
+          artist.className = 'np-q-artist';
+          artist.textContent = `${tr.artist} · ${tr.album}`;
+          meta.append(title, artist);
+          const dur = document.createElement('span');
+          dur.className = 'np-q-dur';
+          dur.textContent = tr.duration;
+          btn.append(num, meta, dur);
+          btn.addEventListener('click', () => {
+            state.currentTrackIdx = idx;
+            syncTrackUI();
+            renderQueue();
+            announce(`已切换曲目：${tr.title}`);
+          });
+          li.append(btn);
+          list.append(li);
+        });
+      }
+
+      function syncTrackUI() {
+        const tr = QUEUE_TRACKS[state.currentTrackIdx];
+        document.getElementById('player-title').textContent = tr.title;
+        document.getElementById('player-artist').textContent = `${tr.artist} · ${tr.album}`;
+        document.getElementById('player-cover-badge').textContent = tr.code;
+        document.getElementById('player-time-total').textContent = tr.duration;
+        document.getElementById('np-title').textContent = tr.title;
+        document.getElementById('np-sub').textContent = `${tr.artist} · ${tr.album}`;
+        document.getElementById('np-cover-title').textContent = tr.code;
+        document.getElementById('np-cover-sub').textContent = tr.artist;
+
+        const iconHref = state.isPlaying ? '#icon-pause' : '#icon-play';
+        document.getElementById('player-play-icon').setAttribute('href', iconHref);
+        document.getElementById('player-play-icon-mobile').setAttribute('href', iconHref);
+        const playBtn = document.getElementById('player-btn-play');
+        playBtn.setAttribute('aria-pressed', String(state.isPlaying));
+        playBtn.setAttribute('aria-label', state.isPlaying ? '暂停' : '播放');
+      }
+
+      /* =======================================================================
+         Auto-Queue Helpers & L1 Issue Strip Rendering
+         ======================================================================= */
+      function getFailedAutoItems(kind) {
+        const bio = state.autoQueues.bio.items.filter(x => x.status === 'failed');
+        const img = state.autoQueues.image.items.filter(x => x.status === 'failed');
+        if (kind === 'bio') return bio;
+        if (kind === 'image') return img;
+        return [...bio, ...img];
+      }
+
+      function getAllVisibleAutoItems(kind) {
+        const bio = state.autoQueues.bio.items.filter(x => x.status !== 'dismissed');
+        const img = state.autoQueues.image.items.filter(x => x.status !== 'dismissed');
+        if (kind === 'bio') return bio;
+        if (kind === 'image') return img;
+        return [...bio, ...img];
+      }
+
+      function applyMatchesPreset(preset) {
+        clearAllTimers();
+        state.matchesPreset = preset;
+        state.autoFilter = 'all';
+        diagConfirmPending = false;
+        document.querySelectorAll('[data-matches-preset]').forEach(btn => {
+          btn.classList.toggle('active', btn.dataset.matchesPreset === preset);
+        });
+
+        const baseBio = buildInitialState().autoQueues.bio.items[0];
+        if (preset === 'single') {
+          state.autoQueues.bio = { running: false, runningCount: 0, runningArtist: '', items: [structuredClone(baseBio)] };
+          state.autoQueues.image = { running: false, runningCount: 0, runningArtist: '', items: [] };
+        } else if (preset === 'multi') {
+          state.autoQueues.bio = { running: false, runningCount: 0, runningArtist: '', items: [structuredClone(baseBio)] };
+          state.autoQueues.image = { running: false, runningCount: 0, runningArtist: '', items: structuredClone(EXTRA_IMAGE_FAILURES) };
+        } else if (preset === 'running') {
+          state.autoQueues.bio = { running: false, runningCount: 0, runningArtist: '', items: [structuredClone(baseBio)] };
+          state.autoQueues.image = { running: true, runningCount: 2, runningArtist: 'Aimer', items: [] };
+        } else {
+          state.autoQueues.bio = { running: false, runningCount: 0, runningArtist: '', items: [] };
+          state.autoQueues.image = { running: false, runningCount: 0, runningArtist: '', items: [] };
+        }
+
+        renderMatchesIssueStrip();
+        renderReviewView();
+        if (activeDiagKey && activeDiagKey.startsWith('auto:')) {
+          if (preset === 'healthy') {
+            closeDiagRail({ restoreFocus: false });
+          } else {
+            renderDiagRail();
+          }
+        }
+      }
+
+      function renderMatchesIssueStrip() {
+        const strip = document.getElementById('matches-issue-strip');
+        strip.textContent = '';
+        const bioFailed = getFailedAutoItems('bio');
+        const imgFailed = getFailedAutoItems('image');
+        const allFailed = [...bioFailed, ...imgFailed];
+        const bioRun = state.autoQueues.bio.running;
+        const imgRun = state.autoQueues.image.running;
+        const anyRunning = bioRun || imgRun;
+
+        // L0 Healthy: render nothing at all
+        if (!anyRunning && allFailed.length === 0) {
+          strip.hidden = true;
+          return;
+        }
+        strip.hidden = false;
+
+        const lead = document.createElement('div');
+        lead.className = 'issue-strip-lead';
+        const actions = document.createElement('div');
+        actions.className = 'issue-strip-actions';
+
+        if (anyRunning) {
+          const runQ = imgRun ? state.autoQueues.image : state.autoQueues.bio;
+          const runLabel = imgRun ? '自动补图进行中' : '自动补简介进行中';
+          const dot = document.createElement('span');
+          dot.className = 'sem-dot is-running';
+          dot.setAttribute('aria-hidden', 'true');
+
+          const text = document.createElement('div');
+          text.className = 'issue-strip-text';
+          const strong = document.createElement('strong');
+          strong.textContent = runLabel;
+          text.append(strong, ` · 排队 ${runQ.runningCount || 1} · 当前 ${runQ.runningArtist || '处理中'}`);
+
+          if (allFailed.length > 0) {
+            const sep = document.createElement('span');
+            sep.className = 'issue-strip-sep';
+            sep.textContent = '·';
+            const warnSpan = document.createElement('span');
+            warnSpan.className = 'issue-strip-warn-inline';
+            const wDot = document.createElement('span');
+            wDot.className = 'sem-dot is-warning';
+            wDot.setAttribute('aria-hidden', 'true');
+            warnSpan.append(wDot, `失败 ${allFailed.length}`);
+            text.append(sep, warnSpan);
+
+            const viewBtn = document.createElement('button');
+            viewBtn.type = 'button';
+            viewBtn.className = 'strip-btn';
+            viewBtn.textContent = '查看';
+            viewBtn.addEventListener('click', (e) => openDiagRail('auto:all', e.currentTarget));
+            actions.append(viewBtn);
+          }
+
+          lead.append(dot, text);
+          strip.append(lead, actions);
+          return;
+        }
+
+        // Single failure inline mode (zero drawer required for quick retry!)
+        if (allFailed.length === 1) {
+          const item = allFailed[0];
+          const dot = document.createElement('span');
+          dot.className = 'sem-dot is-warning';
+          dot.setAttribute('aria-hidden', 'true');
+
+          const text = document.createElement('div');
+          text.className = 'issue-strip-text';
+          const kindLabel = item.kind === 'bio' ? '自动补简介失败：' : '自动补图失败：';
+          const strong = document.createElement('strong');
+          strong.textContent = `${kindLabel}${item.title}`;
+          const sub = document.createElement('span');
+          sub.className = 'issue-strip-sub';
+          sub.textContent = ` — ${item.reason}（已试 ${item.attempts} 次）`;
+          text.append(strong, sub);
+
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'strip-btn';
+          retryBtn.textContent = '重试';
+          retryBtn.addEventListener('click', () => retryAutoItem(item.kind, item.id, { fromStrip: true }));
+
+          const detailBtn = document.createElement('button');
+          detailBtn.type = 'button';
+          detailBtn.className = 'strip-btn is-ghost';
+          detailBtn.textContent = '详情';
+          detailBtn.addEventListener('click', (e) => openDiagRail(`auto:${item.kind}`, e.currentTarget));
+
+          const moreWrap = document.createElement('div');
+          moreWrap.className = 'strip-more-wrap issue-strip-single-extra';
+          const moreBtn = document.createElement('button');
+          moreBtn.type = 'button';
+          moreBtn.className = 'strip-btn is-ghost';
+          moreBtn.id = 'strip-more-btn';
+          moreBtn.setAttribute('aria-label', '更多操作');
+          moreBtn.setAttribute('aria-haspopup', 'menu');
+          moreBtn.setAttribute('aria-expanded', 'false');
+          moreBtn.setAttribute('aria-controls', 'strip-more-menu');
+          moreBtn.append(createUseIcon('#icon-dots', 'icon icon-sm'));
+
+          const menu = document.createElement('div');
+          menu.className = 'popover-menu';
+          menu.id = 'strip-more-menu';
+          menu.setAttribute('role', 'menu');
+          menu.hidden = true;
+
+          const ignoreItem = document.createElement('button');
+          ignoreItem.type = 'button';
+          ignoreItem.className = 'popover-item';
+          ignoreItem.setAttribute('role', 'menuitem');
+          const igTitle = document.createElement('strong');
+          igTitle.textContent = '忽略此项';
+          const igSub = document.createElement('span');
+          igSub.textContent = '不再提醒，直到下次失败';
+          ignoreItem.append(igTitle, igSub);
+          ignoreItem.addEventListener('click', () => {
+            menu.hidden = true;
+            dismissAutoItem(item.kind, item.id);
+          });
+          menu.append(ignoreItem);
+
+          moreBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const willOpen = menu.hidden;
+            closeAllPopovers(menu);
+            menu.hidden = !willOpen;
+            moreBtn.setAttribute('aria-expanded', String(willOpen));
+          });
+
+          moreWrap.append(moreBtn, menu);
+          lead.append(dot, text);
+          actions.append(retryBtn, detailBtn, moreWrap);
+          strip.append(lead, actions);
+          return;
+        }
+
+        // Multiple failures summary mode
+        const dot = document.createElement('span');
+        dot.className = 'sem-dot is-warning';
+        dot.setAttribute('aria-hidden', 'true');
+
+        const text = document.createElement('div');
+        text.className = 'issue-strip-text';
+        const strong = document.createElement('strong');
+        strong.textContent = `${allFailed.length} 项自动补全失败`;
+        const parts = [];
+        if (bioFailed.length > 0) parts.push(`补简介 ${bioFailed.length}`);
+        if (imgFailed.length > 0) parts.push(`补图 ${imgFailed.length}`);
+        text.append(strong, parts.length ? ` · ${parts.join(' · ')}` : '');
+
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'strip-btn';
+        openBtn.textContent = '查看并处理';
+        openBtn.addEventListener('click', (e) => openDiagRail('auto:all', e.currentTarget));
+
+        lead.append(dot, text);
+        actions.append(openBtn);
+        strip.append(lead, actions);
+      }
+
+      /* =======================================================================
+         Retry & Dismiss Logic (Independent Timers + Retry-Fails-Again Branch)
+         ======================================================================= */
+      function retryAutoItem(kind, artistId, opts = {}) {
+        const q = state.autoQueues[kind];
+        const item = q.items.find(x => x.id === artistId);
+        if (!item || item.status === 'queued') return;
+
+        item.status = 'queued';
+        if (opts.fromStrip) {
+          q.running = true;
+          q.runningCount = (q.runningCount || 0) + 1;
+          q.runningArtist = item.title;
+        }
+
+        showToast(`已将「${item.title}」重新加入补全队列`);
+        renderMatchesIssueStrip();
+        renderReviewView();
+        if (activeDiagKey && activeDiagKey.startsWith('auto:')) {
+          renderDiagRail({ preserveScroll: true });
+        }
+
+        const timerKey = `auto:${kind}:${artistId}`;
+        scheduleTimer(timerKey, () => {
+          if (opts.fromStrip) {
+            q.runningCount = Math.max(0, (q.runningCount || 1) - 1);
+            if (q.runningCount === 0) {
+              q.running = false;
+              q.runningArtist = '';
+            }
+          }
+
+          if (item.failOnceOnRetry) {
+            // Intentional retry-failed-again branch
+            item.failOnceOnRetry = false;
+            item.status = 'failed';
+            item.attempts += 1;
+            item.maxAttempts = Math.max(item.maxAttempts, item.attempts);
+            item.updatedAt = '刚刚';
+            item.reason = `重试再次失败：上游图源仍返回 HTTP 403（已试 ${item.attempts} 次）`;
+            item.raw = `RETRY #${item.attempts}: GET https://webservice.fanart.tv/v3/music/89?api_key=[REDACTED] -> <html><script>alert("xss")<\/script>403 Forbidden (rate block)</html>`;
+            showToast(`「${item.title}」重试再次失败（HTTP 403），可稍后再试`);
+          } else {
+            item.status = 'resolved';
+            item.updatedAt = '刚刚';
+            showToast(`「${item.title}」补全成功，失败记录已清除`);
+          }
+
+          renderMatchesIssueStrip();
+          renderReviewView();
+          if (activeDiagKey && activeDiagKey.startsWith('auto:')) {
+            renderDiagRail({ preserveScroll: true });
+          }
+        }, 1250);
+      }
+
+      function dismissAutoItem(kind, artistId) {
+        const q = state.autoQueues[kind];
+        const item = q.items.find(x => x.id === artistId);
+        if (!item) return;
+        item.status = 'dismissed';
+        showToast(`已忽略「${item.title}」（不再提醒，直到下次失败）`);
+        renderMatchesIssueStrip();
+        renderReviewView();
+        if (activeDiagKey && activeDiagKey.startsWith('auto:')) {
+          renderDiagRail({ preserveScroll: true, focusSafe: true });
+        }
+      }
+
+      function retryAllAutoItems(scopeKind) {
+        const targets = getFailedAutoItems(scopeKind === 'all' ? null : scopeKind);
+        if (!targets.length) return;
+        targets.forEach(item => retryAutoItem(item.kind, item.id, { fromStrip: false }));
+        showToast(`已将 ${targets.length} 项失败记录全部重新排队`);
+      }
+
+      function dismissAllAutoItems(scopeKind) {
+        const targets = getFailedAutoItems(scopeKind === 'all' ? null : scopeKind);
+        targets.forEach(item => { item.status = 'dismissed'; });
+        diagConfirmPending = false;
+        showToast(`已忽略 ${targets.length} 项失败提醒（不再提醒，直到下次失败）`);
+        renderMatchesIssueStrip();
+        renderReviewView();
+        if (activeDiagKey && activeDiagKey.startsWith('auto:')) {
+          renderDiagRail({ focusSafe: true });
+        }
+      }
+
+      /* =======================================================================
+         L2 Diagnostics Rail Controller
+         ======================================================================= */
+      function openDiagRail(key, triggerEl) {
+        if (!DIAG_WHITELIST.test(key)) {
+          showToast('无效的诊断入口');
+          return;
+        }
+        // Strict mutual exclusion with #now-playing
+        if (isNowPlayingOpen()) {
+          setNowPlayingOpen(false);
+        }
+        closeAllPopovers();
+        closeMobileMoreSheet();
+
+        activeDiagKey = key;
+        if (triggerEl instanceof HTMLElement) {
+          lastDiagTrigger = triggerEl;
+        }
+        diagConfirmPending = false;
+        if (key === 'auto:bio') state.autoFilter = 'bio';
+        else if (key === 'auto:image') state.autoFilter = 'image';
+        else if (key === 'auto:all') state.autoFilter = 'all';
+
+        if (!diagVisibleLimit[key]) {
+          diagVisibleLimit[key] = 10;
+        }
+
+        const rail = document.getElementById('diag-rail');
+        rail.hidden = false;
+        // Force reflow so transform transition runs cleanly while visibility flips immediately
+        void rail.offsetWidth;
+        rail.classList.add('is-open');
+        document.body.classList.add('diag-open');
+
+        renderDiagRail();
+        highlightActiveTriggers();
+
+        const titleEl = document.getElementById('diag-rail-title');
+        void rail.offsetWidth;
+        titleEl.focus({ preventScroll: true });
+        announce(`已打开诊断面板：${titleEl.textContent}`);
+      }
+
+      function closeDiagRail(opts = { restoreFocus: true }) {
+        const rail = document.getElementById('diag-rail');
+        closeAllPopovers();
+        diagConfirmPending = false;
+        rail.classList.remove('is-open');
+        document.body.classList.remove('diag-open');
+        activeDiagKey = null;
+        highlightActiveTriggers();
+
+        // Hide cleanly after transition (or immediately if reduced motion)
+        setTimeout(() => {
+          if (!activeDiagKey) rail.hidden = true;
+        }, 20);
+
+        if (opts.restoreFocus !== false && lastDiagTrigger && lastDiagTrigger.isConnected) {
+          const rect = lastDiagTrigger.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            lastDiagTrigger.focus();
+          }
+        }
+        announce('已关闭诊断面板');
+      }
+
+      function highlightActiveTriggers() {
+        document.querySelectorAll('[data-open-diag]').forEach(btn => {
+          btn.classList.toggle('is-active', btn.dataset.openDiag === activeDiagKey);
+        });
+      }
+
+      function summarizeCauses(items) {
+        const counts = new Map();
+        items.forEach(item => {
+          if (item.resolved || item.status === 'resolved') return;
+          const cat = item.category || '其他原因';
+          counts.set(cat, (counts.get(cat) || 0) + 1);
+        });
+        if (!counts.size) return '';
+        const parts = [...counts.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 4)
+          .map(([k, v]) => `${k} ${v}`);
+        return `主要原因：${parts.join(' · ')}`;
+      }
+
+      function renderDiagRail(opts = {}) {
+        if (!activeDiagKey) return;
+        const body = document.getElementById('diag-rail-body');
+        const prevScroll = opts.preserveScroll ? body.scrollTop : 0;
+
+        const titleEl = document.getElementById('diag-rail-title');
+        const toolbar = document.getElementById('diag-rail-toolbar');
+        const confirmBar = document.getElementById('diag-rail-confirm');
+        const causesEl = document.getElementById('diag-rail-causes');
+        const jobAlertEl = document.getElementById('diag-rail-job-alert');
+        const listEl = document.getElementById('diag-rail-list');
+        const emptyEl = document.getElementById('diag-rail-empty');
+        const footEl = document.getElementById('diag-rail-foot');
+
+        toolbar.textContent = '';
+        toolbar.hidden = true;
+        confirmBar.textContent = '';
+        confirmBar.hidden = true;
+        causesEl.textContent = '';
+        causesEl.hidden = true;
+        jobAlertEl.textContent = '';
+        jobAlertEl.hidden = true;
+        listEl.textContent = '';
+        emptyEl.textContent = '';
+        emptyEl.hidden = true;
+        footEl.textContent = '';
+
+        let items = [];
+        let mode = 'run';
+        let pageSize = 10;
+
+        if (activeDiagKey.startsWith('auto:')) {
+          mode = 'auto';
+          const scopeKind = activeDiagKey.split(':')[1];
+          const allItems = getAllVisibleAutoItems(scopeKind === 'all' ? null : scopeKind);
+          const failedAll = getFailedAutoItems(scopeKind === 'all' ? null : scopeKind);
+          const bioCount = getFailedAutoItems('bio').length;
+          const imgCount = getFailedAutoItems('image').length;
+
+          const baseTitle = scopeKind === 'bio' ? '自动补简介失败' : (scopeKind === 'image' ? '自动补图失败' : '自动补全失败');
+          titleEl.textContent = `${baseTitle} · ${failedAll.length}`;
+
+          toolbar.hidden = false;
+          const filters = document.createElement('div');
+          filters.className = 'diag-filters';
+          if (scopeKind === 'all') {
+            [
+              { id: 'all', label: `全部 ${failedAll.length}` },
+              { id: 'bio', label: `补简介 ${bioCount}` },
+              { id: 'image', label: `补图 ${imgCount}` }
+            ].forEach(f => {
+              const b = document.createElement('button');
+              b.type = 'button';
+              b.className = `diag-chip${state.autoFilter === f.id ? ' is-active' : ''}`;
+              b.textContent = f.label;
+              b.addEventListener('click', () => {
+                state.autoFilter = f.id;
+                renderDiagRail();
+              });
+              filters.append(b);
+            });
+          } else {
+            const lbl = document.createElement('span');
+            lbl.className = 'secondary-text';
+            lbl.style.fontSize = 'var(--fs-xs)';
+            lbl.textContent = `当前待处理 ${failedAll.length} 项`;
+            filters.append(lbl);
+          }
+
+          const headAct = document.createElement('div');
+          headAct.className = 'diag-head-actions';
+          const activeScope = scopeKind === 'all' ? state.autoFilter : scopeKind;
+          const actionableCount = getFailedAutoItems(activeScope === 'all' ? null : activeScope).length;
+
+          const retryAllBtn = document.createElement('button');
+          retryAllBtn.type = 'button';
+          retryAllBtn.className = 'btn btn-compact btn-secondary';
+          retryAllBtn.textContent = '全部重试';
+          retryAllBtn.disabled = actionableCount === 0;
+          retryAllBtn.addEventListener('click', () => retryAllAutoItems(activeScope));
+
+          const moreBtn = document.createElement('button');
+          moreBtn.type = 'button';
+          moreBtn.className = 'icon-button';
+          moreBtn.id = 'rail-more-btn';
+          moreBtn.setAttribute('aria-label', '更多批量操作');
+          moreBtn.setAttribute('aria-haspopup', 'menu');
+          moreBtn.setAttribute('aria-expanded', 'false');
+          moreBtn.setAttribute('aria-controls', 'rail-more-menu');
+          moreBtn.disabled = actionableCount === 0;
+          moreBtn.append(createUseIcon('#icon-dots', 'icon icon-sm'));
+
+          const menu = document.createElement('div');
+          menu.className = 'popover-menu';
+          menu.id = 'rail-more-menu';
+          menu.setAttribute('role', 'menu');
+          menu.hidden = true;
+
+          const ignoreAllItem = document.createElement('button');
+          ignoreAllItem.type = 'button';
+          ignoreAllItem.className = 'popover-item';
+          ignoreAllItem.setAttribute('role', 'menuitem');
+          const igStrong = document.createElement('strong');
+          igStrong.textContent = '全部忽略';
+          const igSpan = document.createElement('span');
+          igSpan.textContent = '不再提醒，直到下次失败';
+          ignoreAllItem.append(igStrong, igSpan);
+          ignoreAllItem.addEventListener('click', () => {
+            menu.hidden = true;
+            diagConfirmPending = true;
+            renderDiagRail({ preserveScroll: true });
+          });
+          menu.append(ignoreAllItem);
+
+          moreBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const willOpen = menu.hidden;
+            closeAllPopovers(menu);
+            menu.hidden = !willOpen;
+            moreBtn.setAttribute('aria-expanded', String(willOpen));
+          });
+
+          headAct.append(retryAllBtn, moreBtn, menu);
+          toolbar.append(filters, headAct);
+
+          if (diagConfirmPending && actionableCount > 0) {
+            confirmBar.hidden = false;
+            const cp = document.createElement('p');
+            cp.textContent = `确认忽略当前 ${actionableCount} 条失败提醒？忽略后不再提醒，直到下次重新失败。`;
+            const cBtns = document.createElement('div');
+            cBtns.className = 'diag-confirm-btns';
+            const okBtn = document.createElement('button');
+            okBtn.type = 'button';
+            okBtn.className = 'btn btn-compact btn-danger-solid';
+            okBtn.textContent = '确认全部忽略';
+            okBtn.addEventListener('click', () => dismissAllAutoItems(activeScope));
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'btn btn-compact btn-ghost';
+            cancelBtn.textContent = '取消';
+            cancelBtn.addEventListener('click', () => {
+              diagConfirmPending = false;
+              renderDiagRail({ preserveScroll: true });
+            });
+            cBtns.append(okBtn, cancelBtn);
+            confirmBar.append(cp, cBtns);
+          }
+
+          items = scopeKind === 'all' && state.autoFilter !== 'all'
+            ? allItems.filter(x => x.kind === state.autoFilter)
+            : allItems;
+        } else if (activeDiagKey === 'poster') {
+          mode = 'poster';
+          const activePosters = state.posterFailures.filter(x => x.status !== 'dismissed');
+          const unresolved = activePosters.filter(x => x.status === 'failed').length;
+          titleEl.textContent = `缺失作品海报 · ${unresolved}`;
+
+          toolbar.hidden = false;
+          const lbl = document.createElement('span');
+          lbl.className = 'secondary-text';
+          lbl.style.fontSize = 'var(--fs-xs)';
+          lbl.textContent = `当前缺海报 ${unresolved} 部`;
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn btn-compact btn-secondary';
+          retryBtn.textContent = '全部重新补全';
+          retryBtn.disabled = unresolved === 0;
+          retryBtn.addEventListener('click', () => retryAllPosters());
+          toolbar.append(lbl, retryBtn);
+          items = activePosters;
+        } else {
+          const cfg = state.runDiags[activeDiagKey];
+          if (!cfg) return;
+          mode = cfg.isFile ? 'file' : 'run';
+          pageSize = cfg.pageSize || 10;
+          titleEl.textContent = `${cfg.title} · ${cfg.items.length ? `失败 ${cfg.items.length}` : '作业中止'}`;
+
+          if (cfg.jobAlert) {
+            jobAlertEl.hidden = false;
+            const box = document.createElement('div');
+            box.className = 'job-danger-box';
+            const main = document.createElement('div');
+            main.className = 'job-danger-main';
+            main.append(createUseIcon('#icon-alert-circle', 'icon icon-sm'));
+            const txt = document.createElement('span');
+            txt.textContent = cfg.jobAlert.text;
+            main.append(txt);
+            const act = document.createElement('div');
+            act.className = 'job-danger-actions';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-compact btn-secondary';
+            btn.textContent = cfg.jobAlert.actionLabel;
+            btn.addEventListener('click', () => {
+              if (cfg.jobAlert.actionView) {
+                switchView(cfg.jobAlert.actionView);
+                closeDiagRail({ restoreFocus: false });
+                focusS1Summary();
+              } else {
+                showToast(cfg.jobAlert.actionToast);
+              }
+            });
+            act.append(btn);
+            box.append(main, act);
+            jobAlertEl.append(box);
+          }
+
+          if (activeDiagKey === 'run:bio:28') {
+            const resolvedCnt = cfg.items.filter(x => x.resolved).length;
+            const unresolvedCnt = cfg.items.length - resolvedCnt;
+            toolbar.hidden = false;
+            const filters = document.createElement('div');
+            filters.className = 'diag-filters';
+            [
+              { id: 'all', label: `全部 ${cfg.items.length}` },
+              { id: 'unresolved', label: `仍未解决 ${unresolvedCnt}` },
+              { id: 'resolved', label: `现已补全 ${resolvedCnt}` }
+            ].forEach(f => {
+              const b = document.createElement('button');
+              b.type = 'button';
+              b.className = `diag-chip${state.bio28Filter === f.id ? ' is-active' : ''}`;
+              b.textContent = f.label;
+              b.addEventListener('click', () => {
+                state.bio28Filter = f.id;
+                renderDiagRail();
+              });
+              filters.append(b);
+            });
+            toolbar.append(filters);
+
+            if (state.bio28Filter === 'unresolved') items = cfg.items.filter(x => !x.resolved);
+            else if (state.bio28Filter === 'resolved') items = cfg.items.filter(x => x.resolved);
+            else items = cfg.items;
+          } else {
+            items = cfg.items;
+          }
+        }
+
+        const causeSummary = summarizeCauses(items);
+        if (causeSummary) {
+          causesEl.hidden = false;
+          causesEl.textContent = causeSummary;
+        }
+
+        const visibleLimit = diagVisibleLimit[activeDiagKey] || pageSize;
+        const visibleItems = items.slice(0, visibleLimit);
+
+        if (items.length === 0) {
+          emptyEl.hidden = false;
+          const st = document.createElement('strong');
+          st.textContent = activeDiagKey === 'scan:186' ? '本次扫描在文件遍历前已中止，无单文件明细' : '当前没有待处理的失败项';
+          emptyEl.append(st);
+        } else {
+          visibleItems.forEach((item, idx) => {
+            const rowEl = buildDiagRow(item, mode, idx);
+            listEl.append(rowEl);
+          });
+        }
+
+        // Footer with Load More pagination
+        const leftFoot = document.createElement('span');
+        if (items.length === 0) {
+          leftFoot.textContent = '共 0 项';
+        } else if (visibleItems.length < items.length) {
+          leftFoot.textContent = `已显示 1–${visibleItems.length} / 共 ${items.length} 项`;
+        } else {
+          leftFoot.textContent = `已显示全部 ${items.length} 项`;
+        }
+        footEl.append(leftFoot);
+
+        if (visibleItems.length < items.length) {
+          const remain = items.length - visibleItems.length;
+          const nextStep = Math.min(pageSize, remain);
+          const btns = document.createElement('div');
+          btns.className = 'diag-foot-btns';
+
+          const moreBtn = document.createElement('button');
+          moreBtn.type = 'button';
+          moreBtn.className = 'btn btn-compact btn-secondary';
+          moreBtn.id = 'btn-diag-load-more';
+          moreBtn.textContent = `加载更多 (+${nextStep})`;
+          moreBtn.addEventListener('click', () => {
+            const prevCount = visibleItems.length;
+            diagVisibleLimit[activeDiagKey] = prevCount + pageSize;
+            renderDiagRail({ preserveScroll: true });
+            const nextCount = Math.min(items.length, prevCount + pageSize);
+            announce(`已加载第 ${prevCount + 1} 至 ${nextCount} 项，共 ${items.length} 项`);
+            const newlyAdded = listEl.children[prevCount];
+            if (newlyAdded) {
+              const focusTarget = newlyAdded.querySelector('a, button');
+              if (focusTarget) focusTarget.focus();
+            }
+          });
+          btns.append(moreBtn);
+
+          if (remain > pageSize) {
+            const allBtn = document.createElement('button');
+            allBtn.type = 'button';
+            allBtn.className = 'btn btn-compact btn-ghost';
+            allBtn.id = 'btn-diag-load-all';
+            allBtn.textContent = '加载至末尾';
+            allBtn.addEventListener('click', () => {
+              const prevCount = visibleItems.length;
+              diagVisibleLimit[activeDiagKey] = items.length;
+              renderDiagRail({ preserveScroll: true });
+              announce(`已加载全部 ${items.length} 项（含末尾 ${Math.max(1, items.length - 4)}–${items.length}）`);
+              const tailEl = listEl.children[Math.max(prevCount, items.length - 5)];
+              if (tailEl) {
+                tailEl.scrollIntoView({ block: 'nearest' });
+                const ft = tailEl.querySelector('a, button');
+                if (ft) ft.focus();
+              }
+            });
+            btns.append(allBtn);
+          }
+
+          footEl.append(btns);
+        }
+
+        if (opts.preserveScroll) {
+          body.scrollTop = prevScroll;
+        }
+        if (opts.focusSafe) {
+          const firstFocus = listEl.querySelector('button, a') || document.getElementById('diag-rail-title');
+          if (firstFocus) firstFocus.focus();
+        }
+      }
+
+      function buildDiagRow(item, mode) {
+        const li = document.createElement('li');
+        const isResolved = Boolean(item.resolved || item.status === 'resolved');
+        const isQueued = item.status === 'queued' || Boolean(item.enqueued);
+        li.className = `diag-item${isResolved || isQueued ? ' is-subdued' : ''}`;
+        const rawKey = `${activeDiagKey}:${item.id || item.path}`;
+
+        // Top line: entity/path + tag + timestamp
+        const top = document.createElement('div');
+        top.className = 'diag-item-top';
+        const entity = document.createElement('div');
+        entity.className = 'diag-item-entity';
+
+        if (mode === 'file') {
+          const p = document.createElement('span');
+          p.className = 'diag-file-path';
+          p.textContent = item.index ? `#${item.index} ${item.path}` : item.path;
+          const tag = document.createElement('span');
+          tag.className = 'diag-role-tag';
+          tag.textContent = item.codeLabel;
+          entity.append(p, tag);
+        } else {
+          const link = document.createElement('a');
+          link.className = 'diag-entity-link';
+          link.href = `#${item.url}`;
+          link.textContent = item.title;
+          link.addEventListener('click', (e) => {
+            e.preventDefault();
+            showToast(`将打开「${item.title}」（${item.url}）`);
+          });
+          const role = document.createElement('span');
+          role.className = 'diag-role-tag';
+          role.textContent = item.role;
+          entity.append(link, role);
+
+          if (mode === 'auto' && activeDiagKey === 'auto:all') {
+            const qTag = document.createElement('span');
+            qTag.className = 'diag-role-tag';
+            qTag.textContent = item.kind === 'bio' ? '补简介' : '补图';
+            entity.append(qTag);
+          }
+          if (isResolved) {
+            const res = document.createElement('span');
+            res.className = 'diag-resolved-tag';
+            res.textContent = '✓ 现已补全';
+            entity.append(res);
+          } else if (isQueued) {
+            const qd = document.createElement('span');
+            qd.className = 'diag-queued-tag';
+            qd.textContent = '已重新排队 ✓';
+            entity.append(qd);
+          }
+        }
+
+        const time = document.createElement('span');
+        time.className = 'diag-item-time';
+        time.textContent = item.updatedAt || item.time || '';
+        top.append(entity, time);
+
+        // Line 2: human-readable cause + category
+        const reason = document.createElement('p');
+        reason.className = 'diag-item-reason';
+        if (mode === 'auto') {
+          reason.textContent = `${item.reason} · 已试 ${item.attempts}/${item.maxAttempts}`;
+        } else if (item.meta) {
+          reason.textContent = `${item.reason} · ${item.meta}`;
+        } else {
+          reason.textContent = item.reason;
+        }
+
+        // Line 3: ghost actions + L3 Raw Error toggle
+        const foot = document.createElement('div');
+        foot.className = 'diag-item-foot';
+        const actWrap = document.createElement('div');
+        actWrap.className = 'diag-item-actions';
+
+        if (mode === 'auto') {
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'diag-ghost-btn';
+          if (item.status === 'queued') {
+            retryBtn.textContent = '已重新排队 ✓';
+            retryBtn.disabled = true;
+          } else if (item.status === 'resolved') {
+            retryBtn.textContent = '已补全';
+            retryBtn.disabled = true;
+          } else {
+            retryBtn.textContent = '重试';
+            retryBtn.addEventListener('click', () => retryAutoItem(item.kind, item.id, { fromStrip: false }));
+          }
+          actWrap.append(retryBtn);
+
+          if (item.status === 'failed') {
+            const ignoreBtn = document.createElement('button');
+            ignoreBtn.type = 'button';
+            ignoreBtn.className = 'diag-ghost-btn';
+            ignoreBtn.textContent = '忽略';
+            ignoreBtn.addEventListener('click', () => dismissAutoItem(item.kind, item.id));
+            actWrap.append(ignoreBtn);
+          }
+        } else if (mode === 'poster') {
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'diag-ghost-btn';
+          if (item.status === 'queued') {
+            retryBtn.textContent = '补全中…';
+            retryBtn.disabled = true;
+          } else if (item.status === 'resolved') {
+            retryBtn.textContent = '已缓存 ✓';
+            retryBtn.disabled = true;
+          } else {
+            retryBtn.textContent = '重试补全';
+            retryBtn.addEventListener('click', () => retryPosterItem(item.id));
+          }
+          actWrap.append(retryBtn);
+        } else if (activeDiagKey === 'run:bio:28' && !isResolved) {
+          const enqBtn = document.createElement('button');
+          enqBtn.type = 'button';
+          enqBtn.className = 'diag-ghost-btn';
+          enqBtn.textContent = item.enqueued ? '已加入队列 ✓' : '加入自动队列';
+          enqBtn.disabled = Boolean(item.enqueued);
+          enqBtn.addEventListener('click', () => {
+            item.enqueued = true;
+            showToast(`已将「${item.title}」加入自动补简介队列`);
+            renderDiagRail({ preserveScroll: true });
+          });
+          actWrap.append(enqBtn);
+        }
+
+        const isRawOpen = openRawIds.has(rawKey);
+        const rawBtn = document.createElement('button');
+        rawBtn.type = 'button';
+        rawBtn.className = 'raw-toggle';
+        rawBtn.setAttribute('aria-expanded', String(isRawOpen));
+        rawBtn.textContent = isRawOpen ? '原始错误 ▾' : '原始错误 ▸';
+
+        const rawBox = document.createElement('div');
+        rawBox.className = 'diag-raw-box';
+        rawBox.hidden = !isRawOpen;
+        const pre = document.createElement('pre');
+        pre.className = 'diag-raw-code';
+        pre.textContent = item.raw || item.reason; // Strict textContent: zero XSS
+        const rawFoot = document.createElement('div');
+        rawFoot.className = 'diag-raw-foot';
+        const rawNote = document.createElement('span');
+        rawNote.className = 'diag-raw-note';
+        rawNote.textContent = '原始错误原文（敏感凭据已脱敏）';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'diag-ghost-btn';
+        copyBtn.textContent = '复制';
+        copyBtn.addEventListener('click', () => copyTextSafe(item.raw || item.reason, copyBtn));
+        rawFoot.append(rawNote, copyBtn);
+        rawBox.append(pre, rawFoot);
+
+        rawBtn.addEventListener('click', () => {
+          const willOpen = rawBox.hidden;
+          rawBox.hidden = !willOpen;
+          rawBtn.setAttribute('aria-expanded', String(willOpen));
+          rawBtn.textContent = willOpen ? '原始错误 ▾' : '原始错误 ▸';
+          if (willOpen) openRawIds.add(rawKey);
+          else openRawIds.delete(rawKey);
+        });
+
+        foot.append(actWrap, rawBtn);
+        li.append(top, reason, foot, rawBox);
+        return li;
+      }
+
+      /* =======================================================================
+         Poster Backfill Actions
+         ======================================================================= */
+      function retryPosterItem(workId) {
+        const item = state.posterFailures.find(x => x.id === workId);
+        if (!item || item.status !== 'failed') return;
+        item.status = 'queued';
+        showToast(`正在补全「${item.title}」作品海报…`);
+        if (activeDiagKey === 'poster') renderDiagRail({ preserveScroll: true });
+
+        scheduleTimer(`poster:${workId}`, () => {
+          item.status = 'resolved';
+          item.reason = '作品海报已下载并缓存';
+          showToast(`「${item.title}」作品海报补全成功`);
+          syncPosterCard();
+          renderReviewView();
+          if (activeDiagKey === 'poster') renderDiagRail({ preserveScroll: true });
+        }, 1200);
+      }
+
+      function retryAllPosters() {
+        const targets = state.posterFailures.filter(x => x.status === 'failed');
+        targets.forEach(t => retryPosterItem(t.id));
+      }
+
+      function syncPosterCard() {
+        const missing = state.posterFailures.filter(x => x.status === 'failed').length;
+        const cached = 315 - missing;
+        const sumEl = document.getElementById('enrichment-poster-summary');
+        const diagBtn = document.getElementById('btn-poster-diag');
+        if (missing === 0) {
+          sumEl.textContent = '已缓存 315 / 应有 315 · 全部作品海报已就绪';
+          diagBtn.hidden = true;
+        } else {
+          sumEl.textContent = `已缓存 ${cached} / 应有 315 · ${missing} 部作品缺海报`;
+          diagBtn.hidden = false;
+          diagBtn.textContent = `查看 (${missing})`;
+        }
+      }
+
+      /* =======================================================================
+         Dashboard Scan 3-State Switcher + Sidebar Sync
+         ======================================================================= */
+      function setScanDemo(mode) {
+        state.scanDemoMode = mode;
+        document.querySelectorAll('[data-scan-demo]').forEach(b => {
+          b.classList.toggle('active', b.dataset.scanDemo === mode);
+        });
+
+        const heading = document.getElementById('dash-scan-heading');
+        const meta = document.getElementById('dash-scan-meta');
+        const bar = document.getElementById('dash-scan-bar');
+        const fatal = document.getElementById('dash-scan-fatal');
+        const fatalText = document.getElementById('dash-scan-fatal-text');
+        const rawCode = document.getElementById('dash-s1-raw-code');
+        const dDisc = document.getElementById('dash-cnt-discovered');
+        const dProc = document.getElementById('dash-cnt-processed');
+        const dSkip = document.getElementById('dash-cnt-skipped');
+        const dMiss = document.getElementById('dash-cnt-missing');
+        const errBtn = document.getElementById('btn-scan-errors-current');
+
+        const sb = document.getElementById('sidebar-scan');
+        const sbTitle = document.getElementById('sidebar-scan-title');
+        const sbDetail = document.getElementById('sidebar-scan-detail');
+        const msb = document.getElementById('mobile-sidebar-scan');
+        const msbTitle = document.getElementById('mobile-scan-title');
+        const msbDetail = document.getElementById('mobile-scan-detail');
+
+        if (mode === 's1') {
+          heading.textContent = '扫描已中止 · 挂载保护触发';
+          meta.textContent = '增量扫描 #186 · 今天 15:18 – 15:18 · 耗时 1 秒';
+          bar.className = 'is-failed';
+          bar.style.width = '100%';
+          fatal.hidden = false;
+          fatalText.textContent = '挂载保护中止：音乐目录扫描到 0 个音频文件，而曲库当前有 17,420 个在线文件，疑似存储卷未挂载。已取消本次变更，未标记任何文件缺失。';
+          rawCode.textContent = 'scan aborted: music directory yielded 0 audio files while library has 17,420 available files (S1 mount protection)';
+          dDisc.textContent = '发现 0';
+          dProc.textContent = '已处理 0';
+          dSkip.textContent = '跳过 0';
+          dMiss.textContent = '丢失 0';
+          errBtn.hidden = true;
+
+          sb.dataset.scanState = 'failed';
+          sbTitle.textContent = '扫描中止 · 挂载保护';
+          sbDetail.textContent = '定位报错摘要';
+          msb.dataset.scanState = 'failed';
+          msbTitle.textContent = sbTitle.textContent;
+          msbDetail.textContent = sbDetail.textContent;
+        } else if (mode === 'healthy') {
+          heading.textContent = '扫描完成 · 全部正常';
+          meta.textContent = '增量扫描 #185 · 今天 15:10 – 15:10 · 耗时 2 秒';
+          bar.className = 'ok';
+          bar.style.width = '100%';
+          fatal.hidden = true;
+          dDisc.textContent = '发现 17,420';
+          dProc.textContent = '已处理 0';
+          dSkip.textContent = '跳过 17,420';
+          dMiss.textContent = '丢失 0';
+          errBtn.hidden = true;
+
+          sb.dataset.scanState = 'idle';
+          sbTitle.textContent = '曲库已就绪';
+          sbDetail.textContent = '';
+          msb.dataset.scanState = 'idle';
+          msbTitle.textContent = sbTitle.textContent;
+          msbDetail.textContent = '最近扫描无异常';
+        } else {
+          heading.textContent = '扫描完成 · 3 个文件读取失败';
+          meta.textContent = '增量扫描 #184 · 今天 15:02 – 15:02 · 耗时 12 秒';
+          bar.className = 'is-warn';
+          bar.style.width = '100%';
+          fatal.hidden = true;
+          dDisc.textContent = '发现 17,420';
+          dProc.textContent = '已处理 18';
+          dSkip.textContent = '跳过 17,399';
+          dMiss.textContent = '丢失 0';
+          errBtn.hidden = false;
+
+          sb.dataset.scanState = 'warn';
+          sbTitle.textContent = '扫描 · 3 项失败';
+          sbDetail.textContent = '查看失败文件';
+          msb.dataset.scanState = 'warn';
+          msbTitle.textContent = sbTitle.textContent;
+          msbDetail.textContent = sbDetail.textContent;
+        }
+
+        renderReviewView();
+      }
+
+      function focusS1Summary() {
+        const fatal = document.getElementById('dash-scan-fatal');
+        const card = document.getElementById('dash-scan-card');
+        if (!fatal || fatal.hidden) return;
+        card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        fatal.focus();
+        card.classList.add('scan-card-highlight');
+        setTimeout(() => card.classList.remove('scan-card-highlight'), 1800);
+        announce('已定位到控制台扫描挂载保护报错摘要');
+      }
+
+      function handleSidebarScanClick(triggerEl) {
+        closeMobileMoreSheet();
+        if (state.scanDemoMode === 's1') {
+          // Preserve S1 state — never revert to partial!
+          if (state.view !== 'dashboard') switchView('dashboard');
+          if (activeDiagKey) closeDiagRail({ restoreFocus: false });
+          focusS1Summary();
+          return;
+        }
+        if (state.scanDemoMode === 'partial') {
+          // Open scanner diagnostics rail directly from any page
+          openDiagRail('scan:184', triggerEl);
+          return;
+        }
+        switchView('dashboard');
+        showToast('最近一次扫描 #185 全部正常，历史记录默认收起');
+      }
+
+      /* =======================================================================
+         Review Hub (Ring 3 opens rail IN-PLACE + All Healthy Toggle)
+         ======================================================================= */
+      function renderReviewView() {
+        const ring3Section = document.getElementById('review-ring3-section');
+        const tasksSection = document.getElementById('review-tasks-section');
+        const healthyNote = document.getElementById('review-healthy-note');
+        const toggleBtn = document.getElementById('btn-toggle-all-healthy');
+        const list = document.getElementById('review-ops-list');
+        list.textContent = '';
+
+        toggleBtn.textContent = state.reviewAllHealthy ? '恢复异常提醒' : '模拟全部健康';
+
+        if (state.reviewAllHealthy) {
+          ring3Section.hidden = true;
+          tasksSection.hidden = true;
+          healthyNote.hidden = false;
+          return;
+        }
+
+        tasksSection.hidden = false;
+        healthyNote.hidden = true;
+
+        const ops = [];
+        const autoFailed = getFailedAutoItems(null);
+        if (autoFailed.length > 0) {
+          const bioCnt = getFailedAutoItems('bio').length;
+          const imgCnt = getFailedAutoItems('image').length;
+          const parts = [];
+          if (bioCnt > 0) parts.push(`补简介 ${bioCnt}`);
+          if (imgCnt > 0) parts.push(`补图 ${imgCnt}`);
+          ops.push({
+            tone: 'warning',
+            title: `自动补全失败 · ${autoFailed.length} 项`,
+            sub: `${parts.join(' · ')}（含「${autoFailed[0].title}」）`,
+            diagKey: autoFailed.length === 1 ? `auto:${autoFailed[0].kind}` : 'auto:all',
+            gotoView: 'matches'
+          });
+        }
+
+        if (state.scanDemoMode === 's1') {
+          ops.push({
+            tone: 'danger',
+            title: '曲库扫描 #186 · 挂载保护中止',
+            sub: '音乐目录返回 0 个音频文件，疑似存储卷未挂载',
+            diagKey: 'scan:186',
+            gotoView: 'dashboard',
+            keepS1: true
+          });
+        } else if (state.scanDemoMode === 'partial') {
+          ops.push({
+            tone: 'warning',
+            title: '曲库扫描 #184 · 3 个文件读取失败',
+            sub: '标签读取、音频探测或时长校验异常',
+            diagKey: 'scan:184',
+            gotoView: 'dashboard'
+          });
+        }
+
+        ops.push({
+          tone: 'warning',
+          title: 'Release Group 重建 · 135 个文件读取失败',
+          sub: '无法读取的文件已隔离，修复后增量扫描即可纳入',
+          diagKey: 'rg',
+          gotoView: 'dashboard'
+        });
+
+        ops.push({
+          tone: 'danger',
+          title: 'Bangumi 元数据增强 #68 · 已失败中止',
+          sub: '连续 5 次来源请求返回 HTTP 503',
+          diagKey: 'run:enrichment:68',
+          gotoView: 'enrichment'
+        });
+
+        const posterMissing = state.posterFailures.filter(x => x.status === 'failed').length;
+        if (posterMissing > 0) {
+          ops.push({
+            tone: 'warning',
+            title: `作品海报缺失 · ${posterMissing} 部`,
+            sub: '部分作品海报下载超时或遇限流，可随时重补',
+            diagKey: 'poster',
+            gotoView: 'enrichment'
+          });
+        }
+
+        if (ops.length === 0) {
+          ring3Section.hidden = true;
+          return;
+        }
+        ring3Section.hidden = false;
+        document.getElementById('ring3-count-note').textContent = `共 ${ops.length} 类提醒 · 全部健康时自动隐藏`;
+
+        ops.forEach(item => {
+          const row = document.createElement('div');
+          row.className = 'hub-ops-row';
+
+          const left = document.createElement('div');
+          left.className = 'hub-ops-left';
+          const dot = document.createElement('span');
+          dot.className = `sem-dot is-${item.tone}`;
+          dot.setAttribute('aria-hidden', 'true');
+          const copy = document.createElement('div');
+          copy.className = 'hub-ops-copy';
+          const title = document.createElement('span');
+          title.className = 'hub-ops-title';
+          title.textContent = item.title;
+          const sub = document.createElement('span');
+          sub.className = 'hub-ops-sub';
+          sub.textContent = item.sub;
+          copy.append(title, sub);
+          left.append(dot, copy);
+
+          const acts = document.createElement('div');
+          acts.className = 'hub-ops-actions';
+
+          // Primary action: open diagnostics rail RIGHT ON /admin/review (no page jump!)
+          const viewBtn = document.createElement('button');
+          viewBtn.type = 'button';
+          viewBtn.className = 'btn btn-compact btn-secondary';
+          viewBtn.textContent = '查看';
+          viewBtn.dataset.openDiag = item.diagKey;
+          viewBtn.addEventListener('click', (e) => openDiagRail(item.diagKey, e.currentTarget));
+
+          // Secondary action: navigate to destination page
+          const gotoBtn = document.createElement('button');
+          gotoBtn.type = 'button';
+          gotoBtn.className = 'btn-plain';
+          gotoBtn.textContent = '前往';
+          gotoBtn.addEventListener('click', () => {
+            switchView(item.gotoView);
+            if (item.keepS1) focusS1Summary();
+          });
+
+          acts.append(viewBtn, gotoBtn);
+          row.append(left, acts);
+          list.append(row);
+        });
+      }
+
+      /* =======================================================================
+         View & Subtab Navigation
+         ======================================================================= */
+      const VIEW_TITLES = {
+        matches: '艺术家与身份审核 · 032 Music Server',
+        enrichment: '元数据自动增强 · 032 Music Server',
+        dashboard: '控制台总览 · 032 Music Server',
+        review: '审核中心总览 · 032 Music Server'
+      };
+
+      function switchView(viewName) {
+        if (!VIEW_TITLES[viewName]) return;
+        state.view = viewName;
+        document.title = VIEW_TITLES[viewName];
+
+        // Mirror PJAX swap hygiene: close rail on page switch so stale content never leaks
+        if (activeDiagKey) {
+          closeDiagRail({ restoreFocus: false });
+        }
+        closeMobileMoreSheet();
+
+        document.querySelectorAll('[data-view-panel]').forEach(el => {
+          el.hidden = el.dataset.viewPanel !== viewName;
+        });
+        document.querySelectorAll('[data-view-switch]').forEach(btn => {
+          const isAct = btn.dataset.viewSwitch === viewName;
+          btn.classList.toggle('active', isAct);
+          if (isAct) btn.setAttribute('aria-current', 'page');
+          else btn.removeAttribute('aria-current');
+        });
+      }
+
+      function switchMatchSubtab(tab) {
+        state.matchSubtab = tab;
+        document.querySelectorAll('[data-match-pane]').forEach(p => {
+          p.hidden = p.dataset.matchPane !== tab;
+        });
+        document.querySelectorAll('.match-tab[data-match-subtab]').forEach(b => {
+          b.setAttribute('aria-selected', String(b.dataset.matchSubtab === tab));
+        });
+      }
+
+      function closeMobileMoreSheet() {
+        const sheet = document.getElementById('sidebar-more-sheet');
+        const btn = document.getElementById('mobile-more-btn');
+        if (sheet) sheet.hidden = true;
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      }
+
+      /* =======================================================================
+         Capture-Phase Esc Handling (mirrors shortcuts.js & np-more-menu)
+         ======================================================================= */
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+
+        // 1. Open popover menu
+        const openPop = document.querySelector('.popover-menu:not([hidden])');
+        if (openPop) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const owner = document.querySelector(`[aria-controls="${openPop.id}"]`);
+          openPop.hidden = true;
+          if (owner) {
+            owner.setAttribute('aria-expanded', 'false');
+            owner.focus();
+          }
+          return;
+        }
+
+        // 2. Mobile More Sheet
+        const moreSheet = document.getElementById('sidebar-more-sheet');
+        if (moreSheet && !moreSheet.hidden) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeMobileMoreSheet();
+          document.getElementById('mobile-more-btn')?.focus();
+          return;
+        }
+
+        // 3. Diagnostics Rail
+        if (activeDiagKey) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeDiagRail({ restoreFocus: true });
+          return;
+        }
+
+        // 4. Now-Playing Panel
+        if (isNowPlayingOpen()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setNowPlayingOpen(false);
+          document.getElementById('player-btn-queue')?.focus();
+        }
+      }, true);
+
+      /* =======================================================================
+         Global Event Delegation
+         ======================================================================= */
+      document.addEventListener('click', (e) => {
+        const t = e.target instanceof Element ? e.target : null;
+        if (!t) return;
+
+        if (!t.closest('.popover-menu') && !t.closest('[aria-haspopup="menu"]')) {
+          closeAllPopovers();
+        }
+        if (!t.closest('#sidebar-more-sheet') && !t.closest('#mobile-more-btn')) {
+          closeMobileMoreSheet();
+        }
+
+        const vs = t.closest('[data-view-switch]');
+        if (vs) {
+          switchView(vs.dataset.viewSwitch);
+          return;
+        }
+
+        const mt = t.closest('[data-match-subtab]');
+        if (mt) {
+          switchMatchSubtab(mt.dataset.matchSubtab);
+          return;
+        }
+
+        const presetBtn = t.closest('[data-matches-preset]');
+        if (presetBtn) {
+          applyMatchesPreset(presetBtn.dataset.matchesPreset);
+          return;
+        }
+
+        const scanDemo = t.closest('[data-scan-demo]');
+        if (scanDemo) {
+          setScanDemo(scanDemo.dataset.scanDemo);
+          return;
+        }
+
+        const openDiagBtn = t.closest('[data-open-diag]');
+        if (openDiagBtn) {
+          openDiagRail(openDiagBtn.dataset.openDiag, openDiagBtn);
+          return;
+        }
+
+        if (t.closest('#diag-rail-close')) {
+          closeDiagRail({ restoreFocus: true });
+          return;
+        }
+
+        if (t.closest('#sidebar-scan') || t.closest('#mobile-sidebar-scan')) {
+          handleSidebarScanClick(t.closest('button'));
+          return;
+        }
+
+        if (t.closest('#player-btn-queue')) {
+          if (isNowPlayingOpen() && document.getElementById('np-tab-queue').classList.contains('is-active')) {
+            setNowPlayingOpen(false);
+          } else {
+            setNowPlayingOpen(true, 'queue');
+          }
+          return;
+        }
+
+        if (t.closest('#player-btn-lyrics')) {
+          if (isNowPlayingOpen() && document.getElementById('np-tab-lyrics').classList.contains('is-active')) {
+            setNowPlayingOpen(false);
+          } else {
+            setNowPlayingOpen(true, 'lyrics');
+          }
+          return;
+        }
+
+        if (t.closest('#np-collapse')) {
+          setNowPlayingOpen(false);
+          document.getElementById('player-btn-queue')?.focus();
+          return;
+        }
+
+        const npTab = t.closest('[data-np-tab]');
+        if (npTab) {
+          switchNpTab(npTab.dataset.npTab);
+          return;
+        }
+
+        if (t.closest('#player-btn-play') || t.closest('#player-btn-play-mobile')) {
+          state.isPlaying = !state.isPlaying;
+          syncTrackUI();
+          return;
+        }
+
+        if (t.closest('#player-btn-prev')) {
+          state.currentTrackIdx = (state.currentTrackIdx - 1 + QUEUE_TRACKS.length) % QUEUE_TRACKS.length;
+          syncTrackUI();
+          renderQueue();
+          return;
+        }
+
+        if (t.closest('#player-btn-next')) {
+          state.currentTrackIdx = (state.currentTrackIdx + 1) % QUEUE_TRACKS.length;
+          syncTrackUI();
+          renderQueue();
+          return;
+        }
+
+        if (t.closest('#mobile-more-btn')) {
+          const sheet = document.getElementById('sidebar-more-sheet');
+          const btn = document.getElementById('mobile-more-btn');
+          const willOpen = sheet.hidden;
+          sheet.hidden = !willOpen;
+          btn.setAttribute('aria-expanded', String(willOpen));
+          return;
+        }
+
+        if (t.closest('#btn-toggle-all-healthy')) {
+          state.reviewAllHealthy = !state.reviewAllHealthy;
+          if (state.reviewAllHealthy && activeDiagKey) {
+            closeDiagRail({ restoreFocus: false });
+          }
+          renderReviewView();
+          announce(state.reviewAllHealthy ? '已切换为全部健康状态，运维提醒已隐藏' : '已恢复异常提醒演示');
+          return;
+        }
+
+        if (t.closest('[data-goto-matches-tasks]')) {
+          switchView('matches');
+          switchMatchSubtab('tasks');
+          return;
+        }
+
+        if (t.closest('#btn-poster-backfill')) {
+          retryAllPosters();
+          return;
+        }
+
+        if (t.closest('#btn-s1-raw-toggle')) {
+          const box = document.getElementById('dash-s1-raw-box');
+          const btn = document.getElementById('btn-s1-raw-toggle');
+          const willOpen = box.hidden;
+          box.hidden = !willOpen;
+          btn.setAttribute('aria-expanded', String(willOpen));
+          btn.textContent = willOpen ? '原始错误 ▾' : '原始错误 ▸';
+          return;
+        }
+
+        if (t.closest('#btn-s1-copy-raw')) {
+          copyTextSafe(document.getElementById('dash-s1-raw-code').textContent, t.closest('#btn-s1-copy-raw'));
+          return;
+        }
+
+        if (t.closest('[data-toggle-theme]')) {
+          const root = document.documentElement;
+          const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+          root.setAttribute('data-theme', next);
+          document.querySelectorAll('[data-theme-icon]').forEach(u => {
+            u.setAttribute('href', next === 'dark' ? '#icon-sun' : '#icon-moon');
+          });
+          announce(next === 'dark' ? '已切换为深色主题' : '已切换为浅色主题');
+          return;
+        }
+
+        if (t.closest('[data-reset-demo]')) {
+          clearAllTimers();
+          if (activeDiagKey) closeDiagRail({ restoreFocus: false });
+          setNowPlayingOpen(false);
+          state = buildInitialState();
+          diagVisibleLimit = {};
+          openRawIds = new Set();
+          diagConfirmPending = false;
+          switchView('matches');
+          switchMatchSubtab('identity');
+          applyMatchesPreset('single');
+          setScanDemo('partial');
+          syncPosterCard();
+          syncTrackUI();
+          renderQueue();
+          renderReviewView();
+          document.getElementById('dash-scan-history').open = false;
+          document.getElementById('dash-s1-raw-box').hidden = true;
+          document.getElementById('btn-s1-raw-toggle').textContent = '原始错误 ▸';
+          document.getElementById('btn-s1-raw-toggle').setAttribute('aria-expanded', 'false');
+          showToast('已重置全部演示状态');
+          return;
+        }
+
+        const toastBtn = t.closest('[data-demo-toast]');
+        if (toastBtn) {
+          showToast(toastBtn.dataset.demoToast);
+        }
+      });
+
+      // Initialize cleanly (all drawers & history collapsed by default)
+      function init() {
+        syncTrackUI();
+        renderQueue();
+        applyMatchesPreset('single');
+        setScanDemo('partial');
+        syncPosterCard();
+        renderReviewView();
+        requestAnimationFrame(() => {
+          document.body.classList.add('np-animated');
+        });
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>

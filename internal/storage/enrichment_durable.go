@@ -30,6 +30,8 @@ type DurableEnrichmentRun struct {
 	PauseReason, WaitSource, WaitingUntil string
 	WaitTotalMS, BudgetBaselineMS         int64
 	AutoResumeCount                       int
+	RecordedFailedCount                   int
+	DetailAvailable                       bool
 }
 
 // MaxEnrichmentAutoResumeRounds caps automatic rate-limit recovery per run.
@@ -208,6 +210,12 @@ func (s *Store) ClaimEnrichmentItem(ctx context.Context, runID, epoch int64, sta
 // CompleteEnrichmentItemTx is the seam for committing SQLite side effects and
 // durable outcomes together. It does not make remote HTTP exactly-once.
 func CompleteEnrichmentItemTx(ctx context.Context, tx *sql.Tx, c EnrichmentCheckpoint, outcome string) error {
+	return CompleteEnrichmentItemTxWithError(ctx, tx, c, outcome, "")
+}
+
+// CompleteEnrichmentItemTxWithError atomically records a durable enrichment
+// item's terminal outcome together with sanitized error text and updated_at.
+func CompleteEnrichmentItemTxWithError(ctx context.Context, tx *sql.Tx, c EnrichmentCheckpoint, outcome, errText string) error {
 	if err := enrichmentWriteLock(ctx, tx); err != nil {
 		return err
 	}
@@ -234,7 +242,8 @@ func CompleteEnrichmentItemTx(ctx context.Context, tx *sql.Tx, c EnrichmentCheck
 	if err := requireEnrichmentCheckpoint(ctx, tx, c); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE enrichment_run_items SET status='completed',outcome=? WHERE id=? AND status<>'completed'`, outcome, c.ItemID)
+	errText = SanitizeAndTruncateError(errText, DefaultDiagnosticErrorMaxRunes)
+	res, err := tx.ExecContext(ctx, `UPDATE enrichment_run_items SET status='completed',outcome=?,error=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status<>'completed'`, outcome, errText, c.ItemID)
 	if err != nil {
 		return err
 	}
@@ -247,6 +256,9 @@ func CompleteEnrichmentItemTx(ctx context.Context, tx *sql.Tx, c EnrichmentCheck
 	return err
 }
 func (s *Store) CompleteEnrichmentItem(ctx context.Context, c EnrichmentCheckpoint, outcome string) error {
+	return s.CompleteEnrichmentItemWithError(ctx, c, outcome, "")
+}
+func (s *Store) CompleteEnrichmentItemWithError(ctx context.Context, c EnrichmentCheckpoint, outcome, errText string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -255,7 +267,7 @@ func (s *Store) CompleteEnrichmentItem(ctx context.Context, c EnrichmentCheckpoi
 	if err = enrichmentWriteLock(ctx, tx); err != nil {
 		return err
 	}
-	if err = CompleteEnrichmentItemTx(ctx, tx, c, outcome); err != nil {
+	if err = CompleteEnrichmentItemTxWithError(ctx, tx, c, outcome, errText); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -267,21 +279,39 @@ func (s *Store) DurableEnrichmentRun(ctx context.Context, id int64) (DurableEnri
 		return r, err
 	}
 	r.EnrichmentRun = base
-	err = s.db.QueryRowContext(ctx, `SELECT durable_version,epoch,pause_reason,wait_source,COALESCE(waiting_until,''),wait_total_ms,budget_baseline_ms,auto_resume_count FROM enrichment_runs WHERE id=?`, id).Scan(&r.Version, &r.Epoch, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount)
-	return r, err
+	r.ErrorMessage = SanitizeAndTruncateError(r.ErrorMessage, DefaultDiagnosticErrorMaxRunes)
+	err = s.db.QueryRowContext(ctx, `SELECT durable_version,epoch,pause_reason,wait_source,COALESCE(waiting_until,''),wait_total_ms,budget_baseline_ms,auto_resume_count,(SELECT count(*) FROM enrichment_run_items i WHERE i.run_id=enrichment_runs.id AND i.outcome='failed') FROM enrichment_runs WHERE id=?`, id).Scan(&r.Version, &r.Epoch, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount, &r.RecordedFailedCount)
+	if err != nil {
+		return r, err
+	}
+	r.DetailAvailable = r.Failed == 0 || r.RecordedFailedCount > 0
+	return r, nil
 }
 func (s *Store) TransitionEnrichmentRun(ctx context.Context, id int64, action, reason string) error {
-	return s.transitionEnrichmentRun(ctx, id, 0, action, reason)
+	return s.transitionEnrichmentRun(ctx, id, 0, action, reason, "")
+}
+
+// TransitionEnrichmentRunWithError transitions a durable enrichment run and
+// persists a sanitized error_message when provided.
+func (s *Store) TransitionEnrichmentRunWithError(ctx context.Context, id int64, action, reason, errMessage string) error {
+	return s.transitionEnrichmentRun(ctx, id, 0, action, reason, errMessage)
 }
 
 // TransitionEnrichmentWorker rejects a stale worker before any state change.
 func (s *Store) TransitionEnrichmentWorker(ctx context.Context, id, epoch int64, action, reason string) error {
+	return s.TransitionEnrichmentWorkerWithError(ctx, id, epoch, action, reason, "")
+}
+
+// TransitionEnrichmentWorkerWithError rejects a stale worker before any state
+// change and persists a sanitized error_message on failure, error pause, or
+// completion with partial errors.
+func (s *Store) TransitionEnrichmentWorkerWithError(ctx context.Context, id, epoch int64, action, reason, errMessage string) error {
 	if action != "complete" && action != "pause" && action != "fail" {
 		return ErrEnrichmentRunState
 	}
-	return s.transitionEnrichmentRun(ctx, id, epoch, action, reason)
+	return s.transitionEnrichmentRun(ctx, id, epoch, action, reason, errMessage)
 }
-func (s *Store) transitionEnrichmentRun(ctx context.Context, id, epoch int64, action, reason string) error {
+func (s *Store) transitionEnrichmentRun(ctx context.Context, id, epoch int64, action, reason, errMessage string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -299,6 +329,7 @@ func (s *Store) transitionEnrichmentRun(ctx context.Context, id, epoch int64, ac
 	if err = tx.QueryRowContext(ctx, `SELECT status FROM enrichment_runs WHERE id=? AND durable_version=1`, id).Scan(&status); err != nil {
 		return err
 	}
+	sanitizedErr := SanitizeAndTruncateError(errMessage, DefaultDiagnosticErrorMaxRunes)
 	next := ""
 	switch action {
 	case "resume":
@@ -315,19 +346,19 @@ func (s *Store) transitionEnrichmentRun(ctx context.Context, id, epoch int64, ac
 		if _, err = tx.ExecContext(ctx, `UPDATE enrichment_run_items SET status='pending',claim_token=claim_token+1,rate_limit_count=0 WHERE run_id=? AND status<>'completed'`, id); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE enrichment_runs SET status='running',epoch=epoch+1,pause_reason='',budget_baseline_ms=wait_total_ms WHERE id=?`, id)
+		_, err = tx.ExecContext(ctx, `UPDATE enrichment_runs SET status='running',epoch=epoch+1,pause_reason='',error_message=NULL,budget_baseline_ms=wait_total_ms WHERE id=?`, id)
 	case "auto_resume":
 		// Automatic recovery re-validates the persisted state instead of
 		// trusting the scheduler: a user pause/cancel that landed first wins.
 		if status != "paused" {
 			return ErrEnrichmentRunState
 		}
-		var reason, waiting string
+		var pauseReason, waiting string
 		var autoCount int
-		if err = tx.QueryRowContext(ctx, `SELECT pause_reason,COALESCE(waiting_until,''),auto_resume_count FROM enrichment_runs WHERE id=?`, id).Scan(&reason, &waiting, &autoCount); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT pause_reason,COALESCE(waiting_until,''),auto_resume_count FROM enrichment_runs WHERE id=?`, id).Scan(&pauseReason, &waiting, &autoCount); err != nil {
 			return err
 		}
-		eligible := DurableEnrichmentRun{EnrichmentRun: EnrichmentRun{Status: status}, PauseReason: reason, WaitingUntil: waiting, AutoResumeCount: autoCount}
+		eligible := DurableEnrichmentRun{EnrichmentRun: EnrichmentRun{Status: status}, PauseReason: pauseReason, WaitingUntil: waiting, AutoResumeCount: autoCount}
 		if !EnrichmentRunAutoResumeEligible(eligible) {
 			return ErrEnrichmentRunState
 		}
@@ -341,7 +372,7 @@ func (s *Store) transitionEnrichmentRun(ctx context.Context, id, epoch int64, ac
 		if _, err = tx.ExecContext(ctx, `UPDATE enrichment_run_items SET status='pending',claim_token=claim_token+1,rate_limit_count=0 WHERE run_id=? AND status<>'completed'`, id); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE enrichment_runs SET status='running',epoch=epoch+1,pause_reason='',budget_baseline_ms=wait_total_ms,auto_resume_count=auto_resume_count+1 WHERE id=?`, id)
+		_, err = tx.ExecContext(ctx, `UPDATE enrichment_runs SET status='running',epoch=epoch+1,pause_reason='',error_message=NULL,budget_baseline_ms=wait_total_ms,auto_resume_count=auto_resume_count+1 WHERE id=?`, id)
 	case "pause", "cancel", "fail":
 		if status != "running" && !(action == "cancel" && status == "paused") {
 			return ErrEnrichmentRunState
@@ -352,8 +383,11 @@ func (s *Store) transitionEnrichmentRun(ctx context.Context, id, epoch int64, ac
 		}
 		if action == "fail" {
 			next = "failed"
+			if sanitizedErr == "" {
+				sanitizedErr = SanitizeAndTruncateError(reason, DefaultDiagnosticErrorMaxRunes)
+			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE enrichment_runs SET status=?,pause_reason=?,error_message=CASE WHEN ?='failed' THEN ? ELSE error_message END,finished_at=CASE WHEN ? IN ('failed','cancelled') THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END WHERE id=?`, next, reason, next, reason, next, id)
+		_, err = tx.ExecContext(ctx, `UPDATE enrichment_runs SET status=?,pause_reason=?,error_message=CASE WHEN ?<>'' THEN ? ELSE error_message END,finished_at=CASE WHEN ? IN ('failed','cancelled') THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END WHERE id=?`, next, reason, sanitizedErr, sanitizedErr, next, id)
 	case "complete":
 		if status != "running" {
 			return ErrEnrichmentRunState
@@ -371,7 +405,10 @@ func (s *Store) transitionEnrichmentRun(ctx context.Context, id, epoch int64, ac
 		if pending > 0 {
 			return ErrEnrichmentRunState
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE enrichment_runs SET status='completed',error_message=NULLIF(?,''),finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),waiting_until=NULL,wait_source='' WHERE id=?`, reason, id)
+		if sanitizedErr == "" {
+			sanitizedErr = SanitizeAndTruncateError(reason, DefaultDiagnosticErrorMaxRunes)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE enrichment_runs SET status='completed',error_message=NULLIF(?,''),finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),waiting_until=NULL,wait_source='' WHERE id=?`, sanitizedErr, id)
 	default:
 		return ErrEnrichmentRunState
 	}
@@ -683,4 +720,206 @@ func (s *Store) CountEnrichmentRuns(ctx context.Context) (int, error) {
 	var count int
 	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM enrichment_runs`).Scan(&count)
 	return count, err
+}
+
+// ListDurableEnrichmentRuns returns paginated Bangumi enrichment run history
+// ordered newest first, enriched with RecordedFailedCount, DetailAvailable,
+// sanitized ErrorMessage, and full timestamps.
+func (s *Store) ListDurableEnrichmentRuns(ctx context.Context, limit, offset int) ([]DurableEnrichmentRun, int, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	total, err := s.CountEnrichmentRuns(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+enrichmentRunColumns+`,
+			durable_version,epoch,pause_reason,wait_source,COALESCE(waiting_until,''),wait_total_ms,budget_baseline_ms,auto_resume_count,
+			(SELECT count(*) FROM enrichment_run_items i WHERE i.run_id=enrichment_runs.id AND i.outcome='failed')
+		FROM enrichment_runs
+		ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	runs := make([]DurableEnrichmentRun, 0, limit)
+	for rows.Next() {
+		var r DurableEnrichmentRun
+		var target sql.NullInt64
+		var force int
+		if scanErr := rows.Scan(
+			&r.ID, &r.Status, &r.Scope, &target, &force, &r.Total, &r.Processed, &r.Succeeded, &r.Skipped, &r.Review, &r.Failed,
+			&r.Current, &r.ErrorMessage, &r.Stage, &r.StageAlbums, &r.StageTracks, &r.StageWorks,
+			&r.CreatedAt, &r.StartedAt, &r.UpdatedAt, &r.FinishedAt,
+			&r.Version, &r.Epoch, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount,
+			&r.RecordedFailedCount,
+		); scanErr != nil {
+			return nil, 0, scanErr
+		}
+		r.TargetID, r.Force = target.Int64, force != 0
+		r.ErrorMessage = SanitizeAndTruncateError(r.ErrorMessage, DefaultDiagnosticErrorMaxRunes)
+		r.DetailAvailable = r.Failed == 0 || r.RecordedFailedCount > 0
+		runs = append(runs, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return runs, total, nil
+}
+
+// ListEnrichmentRunFailedItems returns a paginated failure diagnostic slice for
+// a single Bangumi enrichment run, including pre-migration detail availability,
+// full-run reason summary, entity kind/title/parent metadata, and live resolved
+// state per stage (albums/tracks/works/series).
+func (s *Store) ListEnrichmentRunFailedItems(ctx context.Context, runID int64, limit, offset int) (RunFailedItemPage, error) {
+	limit, offset = clampDiagnosticPage(limit, offset, 20)
+	var page RunFailedItemPage
+	page.RunID = runID
+	page.Limit = limit
+	page.Offset = offset
+	page.Items = []RunFailedItem{}
+	page.ReasonSummary = []DiagnosticReasonCount{}
+
+	if err := s.db.QueryRowContext(ctx, `SELECT status, failed, COALESCE(error_message,'') FROM enrichment_runs WHERE id=?`, runID).Scan(&page.RunStatus, &page.RunFailedCount, &page.RunErrorMessage); err != nil {
+		return RunFailedItemPage{}, err
+	}
+	page.RunErrorMessage = SanitizeAndTruncateError(page.RunErrorMessage, DefaultDiagnosticErrorMaxRunes)
+
+	errRows, err := s.db.QueryContext(ctx, `SELECT error FROM enrichment_run_items WHERE run_id=? AND outcome='failed' ORDER BY id ASC`, runID)
+	if err != nil {
+		return RunFailedItemPage{}, err
+	}
+	var allErrors []string
+	for errRows.Next() {
+		var raw string
+		if scanErr := errRows.Scan(&raw); scanErr != nil {
+			errRows.Close()
+			return RunFailedItemPage{}, scanErr
+		}
+		allErrors = append(allErrors, SanitizeAndTruncateError(raw, DefaultDiagnosticErrorMaxRunes))
+	}
+	if err := errRows.Err(); err != nil {
+		errRows.Close()
+		return RunFailedItemPage{}, err
+	}
+	errRows.Close()
+
+	page.RecordedTotal = len(allErrors)
+	page.Total = page.RecordedTotal
+	page.DetailAvailable = page.RunFailedCount == 0 || page.RecordedTotal > 0
+	page.ReasonSummary = SummarizeDiagnosticReasons(allErrors)
+	if page.RecordedTotal == 0 || offset >= page.RecordedTotal {
+		return page, nil
+	}
+
+	rows, err := s.db.QueryContext(ctx, `SELECT
+			i.id,
+			i.run_id,
+			i.stage,
+			i.object_id,
+			CASE i.stage
+				WHEN 'tracks' THEN COALESCE(tr.album_id, CASE WHEN json_valid(i.parameters_json) THEN COALESCE(CAST(json_extract(i.parameters_json, '$.Track.AlbumID') AS INTEGER), 0) ELSE 0 END, 0)
+				ELSE 0
+			END,
+			CASE i.stage
+				WHEN 'albums' THEN COALESCE(NULLIF(al.title, ''), CASE WHEN json_valid(i.parameters_json) THEN COALESCE(json_extract(i.parameters_json, '$.Album.Title'), '') ELSE '' END, '')
+				WHEN 'tracks' THEN COALESCE(NULLIF(tr.title, ''), CASE WHEN json_valid(i.parameters_json) THEN COALESCE(json_extract(i.parameters_json, '$.Track.Title'), '') ELSE '' END, '')
+				WHEN 'works' THEN COALESCE(NULLIF(w.title, ''), CASE WHEN json_valid(i.parameters_json) THEN COALESCE(json_extract(i.parameters_json, '$.Work.Title'), '') ELSE '' END, '')
+				WHEN 'series' THEN '作品系列归组'
+				ELSE ''
+			END,
+			CASE i.stage
+				WHEN 'tracks' THEN COALESCE(NULLIF(tal.title, ''), CASE WHEN json_valid(i.parameters_json) THEN COALESCE(json_extract(i.parameters_json, '$.Track.AlbumTitle'), '') ELSE '' END, '')
+				ELSE ''
+			END,
+			COALESCE(i.outcome, 'failed'),
+			i.error,
+			i.updated_at,
+			CASE i.stage
+				WHEN 'albums' THEN CASE WHEN al.id IS NULL
+					OR EXISTS(SELECT 1 FROM album_works aw WHERE aw.album_id=al.id)
+					OR EXISTS(SELECT 1 FROM album_external_profiles aep WHERE aep.album_id=al.id)
+					THEN 1 ELSE 0 END
+				WHEN 'tracks' THEN CASE WHEN tr.id IS NULL
+					OR EXISTS(SELECT 1 FROM work_tracks wt WHERE wt.track_id=tr.id)
+					OR EXISTS(SELECT 1 FROM album_works aw WHERE aw.album_id=tr.album_id)
+					THEN 1 ELSE 0 END
+				WHEN 'works' THEN CASE
+					WHEN w.id IS NULL THEN 1
+					WHEN json_valid(i.parameters_json) AND COALESCE(json_extract(i.parameters_json, '$.Work.BangumiExternalID'), '') <> '' THEN
+						CASE WHEN (
+								COALESCE(json_extract(i.parameters_json, '$.Work.Type'), '') <> ''
+								AND w.type <> json_extract(i.parameters_json, '$.Work.Type')
+							)
+							OR EXISTS(
+								SELECT 1 FROM work_external_profiles wep
+								WHERE wep.work_id=w.id AND wep.source='bangumi'
+								  AND (
+									(i.updated_at <> '' AND wep.fetched_at > i.updated_at)
+									OR (
+										COALESCE(json_extract(i.parameters_json, '$.Work.BangumiProfileType'), '') <> ''
+										AND COALESCE(wep.type, '') <> json_extract(i.parameters_json, '$.Work.BangumiProfileType')
+									)
+									OR (
+										json_type(i.parameters_json, '$.Work.BangumiRaw') = 'object'
+										AND json_valid(wep.raw_json)
+										AND json(wep.raw_json) <> json(json_extract(i.parameters_json, '$.Work.BangumiRaw'))
+									)
+								  )
+							)
+						THEN 1 ELSE 0 END
+					ELSE
+						CASE WHEN EXISTS(SELECT 1 FROM work_external_profiles wep WHERE wep.work_id=w.id AND wep.source='bangumi')
+							OR COALESCE(w.external_id, '') <> ''
+						THEN 1 ELSE 0 END
+				END
+				ELSE 0
+			END
+		FROM enrichment_run_items i
+		LEFT JOIN albums al ON i.stage='albums' AND al.id=i.object_id
+		LEFT JOIN tracks tr ON i.stage='tracks' AND tr.id=i.object_id
+		LEFT JOIN albums tal ON i.stage='tracks' AND tal.id=tr.album_id
+		LEFT JOIN works w ON i.stage='works' AND w.id=i.object_id
+		WHERE i.run_id=? AND i.outcome='failed'
+		ORDER BY i.id ASC
+		LIMIT ? OFFSET ?`, runID, limit, offset)
+	if err != nil {
+		return RunFailedItemPage{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item RunFailedItem
+		var resolved int
+		if scanErr := rows.Scan(
+			&item.ID, &item.RunID, &item.Stage, &item.EntityID, &item.ParentID,
+			&item.Title, &item.Subtitle, &item.Outcome, &item.Error, &item.UpdatedAt, &resolved,
+		); scanErr != nil {
+			return RunFailedItemPage{}, scanErr
+		}
+		switch item.Stage {
+		case "albums":
+			item.EntityKind = "album"
+		case "tracks":
+			item.EntityKind = "track"
+		case "works":
+			item.EntityKind = "work"
+		case "series":
+			item.EntityKind = "series"
+		default:
+			item.EntityKind = item.Stage
+		}
+		item.Resolved = resolved != 0
+		item.Error = SanitizeAndTruncateError(item.Error, DefaultDiagnosticErrorMaxRunes)
+		page.Items = append(page.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return RunFailedItemPage{}, err
+	}
+	return page, nil
 }

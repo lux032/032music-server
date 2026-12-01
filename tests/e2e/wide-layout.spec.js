@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const SHOTS = path.join(os.tmpdir(), 'wide-layout-screenshots');
-test.use({ baseURL: 'http://127.0.0.1:45441' });
+test.use({ baseURL: process.env.E2E_BATCH3_URL || 'http://127.0.0.1:45441' });
 test.beforeEach(async ({ page }) => {
   await page.goto('/admin/login');
   await page.getByLabel('用户名').fill('admin');

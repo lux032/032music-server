@@ -1005,7 +1005,7 @@ func TestArtistImageAutoIngestSettingsConfirmAndE2EHTTP(t *testing.T) {
 		t.Fatalf("GET artist-image settings = %d %s", getStRec.Code, getStRec.Body.String())
 	}
 	pageBody := adminGetBody(t, handler, cookie, "/admin/matches")
-	for _, want := range []string{`name="auto_ingest_ai_enabled"`, `data-auto-image-queue-banner`} {
+	for _, want := range []string{`name="auto_ingest_ai_enabled"`, `data-auto-queue-strip`} {
 		if !strings.Contains(pageBody, want) {
 			t.Fatalf("/admin/matches missing %q", want)
 		}

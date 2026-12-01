@@ -112,8 +112,13 @@ func (m *Manager) phaseRuntimeFailure(runID, epoch int64, err error) {
 		m.logger.Debug("durable enrichment worker stopped", "runId", runID, "error", err)
 		return
 	}
-	m.logger.Error("durable enrichment failure", "runId", runID, "error", err)
-	if e := m.store.TransitionEnrichmentWorker(context.Background(), runID, epoch, "pause", "storage_or_runtime_error"); e != nil && !errors.Is(e, storage.ErrEnrichmentRunState) {
+	sanitized := RedactSourceError(err)
+	errMsg := ""
+	if sanitized != nil {
+		errMsg = storage.SanitizeAndTruncateError(sanitized.Error(), storage.DefaultDiagnosticErrorMaxRunes)
+	}
+	m.logger.Error("durable enrichment failure", "runId", runID, "error", sanitized)
+	if e := m.store.TransitionEnrichmentWorkerWithError(context.Background(), runID, epoch, "pause", "storage_or_runtime_error", errMsg); e != nil && !errors.Is(e, storage.ErrEnrichmentRunState) {
 		m.logger.Error("pause enrichment failure", "error", e)
 	}
 }
@@ -303,6 +308,7 @@ func (m *Manager) executeDurablePhase(ctx context.Context, run storage.DurableEn
 					}
 					continue
 				}
+				itemErrText := ""
 				if e != nil {
 					if isArtistPersistenceError(e) || errors.Is(e, storage.ErrEnrichmentRunState) {
 						m.phaseRuntimeFailure(run.ID, run.Epoch, e)
@@ -310,20 +316,26 @@ func (m *Manager) executeDurablePhase(ctx context.Context, run storage.DurableEn
 					}
 					outcome = "failed"
 					failures++
-					lastFailure = e.Error()
-					m.logger.Warn("enrichment item failed", "error", e)
+					sanitized := RedactSourceError(e)
+					itemErrText = storage.SanitizeAndTruncateError(sanitized.Error(), storage.DefaultDiagnosticErrorMaxRunes)
+					lastFailure = itemErrText
+					m.logger.Warn("enrichment item failed", "error", sanitized)
 				} else {
 					failures = 0
 					if outcome != "review" && outcome != "skipped" {
 						outcome = "matched"
 					}
 				}
-				if e = m.store.CompleteEnrichmentItem(ctx, c, outcome); e != nil {
+				if e = m.store.CompleteEnrichmentItemWithError(ctx, c, outcome, itemErrText); e != nil {
 					m.phaseRuntimeFailure(run.ID, run.Epoch, e)
 					return false
 				}
 				if failures >= maxConsecutiveFailures {
-					if e = m.store.TransitionEnrichmentWorker(ctx, run.ID, run.Epoch, "fail", "连续五次来源失败，任务已结束"); e != nil {
+					abortMsg := "连续五次来源失败，任务已结束"
+					if lastFailure != "" {
+						abortMsg = storage.SanitizeAndTruncateError(abortMsg+"："+lastFailure, storage.DefaultDiagnosticErrorMaxRunes)
+					}
+					if e = m.store.TransitionEnrichmentWorkerWithError(ctx, run.ID, run.Epoch, "fail", "consecutive_failures", abortMsg); e != nil {
 						m.phaseRuntimeFailure(run.ID, run.Epoch, e)
 					} else {
 						m.phaseMu.Lock()
@@ -338,7 +350,7 @@ func (m *Manager) executeDurablePhase(ctx context.Context, run storage.DurableEn
 	}
 	// A completed run keeps the last ordinary failure visible (legacy parity):
 	// users can tell partial failures apart from a clean pass after recovery.
-	if err := m.store.TransitionEnrichmentWorker(ctx, run.ID, run.Epoch, "complete", lastFailure); err != nil {
+	if err := m.store.TransitionEnrichmentWorkerWithError(ctx, run.ID, run.Epoch, "complete", "", lastFailure); err != nil {
 		m.phaseRuntimeFailure(run.ID, run.Epoch, err)
 		return false
 	}

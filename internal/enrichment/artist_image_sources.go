@@ -520,7 +520,7 @@ func (m *Manager) fanartArtistImage(ctx context.Context, mbid, apiKey string) (s
 	endpoint := "https://webservice.fanart.tv/v3/music/" + url.PathEscape(mbid) + "?api_key=" + url.QueryEscape(apiKey)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", err
+		return "", RedactSourceError(err)
 	}
 	req.Header.Set("User-Agent", m.metadataUserAgent(ctx))
 	var resp struct {
@@ -530,10 +530,11 @@ func (m *Manager) fanartArtistImage(ctx context.Context, mbid, apiKey string) (s
 		} `json:"artistthumb"`
 	}
 	if err = m.doSourceJSON(m.client, req, "fanart", &resp); err != nil {
+		err = RedactSourceError(err)
 		if asRateLimited(err) != nil {
 			return "", err
 		}
-		return "", errors.New("fanart lookup failed")
+		return "", fmt.Errorf("fanart lookup failed: %w", err)
 	}
 	if len(resp.ArtistThumb) == 0 {
 		return "", nil

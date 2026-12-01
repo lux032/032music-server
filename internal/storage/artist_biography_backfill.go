@@ -53,6 +53,10 @@ type ArtistBiographyBackfillRun struct {
 	PauseReason, WaitSource, WaitingUntil string
 	WaitTotalMS, BudgetBaselineMS         int64
 	AutoResumeCount                       int
+	CreatedAt                             string
+	FinishedAt                            string
+	RecordedFailedCount                   int
+	DetailAvailable                       bool
 }
 
 // ArtistBiographyScopeCounts holds mutually exclusive biography coverage counts
@@ -806,9 +810,7 @@ func (s *Store) CompleteArtistBiographyBackfillItem(ctx context.Context, c Artis
 	if err = requireArtistBiographyBackfillCheckpoint(ctx, tx, &c, artistID); err != nil {
 		return err
 	}
-	if len(errText) > 500 {
-		errText = errText[:500]
-	}
+	errText = SanitizeAndTruncateError(errText, DefaultDiagnosticErrorMaxRunes)
 	res, err := tx.ExecContext(ctx, `UPDATE artist_biography_backfill_items SET status='completed',outcome=?,error=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status<>'completed'`, outcome, errText, c.ItemID)
 	if err != nil {
 		return err
@@ -825,6 +827,13 @@ func (s *Store) CompleteArtistBiographyBackfillItem(ctx context.Context, c Artis
 }
 
 func (s *Store) TransitionArtistBiographyBackfillRun(ctx context.Context, id int64, action, reason string) error {
+	return s.TransitionArtistBiographyBackfillRunWithError(ctx, id, action, reason, "")
+}
+
+// TransitionArtistBiographyBackfillRunWithError transitions a biography
+// backfill run and persists a sanitized error_message on failure or
+// storage/runtime error pause.
+func (s *Store) TransitionArtistBiographyBackfillRunWithError(ctx context.Context, id int64, action, reason, errMessage string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -837,6 +846,7 @@ func (s *Store) TransitionArtistBiographyBackfillRun(ctx context.Context, id int
 	if err = tx.QueryRowContext(ctx, `SELECT status FROM artist_biography_backfill_runs WHERE id=?`, id).Scan(&status); err != nil {
 		return err
 	}
+	sanitizedErr := SanitizeAndTruncateError(errMessage, DefaultDiagnosticErrorMaxRunes)
 	switch action {
 	case "resume":
 		if status != "paused" {
@@ -852,7 +862,7 @@ func (s *Store) TransitionArtistBiographyBackfillRun(ctx context.Context, id int
 		if _, err = tx.ExecContext(ctx, `UPDATE artist_biography_backfill_items SET status='pending',rate_limit_count=0,claim_token=claim_token+1 WHERE run_id=? AND status<>'completed'`, id); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE artist_biography_backfill_runs SET status='running',pause_reason='',budget_baseline_ms=wait_total_ms WHERE id=?`, id)
+		_, err = tx.ExecContext(ctx, `UPDATE artist_biography_backfill_runs SET status='running',pause_reason='',error_message=NULL,budget_baseline_ms=wait_total_ms WHERE id=?`, id)
 	case "auto_resume":
 		// 自动恢复重新校验持久化状态：先落地的人工暂停/停止优先。
 		if status != "paused" {
@@ -877,7 +887,7 @@ func (s *Store) TransitionArtistBiographyBackfillRun(ctx context.Context, id int
 		if _, err = tx.ExecContext(ctx, `UPDATE artist_biography_backfill_items SET status='pending',rate_limit_count=0,claim_token=claim_token+1 WHERE run_id=? AND status<>'completed'`, id); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE artist_biography_backfill_runs SET status='running',pause_reason='',budget_baseline_ms=wait_total_ms,auto_resume_count=auto_resume_count+1 WHERE id=?`, id)
+		_, err = tx.ExecContext(ctx, `UPDATE artist_biography_backfill_runs SET status='running',pause_reason='',error_message=NULL,budget_baseline_ms=wait_total_ms,auto_resume_count=auto_resume_count+1 WHERE id=?`, id)
 	case "pause", "cancel", "fail":
 		if status != "running" && !(action == "cancel" && status == "paused") {
 			return ErrArtistBiographyBackfillState
@@ -885,11 +895,14 @@ func (s *Store) TransitionArtistBiographyBackfillRun(ctx context.Context, id int
 		next := "paused"
 		if action == "fail" {
 			next = "failed"
+			if sanitizedErr == "" {
+				sanitizedErr = SanitizeAndTruncateError(reason, DefaultDiagnosticErrorMaxRunes)
+			}
 		}
 		if action == "cancel" {
 			next = "cancelled"
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE artist_biography_backfill_runs SET status=?,pause_reason=?,finished_at=CASE WHEN ? IN ('cancelled','failed') THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END WHERE id=?`, next, reason, next, id)
+		_, err = tx.ExecContext(ctx, `UPDATE artist_biography_backfill_runs SET status=?,pause_reason=?,error_message=CASE WHEN ?<>'' THEN ? ELSE error_message END,finished_at=CASE WHEN ? IN ('cancelled','failed') THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END WHERE id=?`, next, reason, sanitizedErr, sanitizedErr, next, id)
 	case "complete":
 		if status != "running" {
 			return ErrArtistBiographyBackfillState
@@ -937,11 +950,141 @@ func (s *Store) RecoverArtistBiographyBackfillRuns(ctx context.Context) (int64, 
 	return n, nil
 }
 
-func (s *Store) DurableArtistBiographyBackfillRun(ctx context.Context, id int64) (ArtistBiographyBackfillRun, error) {
+const artistBiographyBackfillRunSelect = `SELECT r.id,r.status,r.mode,r.scope,r.total_items,r.processed_items,r.filled_items,r.missing_items,r.skipped_items,r.failed_items,COALESCE(r.current_artist,''),COALESCE(r.error_message,''),r.pause_reason,r.wait_source,COALESCE(r.waiting_until,''),r.wait_total_ms,r.budget_baseline_ms,r.auto_resume_count,r.created_at,COALESCE(r.finished_at,''),(SELECT count(*) FROM artist_biography_backfill_items i WHERE i.run_id=r.id AND i.outcome='failed') FROM artist_biography_backfill_runs r`
+
+func scanArtistBiographyBackfillRun(row interface{ Scan(...any) error }) (ArtistBiographyBackfillRun, error) {
 	var r ArtistBiographyBackfillRun
-	err := s.db.QueryRowContext(ctx, `SELECT id,status,mode,scope,total_items,processed_items,filled_items,missing_items,skipped_items,failed_items,COALESCE(current_artist,''),COALESCE(error_message,''),pause_reason,wait_source,COALESCE(waiting_until,''),wait_total_ms,budget_baseline_ms,auto_resume_count FROM artist_biography_backfill_runs WHERE id=?`, id).Scan(&r.ID, &r.Status, &r.Mode, &r.Scope, &r.Total, &r.Processed, &r.Filled, &r.Missing, &r.Skipped, &r.Failed, &r.Current, &r.ErrorMessage, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount)
+	err := row.Scan(&r.ID, &r.Status, &r.Mode, &r.Scope, &r.Total, &r.Processed, &r.Filled, &r.Missing, &r.Skipped, &r.Failed, &r.Current, &r.ErrorMessage, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount, &r.CreatedAt, &r.FinishedAt, &r.RecordedFailedCount)
+	if err != nil {
+		return r, err
+	}
 	r.Scope = NormalizeArtistBiographyBackfillScope(r.Scope)
-	return r, err
+	r.ErrorMessage = SanitizeAndTruncateError(r.ErrorMessage, DefaultDiagnosticErrorMaxRunes)
+	r.DetailAvailable = r.Failed == 0 || r.RecordedFailedCount > 0
+	return r, nil
+}
+
+func (s *Store) DurableArtistBiographyBackfillRun(ctx context.Context, id int64) (ArtistBiographyBackfillRun, error) {
+	return scanArtistBiographyBackfillRun(s.db.QueryRowContext(ctx, artistBiographyBackfillRunSelect+` WHERE r.id=?`, id))
+}
+
+// ListArtistBiographyBackfillRuns returns recent biography backfill runs
+// ordered newest first, enriched with timestamps, RecordedFailedCount, and
+// DetailAvailable.
+func (s *Store) ListArtistBiographyBackfillRuns(ctx context.Context, limit int) ([]ArtistBiographyBackfillRun, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, artistBiographyBackfillRunSelect+` ORDER BY r.id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	runs := make([]ArtistBiographyBackfillRun, 0, limit)
+	for rows.Next() {
+		r, scanErr := scanArtistBiographyBackfillRun(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		runs = append(runs, r)
+	}
+	return runs, rows.Err()
+}
+
+// ListArtistBiographyBackfillFailedItems returns a paginated failure diagnostic
+// slice for one biography backfill run, including full-run reason summary,
+// performer classification, and live resolved state (artist now has a manual or
+// displayable biography, was merged, or was deleted).
+func (s *Store) ListArtistBiographyBackfillFailedItems(ctx context.Context, runID int64, limit, offset int) (RunFailedItemPage, error) {
+	limit, offset = clampDiagnosticPage(limit, offset, 20)
+	var page RunFailedItemPage
+	page.RunID = runID
+	page.Limit = limit
+	page.Offset = offset
+	page.Items = []RunFailedItem{}
+	page.ReasonSummary = []DiagnosticReasonCount{}
+
+	if err := s.db.QueryRowContext(ctx, `SELECT status, failed_items, COALESCE(error_message,'') FROM artist_biography_backfill_runs WHERE id=?`, runID).Scan(&page.RunStatus, &page.RunFailedCount, &page.RunErrorMessage); err != nil {
+		return RunFailedItemPage{}, err
+	}
+	page.RunErrorMessage = SanitizeAndTruncateError(page.RunErrorMessage, DefaultDiagnosticErrorMaxRunes)
+
+	errRows, err := s.db.QueryContext(ctx, `SELECT error FROM artist_biography_backfill_items WHERE run_id=? AND outcome='failed' ORDER BY id ASC`, runID)
+	if err != nil {
+		return RunFailedItemPage{}, err
+	}
+	var allErrors []string
+	for errRows.Next() {
+		var raw string
+		if scanErr := errRows.Scan(&raw); scanErr != nil {
+			errRows.Close()
+			return RunFailedItemPage{}, scanErr
+		}
+		allErrors = append(allErrors, SanitizeAndTruncateError(raw, DefaultDiagnosticErrorMaxRunes))
+	}
+	if err := errRows.Err(); err != nil {
+		errRows.Close()
+		return RunFailedItemPage{}, err
+	}
+	errRows.Close()
+
+	page.RecordedTotal = len(allErrors)
+	page.Total = page.RecordedTotal
+	page.DetailAvailable = page.RunFailedCount == 0 || page.RecordedTotal > 0
+	page.ReasonSummary = SummarizeDiagnosticReasons(allErrors)
+	if page.RecordedTotal == 0 || offset >= page.RecordedTotal {
+		return page, nil
+	}
+
+	dispSQL, dispArgs := artistBiographyDisplayableSQL("a", s.biographySettingsOrDefault(ctx))
+	queryArgs := make([]any, 0, len(dispArgs)+3)
+	queryArgs = append(queryArgs, dispArgs...)
+	queryArgs = append(queryArgs, runID, limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT
+			i.id,
+			i.run_id,
+			i.artist_id,
+			COALESCE(NULLIF(a.user_display_name, ''), NULLIF(a.display_name, ''), i.artist_name),
+			CASE WHEN a.id IS NOT NULL AND `+artistBiographyPerformerPredicate+` THEN 1 ELSE 0 END,
+			COALESCE(i.outcome, 'failed'),
+			i.error,
+			i.updated_at,
+			CASE WHEN a.id IS NULL
+				OR a.merged_into_artist_id IS NOT NULL
+				OR COALESCE(a.user_biography, '') <> ''
+				OR `+dispSQL+`
+				THEN 1 ELSE 0 END
+		FROM artist_biography_backfill_items i
+		LEFT JOIN artists a ON a.id=i.artist_id
+		WHERE i.run_id=? AND i.outcome='failed'
+		ORDER BY i.id ASC
+		LIMIT ? OFFSET ?`, queryArgs...)
+	if err != nil {
+		return RunFailedItemPage{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item RunFailedItem
+		var isPerf, resolved int
+		if scanErr := rows.Scan(
+			&item.ID, &item.RunID, &item.EntityID, &item.Title, &isPerf,
+			&item.Outcome, &item.Error, &item.UpdatedAt, &resolved,
+		); scanErr != nil {
+			return RunFailedItemPage{}, scanErr
+		}
+		item.EntityKind = "artist"
+		item.IsPerformer = isPerf != 0
+		item.Resolved = resolved != 0
+		item.Error = SanitizeAndTruncateError(item.Error, DefaultDiagnosticErrorMaxRunes)
+		page.Items = append(page.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return RunFailedItemPage{}, err
+	}
+	return page, nil
 }
 
 func (s *Store) UnfinishedArtistBiographyBackfillRun(ctx context.Context) (ArtistBiographyBackfillRun, error) {

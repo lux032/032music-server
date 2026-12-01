@@ -560,22 +560,29 @@
       <div class="review-hub-section-head">
         <div class="review-hub-section-left">
           <h2 id="review-hub-ring3-heading">曲库整理与运维提醒</h2>
-          <span class="review-hub-section-count">{{len .OpsItems}} 类提醒</span>
+          <span class="review-hub-section-count" data-ops-count>{{len .OpsItems}} 类提醒</span>
         </div>
         <span class="review-hub-section-note">仅在存在异常或无引用作品时展示，全部健康时自动隐藏</span>
       </div>
       <div class="review-hub-panel">
         <div class="review-hub-ops-list">
           {{range .OpsItems}}
-          <div class="review-hub-ops-row">
+          <div class="review-hub-ops-row"{{if .DiagKey}} data-ops-diag-key="{{.DiagKey}}"{{end}}>
             <div class="review-hub-ops-left">
-              <span class="review-hub-ops-dot{{if eq .Tone "danger"}} is-danger{{end}}" aria-hidden="true"></span>
+              <span class="review-hub-ops-dot{{if or (eq .Severity "danger") (eq .Tone "danger")}} is-danger{{end}}" aria-hidden="true"></span>
               <div class="review-hub-ops-copy">
                 <span class="review-hub-ops-title">{{.Title}}</span>
                 <span class="review-hub-ops-sub">{{.Subtitle}}</span>
               </div>
             </div>
-            <a href="{{.URL}}" class="button-link secondary-button compact-button">{{.ActionLabel}}</a>
+            <div class="review-hub-ops-actions">
+              {{if and .DiagKey (or .DetailAvailable (eq .Severity "danger"))}}
+              <button type="button" class="diag-link-btn{{if or (eq .Severity "danger") (eq .Tone "danger")}} is-danger{{end}}" data-diag-key="{{.DiagKey}}">查看</button>
+              <a href="{{.URL}}" class="button-link match-ghost-btn compact-button">前往</a>
+              {{else}}
+              <a href="{{.URL}}" class="button-link secondary-button compact-button">{{.ActionLabel}}</a>
+              {{end}}
+            </div>
           </div>
           {{end}}
         </div>

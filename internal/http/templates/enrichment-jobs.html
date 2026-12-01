@@ -38,15 +38,20 @@
     {{if ge .PosterTotal 0}}
     <section class="card">
       <div class="card-head enrichment-review-entry">
-        <span>作品海报：已缓存 {{.PosterCached}} / 应有 {{.PosterTotal}} · 缺失 {{subtract .PosterTotal .PosterCached}}{{if .PosterLast}} · 上次补全：{{if .PosterLast.RateLimited}}因限流停止（{{end}}成功 {{.PosterLast.Cached}} · 失败 {{.PosterLast.Failed}}{{if .PosterLast.RateLimited}}）{{end}}{{end}}</span>
-        {{if .PosterBackfillRunning}}
-        <span class="muted">正在补全…</span>
-        {{else}}
-        <form method="post" action="/admin/enrichment/posters/backfill" style="margin:0;">
-          <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
-          <button class="secondary-button">补全缺失海报</button>
-        </form>
-        {{end}}
+        <span>作品海报：已缓存 {{.PosterCached}} / 应有 {{.PosterTotal}} · 缺失 {{subtract .PosterTotal .PosterCached}}{{if gt .WorkPosterFailureCount 0}} · <span data-poster-failure-summary>当前缺失/失败 {{.WorkPosterFailureCount}} 部</span>{{end}}{{if .PosterLast}} · 上次补全：{{if .PosterLast.RateLimited}}因限流停止（{{end}}成功 {{.PosterLast.Cached}} · 失败 {{.PosterLast.Failed}}{{if .PosterLast.RateLimited}}）{{end}}{{end}}</span>
+        <div class="enrichment-poster-actions">
+          {{if gt .WorkPosterFailureCount 0}}
+          <button type="button" class="diag-link-btn" data-diag-key="poster" data-poster-failure-trigger data-poster-failure-count="{{.WorkPosterFailureCount}}">查看失败作品 ({{.WorkPosterFailureCount}})</button>
+          {{end}}
+          {{if .PosterBackfillRunning}}
+          <span class="muted">正在补全…</span>
+          {{else}}
+          <form method="post" action="/admin/enrichment/posters/backfill" style="margin:0;">
+            <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
+            <button class="secondary-button">补全缺失海报</button>
+          </form>
+          {{end}}
+        </div>
       </div>
     </section>
     {{end}}
@@ -96,17 +101,76 @@
       <p class="muted run-empty" data-run-empty>当前没有进行或暂停中的任务。</p>
       {{end}}
       {{with .LastRun}}
-      <p class="muted run-last">最近任务：#{{.ID}} · {{enrichmentScopeLabel .}} · {{runStatusLabel .Status}} · 处理 {{.Processed}} / {{.Total}} · 失败 {{.Failed}}{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</p>
+      <div class="run-row" style="margin-top:12px;">
+        <div class="run-row-head">
+          <span class="run-row-title">最近任务：#{{.ID}} · {{enrichmentScopeLabel .}}{{if .Force}} · 强制刷新{{end}} <span class="run-latest-tag">最近</span></span>
+          <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+        </div>
+        {{if or .StartedAt .CreatedAt .FinishedAt .Duration}}
+        <span class="run-row-time">{{if .StartedAt}}{{formatAdminTime .StartedAt}}{{else if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}} · 耗时 {{.Duration}}{{end}}</span>
+        {{end}}
+        {{if .ErrorMessage}}
+        <div class="job-danger-box">
+          <div class="job-danger-main">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+            <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+          </div>
+          <div class="job-danger-actions">
+            <a class="secondary-button compact-button" href="/admin/settings/metadata">检查来源配置</a>
+          </div>
+        </div>
+        {{end}}
+        <div class="run-counts-row">
+          <span>处理 {{.Processed}} / {{.Total}} · 成功 {{.Succeeded}} · 跳过 {{.Skipped}} · 审核 {{.Review}}{{if eq .Failed 0}} · 失败 0{{end}}</span>
+          {{if gt .Failed 0}}
+            {{if .DetailAvailable}}
+            <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:enrichment:{{.ID}}">失败 {{.Failed}}</button>
+            {{else}}
+            <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+            {{end}}
+          {{end}}
+        </div>
+      </div>
       {{end}}
-      <details class="run-history disclosure">
-        <summary>任务记录（共 {{$.HistoryTotal}} 条）</summary>
-        <div class="data-table-wrap"><table class="data-table">
-          <thead><tr><th>任务</th><th>状态</th><th>处理结果</th></tr></thead>
-          <tbody>{{range .History}}
-            <tr><td><strong>#{{.ID}} · {{enrichmentScopeLabel .}}</strong>{{if .Force}}<small>强制刷新</small>{{end}}</td>
-            <td><span class="run-status status-{{.Status}}">{{runStatusLabel .Status}}</span></td>
-            <td>处理 {{.Processed}} / {{.Total}} · 成功 {{.Succeeded}} · 跳过 {{.Skipped}} · 审核 {{.Review}} · 失败 {{.Failed}}{{if .ErrorMessage}}<small class="run-error">{{.ErrorMessage}}</small>{{end}}</td></tr>
-          {{else}}<tr><td colspan="3">还没有增强任务</td></tr>{{end}}</tbody>
+      {{$earlierEnrich := 0}}{{range .History}}{{if or (not $.LastRun) (ne .ID $.LastRun.ID)}}{{$earlierEnrich = add $earlierEnrich 1}}{{end}}{{end}}
+      {{if or (gt $earlierEnrich 0) (gt $.HistoryPage 1)}}
+      <details class="run-history disclosure history-disclosure" style="margin-top:12px;">
+        <summary><span>更早记录 · 任务记录（共 {{$.HistoryTotal}} 条）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-chevron-down"></use></svg></summary>
+        <div class="data-table-wrap" style="margin-top:10px;"><table class="data-table">
+          <thead><tr><th>任务</th><th>状态</th><th>起止时间 / 耗时</th><th>处理结果</th></tr></thead>
+          <tbody>
+          {{range .History}}
+            {{if or (not $.LastRun) (ne .ID $.LastRun.ID)}}
+            <tr>
+              <td><strong>#{{.ID}} · {{enrichmentScopeLabel .}}</strong>{{if .Force}} <small>强制刷新</small>{{end}}</td>
+              <td><span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span></td>
+              <td>{{if .StartedAt}}{{formatAdminTime .StartedAt}}{{else if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{else}}—{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}}<br><span class="muted">耗时 {{.Duration}}</span>{{end}}</td>
+              <td>
+                <div style="display:grid;gap:8px;">
+                  <div class="run-counts-row">
+                    <span>处理 {{.Processed}} / {{.Total}} · 成功 {{.Succeeded}} · 跳过 {{.Skipped}} · 审核 {{.Review}}{{if eq .Failed 0}} · 失败 0{{end}}</span>
+                    {{if gt .Failed 0}}
+                      {{if .DetailAvailable}}
+                      <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:enrichment:{{.ID}}">失败 {{.Failed}}</button>
+                      {{else}}
+                      <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+                      {{end}}
+                    {{end}}
+                  </div>
+                  {{if .ErrorMessage}}
+                  <div class="job-danger-box">
+                    <div class="job-danger-main">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                      <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+                    </div>
+                  </div>
+                  {{end}}
+                </div>
+              </td>
+            </tr>
+            {{end}}
+          {{end}}
+          </tbody>
         </table></div>
         {{if gt $.HistoryTotal $.HistoryLimit}}
         <nav class="page-nav run-history-pages" aria-label="任务记录分页">
@@ -116,6 +180,9 @@
         </nav>
         {{end}}
       </details>
+      {{else if not .LastRun}}
+      <p class="muted" style="margin:12px 0 0;font-size:var(--fs-xs);">暂无历史任务记录。</p>
+      {{end}}
     </section>
 
     {{if .Artists}}

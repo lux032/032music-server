@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -358,5 +359,298 @@ func TestArtistImageAutoQueueFullPipelineRetryAndRecovery(t *testing.T) {
 	}
 	if retryWebCalls.Load() != 2 {
 		t.Fatalf("expected RetryArtist to retry once and succeed on 2nd attempt, got %d calls", retryWebCalls.Load())
+	}
+}
+
+func TestArtistImageAutoQueueRetryEligibilityClearedAndStateGuard(t *testing.T) {
+	ctx := context.Background()
+	goodPNG := makeAvatarPNG(t, 360, 360)
+	goodHash := fmt.Sprintf("%x", sha256.Sum256([]byte(goodPNG)))
+
+	manager := transportManager(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(r.URL.Path, "/v0/search/persons"):
+			return cannedResponse(http.StatusOK, http.Header{"Content-Type": {"application/json"}}, `{"data":[{"id":77,"name":"ImgRetryEligible","career":["artist"],"images":{"large":"http://93.184.216.34/img/retry-ok.png"}}]}`), nil
+		case r.URL.Host == "93.184.216.34" && r.URL.Path == "/img/retry-ok.png":
+			return cannedResponse(http.StatusOK, http.Header{"Content-Type": {"image/png"}}, goodPNG), nil
+		default:
+			return cannedResponse(http.StatusNotFound, http.Header{}, `{}`), nil
+		}
+	}))
+	manager.sleep = func(context.Context, time.Duration) error { return nil }
+
+	chat := &scriptedAuditChat{
+		handler: func(req tagging.ChatRequest) (tagging.ChatResult, error) {
+			return tagging.ChatResult{Content: `{"valid":true,"confidence":95,"reason":"清晰本人肖像"}`}, nil
+		},
+	}
+	manager.SetAIChatFactory(func(storage.AISettings) (tagging.Chat, error) { return chat, nil })
+
+	if err := manager.store.SaveMetadataSourceSetting(ctx, storage.MetadataSourceSetting{Source: "bangumi", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.SaveAISettings(ctx, storage.AISettings{
+		BaseURL: "https://llm.example/v1", APIKey: "sk-img-retry", Model: "gpt-6-luna", RequestsPerMinute: 600, Concurrency: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.SaveArtistImageSettings(ctx, storage.ArtistImageSettings{
+		BangumiEnabled: true, VisionEnabled: true, WebAutoApplyHigh: true, AutoIngestAIEnabled: true, AuditAutoConfidence: 85, NegativeCacheDays: 30,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.EnsureLibrary(ctx, "ImgRetryLib", "/img-retry-music"); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := manager.store.LibraryByRoot(ctx, "/img-retry-music")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eligibleID := seedAuditArtist(t, manager, lib.ID, "ir/1.flac", "ImgRetryEligible")
+	runningID := seedAuditArtist(t, manager, lib.ID, "ir/2.flac", "ImgRetryRunning")
+	mergedSrcID := seedAuditArtist(t, manager, lib.ID, "ir/3.flac", "ImgRetryMergedSrc")
+	mergedDstID := seedAuditArtist(t, manager, lib.ID, "ir/4.flac", "ImgRetryMergedDst")
+	customID := seedAuditArtist(t, manager, lib.ID, "ir/5.flac", "ImgRetryCustom")
+	cachedID := seedAuditArtist(t, manager, lib.ID, "ir/6.flac", "ImgRetryCached")
+	unboundID := seedAuditArtist(t, manager, lib.ID, "ir/7.flac", "ImgRetryUnbound")
+
+	bindMB := func(aid int64, mbid string) {
+		if err := manager.store.UpsertExternalArtistProfile(ctx, aid, storage.ExternalArtistProfile{
+			Source: "musicbrainz", ExternalID: mbid,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, id := range []int64{eligibleID, runningID, mergedSrcID, mergedDstID, customID, cachedID, unboundID} {
+		bindMB(id, fmt.Sprintf("mb-img-retry-%d", i+1))
+	}
+	for _, id := range []int64{eligibleID, runningID, mergedSrcID, customID, cachedID, unboundID} {
+		if ok, err := manager.store.EnqueueArtistImageAutoQueue(ctx, id, "auto_match"); err != nil || !ok {
+			t.Fatalf("enqueue %d: (%v, %v)", id, ok, err)
+		}
+	}
+	// Mark runningID as running; fail the remaining 5.
+	if _, err := writableSafetyDB(t, manager).ExecContext(ctx, `UPDATE artist_image_auto_queue SET status='running' WHERE artist_id=?`, runningID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{eligibleID, mergedSrcID, customID, cachedID, unboundID} {
+		for a := 0; a < 3; a++ {
+			if _, err := manager.store.RetryArtistImageAutoQueueItem(ctx, id, time.Second, 3, "timeout"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Make 4 rows no longer eligible AFTER failing.
+	if _, err := manager.store.MergeArtists(ctx, mergedSrcID, mergedDstID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.store.SaveCustomArtistImage(ctx, customID, storage.CustomImageInput{
+		Hash: "cust-retry-1", MIMEType: "image/png", FileName: "c.png", Width: 300, Height: 300, ByteSize: 5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cachedHash := seedCachedAvatar(t, manager, cachedID, "deezer", "http://93.184.216.34/img/existing.png", goodPNG)
+	if err := manager.store.SaveArtistImageReview(ctx, storage.ArtistImageReview{
+		ArtistID: cachedID, ImageHash: cachedHash, Verdict: "keep", IssueType: "none", Confidence: 95, Model: "gpt-6-luna",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writableSafetyDB(t, manager).ExecContext(ctx, `DELETE FROM artist_external_profiles WHERE artist_id=?`, unboundID); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. State guard: running row must NEVER be clobbered.
+	runRes, err := manager.RetryFailedArtistImageAutoQueueItem(ctx, runningID)
+	if err != nil || runRes.Matched || runRes.Retried || runRes.ClearedNoLongerNeeded || runRes.Status != "running" {
+		t.Fatalf("retry running = (%+v, %v)", runRes, err)
+	}
+
+	// 2. Merged, custom, and already-cached artists report ClearedNoLongerNeeded and delete failed row.
+	for _, tc := range []struct {
+		name string
+		id   int64
+	}{
+		{"merged", mergedSrcID},
+		{"custom", customID},
+		{"cached", cachedID},
+	} {
+		res, err := manager.RetryFailedArtistImageAutoQueueItem(ctx, tc.id)
+		if err != nil || !res.Matched || res.Retried || !res.ClearedNoLongerNeeded || res.Message != "已无需补图，记录已清除" {
+			t.Fatalf("retry %s = (%+v, %v), want ClearedNoLongerNeeded", tc.name, res, err)
+		}
+		if _, exists, err := manager.store.ArtistImageAutoQueueItemStatus(ctx, tc.id); err != nil || exists {
+			t.Fatalf("%s row should be deleted, exists=%v err=%v", tc.name, exists, err)
+		}
+	}
+	// Verify mergedDstID was NOT spuriously enqueued when retrying mergedSrcID.
+	if _, exists, err := manager.store.ArtistImageAutoQueueItemStatus(ctx, mergedDstID); err != nil || exists {
+		t.Fatalf("mergedDstID must not be enqueued on retry of mergedSrcID, exists=%v err=%v", exists, err)
+	}
+
+	// 3. Bulk retry with unbound (ineligible) + running (skipped) + invalid batch rejection.
+	if _, err := manager.RetryFailedArtistImageAutoQueueItems(ctx, nil); !errors.Is(err, storage.ErrAutoQueueInvalidBatch) {
+		t.Fatalf("empty bulk retry err = %v", err)
+	}
+	bulkRes, err := manager.RetryFailedArtistImageAutoQueueItems(ctx, []int64{unboundID, runningID})
+	if err != nil || bulkRes.Retried != 0 || bulkRes.ClearedNoLongerNeeded != 1 || bulkRes.Skipped != 1 || bulkRes.Message != "已无需补图，记录已清除" {
+		t.Fatalf("bulk retry = (%+v, %v)", bulkRes, err)
+	}
+
+	// 4. Eligible failed artist retries, wakes worker, and caches verified avatar!
+	eligRes, err := manager.RetryFailedArtistImageAutoQueueItem(ctx, eligibleID)
+	if err != nil || !eligRes.Matched || !eligRes.Retried || eligRes.ClearedNoLongerNeeded || eligRes.Status != "pending" {
+		t.Fatalf("retry eligible = (%+v, %v)", eligRes, err)
+	}
+	manager.Wait()
+	eff, err := manager.store.ArtistEffectiveImageCache(ctx, eligibleID)
+	if err != nil || eff.ContentHash != goodHash {
+		t.Fatalf("eligibleID cache after retry = (%+v, %v), want hash %s", eff, err, goodHash)
+	}
+
+	// 5. Finding #2 & #3:
+	//    - Dismissed/absent artist must NEVER be re-inserted by retry.
+	//    - Unaudited cached avatar on disk MUST remain retryable (not cleared).
+	//    - Kept cached avatar whose disk file was deleted MUST remain retryable (not cleared).
+	dismissedID := seedAuditArtist(t, manager, lib.ID, "ir/8.flac", "ImgRetryDismissed")
+	unauditedID := seedAuditArtist(t, manager, lib.ID, "ir/9.flac", "ImgRetryUnaudited")
+	missingFileID := seedAuditArtist(t, manager, lib.ID, "ir/10.flac", "ImgRetryMissingFile")
+	bindMB(dismissedID, "mb-img-retry-8")
+	bindMB(unauditedID, "mb-img-retry-9")
+	bindMB(missingFileID, "mb-img-retry-10")
+
+	seedCachedAvatar(t, manager, unauditedID, "deezer", "http://93.184.216.34/img/unau.png", goodPNG)
+	missHash := seedCachedAvatar(t, manager, missingFileID, "deezer", "http://93.184.216.34/img/miss.png", goodPNG)
+	if err := manager.store.SaveArtistImageReview(ctx, storage.ArtistImageReview{
+		ArtistID: missingFileID, ImageHash: missHash, Verdict: "keep", IssueType: "none", Confidence: 95, Model: "gpt-6-luna",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	missEff, err := manager.store.ArtistEffectiveImageCache(ctx, missingFileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(missEff.CachePath); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []int64{unauditedID, missingFileID} {
+		if ok, err := manager.store.EnqueueArtistImageAutoQueue(ctx, id, "auto_match"); err != nil || !ok {
+			t.Fatalf("enqueue %d: (%v, %v)", id, ok, err)
+		}
+		for a := 0; a < 3; a++ {
+			if _, err := manager.store.RetryArtistImageAutoQueueItem(ctx, id, time.Second, 3, "VLM timeout"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	disRes, err := manager.RetryFailedArtistImageAutoQueueItem(ctx, dismissedID)
+	if err != nil || disRes.Matched || disRes.Retried || disRes.ClearedNoLongerNeeded {
+		t.Fatalf("retry dismissed/absent = (%+v, %v)", disRes, err)
+	}
+	if _, exists, err := manager.store.ArtistImageAutoQueueItemStatus(ctx, dismissedID); err != nil || exists {
+		t.Fatalf("absent artist must not be inserted on retry, exists=%v err=%v", exists, err)
+	}
+
+	unauRes, err := manager.retryFailedArtistImageAutoQueueItem(ctx, unauditedID, false)
+	if err != nil || !unauRes.Matched || !unauRes.Retried || unauRes.ClearedNoLongerNeeded {
+		t.Fatalf("unaudited cached artist must retry (not clear): (%+v, %v)", unauRes, err)
+	}
+	missRes, err := manager.retryFailedArtistImageAutoQueueItem(ctx, missingFileID, false)
+	if err != nil || !missRes.Matched || !missRes.Retried || missRes.ClearedNoLongerNeeded {
+		t.Fatalf("kept artist with missing disk file must retry (not clear): (%+v, %v)", missRes, err)
+	}
+}
+
+func TestArtistImageAutoQueueBulkRetryPartialWakesWorker(t *testing.T) {
+	ctx := context.Background()
+	goodPNG := makeAvatarPNG(t, 360, 360)
+	goodHash := fmt.Sprintf("%x", sha256.Sum256([]byte(goodPNG)))
+
+	manager := transportManager(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(r.URL.Path, "/v0/search/persons"):
+			return cannedResponse(http.StatusOK, http.Header{"Content-Type": {"application/json"}}, `{"data":[{"id":88,"name":"PartialFirst","career":["artist"],"images":{"large":"http://93.184.216.34/img/partial-ok.png"}}]}`), nil
+		case r.URL.Host == "93.184.216.34" && r.URL.Path == "/img/partial-ok.png":
+			return cannedResponse(http.StatusOK, http.Header{"Content-Type": {"image/png"}}, goodPNG), nil
+		default:
+			return cannedResponse(http.StatusNotFound, http.Header{}, `{}`), nil
+		}
+	}))
+	manager.sleep = func(context.Context, time.Duration) error { return nil }
+	manager.SetAIChatFactory(func(storage.AISettings) (tagging.Chat, error) {
+		return &scriptedAuditChat{
+			handler: func(req tagging.ChatRequest) (tagging.ChatResult, error) {
+				return tagging.ChatResult{Content: `{"valid":true,"confidence":95,"reason":"清晰本人肖像"}`}, nil
+			},
+		}, nil
+	})
+
+	if err := manager.store.SaveMetadataSourceSetting(ctx, storage.MetadataSourceSetting{Source: "bangumi", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.SaveAISettings(ctx, storage.AISettings{
+		BaseURL: "https://llm.example/v1", APIKey: "sk-partial", Model: "gpt-6-luna", RequestsPerMinute: 600, Concurrency: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.SaveArtistImageSettings(ctx, storage.ArtistImageSettings{
+		BangumiEnabled: true, VisionEnabled: true, WebAutoApplyHigh: true, AutoIngestAIEnabled: true, AuditAutoConfidence: 85, NegativeCacheDays: 30,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.EnsureLibrary(ctx, "PartialLib", "/partial-music"); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := manager.store.LibraryByRoot(ctx, "/partial-music")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	firstID := seedAuditArtist(t, manager, lib.ID, "p/1.flac", "PartialFirst")
+	secondID := seedAuditArtist(t, manager, lib.ID, "p/2.flac", "PartialSecond")
+	for i, id := range []int64{firstID, secondID} {
+		if err := manager.store.UpsertExternalArtistProfile(ctx, id, storage.ExternalArtistProfile{
+			Source: "musicbrainz", ExternalID: fmt.Sprintf("mb-partial-%d", i+1),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := manager.store.EnqueueArtistImageAutoQueue(ctx, id, "auto_match"); err != nil || !ok {
+			t.Fatalf("enqueue %d: (%v, %v)", id, ok, err)
+		}
+		for a := 0; a < 3; a++ {
+			if _, err := manager.store.RetryArtistImageAutoQueueItem(ctx, id, time.Second, 3, "timeout"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Cancel reqCtx immediately after firstID commits so secondID returns context.Canceled.
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	q := manager.ensureAutoImageQueue()
+	q.mu.Lock()
+	q.testBulkRetryHook = func(id int64) {
+		if id == firstID {
+			cancelReq()
+		}
+	}
+	q.mu.Unlock()
+
+	res, err := manager.RetryFailedArtistImageAutoQueueItems(reqCtx, []int64{firstID, secondID})
+	if !errors.Is(err, context.Canceled) || res.Retried != 1 {
+		t.Fatalf("partial bulk retry = (%+v, %v), want retried=1 err=context.Canceled", res, err)
+	}
+
+	// Finding #5: even though the batch errored mid-way, defer MUST wake the worker and drain firstID!
+	manager.Wait()
+	eff, err := manager.store.ArtistEffectiveImageCache(ctx, firstID)
+	if err != nil || eff.ContentHash != goodHash {
+		t.Fatalf("firstID must be drained by woken worker after partial bulk retry: (%+v, %v)", eff, err)
+	}
+	// secondID stays failed because reqCtx canceled before it ran.
+	if st, exists, err := manager.store.ArtistImageAutoQueueItemStatus(ctx, secondID); err != nil || !exists || st != "failed" {
+		t.Fatalf("secondID status = (%q, %v, %v), want failed", st, exists, err)
 	}
 }

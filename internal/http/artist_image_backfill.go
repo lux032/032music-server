@@ -19,26 +19,31 @@ import (
 // 复用匹配任务 run-card 标记与 admin.js 轮询约定（data-run-kind="artistImage"）。
 
 type artistImageRunView struct {
-	ID           int64  `json:"id"`
-	Status       string `json:"status"`
-	Mode         string `json:"mode"`
-	Total        int    `json:"total"`
-	Processed    int    `json:"processed"`
-	Cached       int    `json:"cached"`
-	Kept         int    `json:"kept"`
-	Replaced     int    `json:"replaced"`
-	Cleared      int    `json:"cleared"`
-	Candidate    int    `json:"candidate"`
-	NoURL        int    `json:"noUrl"`
-	Skipped      int    `json:"skipped"`
-	Failed       int    `json:"failed"`
-	Current      string `json:"current"`
-	ErrorMessage string `json:"errorMessage"`
-	PauseReason  string `json:"pauseReason"`
-	WaitSource   string `json:"waitSource"`
-	WaitingUntil string `json:"waitingUntil"`
-	WaitTotalMS  int64  `json:"waitTotalMs"`
-	Resumable    bool   `json:"resumable"`
+	ID                  int64  `json:"id"`
+	Status              string `json:"status"`
+	Mode                string `json:"mode"`
+	Total               int    `json:"total"`
+	Processed           int    `json:"processed"`
+	Cached              int    `json:"cached"`
+	Kept                int    `json:"kept"`
+	Replaced            int    `json:"replaced"`
+	Cleared             int    `json:"cleared"`
+	Candidate           int    `json:"candidate"`
+	NoURL               int    `json:"noUrl"`
+	Skipped             int    `json:"skipped"`
+	Failed              int    `json:"failed"`
+	RecordedFailedCount int    `json:"recordedFailedCount"`
+	DetailAvailable     bool   `json:"detailAvailable"`
+	Current             string `json:"current"`
+	ErrorMessage        string `json:"errorMessage"`
+	PauseReason         string `json:"pauseReason"`
+	WaitSource          string `json:"waitSource"`
+	WaitingUntil        string `json:"waitingUntil"`
+	WaitTotalMS         int64  `json:"waitTotalMs"`
+	CreatedAt           string `json:"createdAt"`
+	FinishedAt          string `json:"finishedAt"`
+	Duration            string `json:"duration"`
+	Resumable           bool   `json:"resumable"`
 }
 
 func artistImageRunDTO(r storage.ArtistImageBackfillRun) artistImageRunView {
@@ -47,14 +52,17 @@ func artistImageRunDTO(r storage.ArtistImageBackfillRun) artistImageRunView {
 		Total: r.Total, Processed: r.Processed,
 		Cached: r.Cached, Kept: r.Kept, Replaced: r.Replaced, Cleared: r.Cleared,
 		Candidate: r.Candidate, NoURL: r.NoURL, Skipped: r.Skipped, Failed: r.Failed,
-		Current: r.Current, ErrorMessage: r.ErrorMessage,
+		RecordedFailedCount: r.RecordedFailedCount, DetailAvailable: r.DetailAvailable,
+		Current: r.Current, ErrorMessage: storage.SanitizeAndTruncateError(r.ErrorMessage, storage.DefaultDiagnosticErrorMaxRunes),
 		PauseReason: r.PauseReason, WaitSource: r.WaitSource, WaitingUntil: r.WaitingUntil,
-		WaitTotalMS: r.WaitTotalMS, Resumable: r.Status == "paused",
+		WaitTotalMS: r.WaitTotalMS,
+		CreatedAt:   r.CreatedAt, FinishedAt: r.FinishedAt, Duration: formatRunDuration(r.CreatedAt, r.FinishedAt),
+		Resumable: r.Status == "paused",
 	}
 }
 
 // artistImageBackfillView 是 /admin/matches 页“艺术家头像补全与 AI 审查”区块
-// 的数据：统计（只读 DB+磁盘）、活动/最近任务、待审候选与可撤销替换记录。
+// 的数据：统计（只读 DB+磁盘）、活动/最近任务、历史列表、待审候选与可撤销替换记录。
 type artistImageBackfillView struct {
 	Cached, Total      int
 	Missing            int
@@ -68,6 +76,7 @@ type artistImageBackfillView struct {
 	Settings           *storage.ArtistImageSettings
 	Active             *artistImageRunView
 	Last               *artistImageRunView
+	History            []artistImageRunView
 }
 
 func (v artistImageBackfillView) QueuePos(candidateID int64) int {
@@ -807,11 +816,23 @@ func (a *App) handleSearchArtistImageCandidate(w http.ResponseWriter, r *http.Re
 }
 
 func (a *App) handleArtistImageAutoQueueStatus(w http.ResponseWriter, r *http.Request) {
-	if a.enrichment == nil {
-		writeArtistJSON(w, map[string]any{"autoQueue": enrichment.ArtistImageAutoQueueStatus{}})
-		return
+	var status enrichment.ArtistImageAutoQueueStatus
+	if a.enrichment != nil {
+		status = a.enrichment.ArtistImageAutoQueueStatus(r.Context())
+	} else if st, err := a.store.ArtistImageAutoQueueStats(r.Context()); err == nil {
+		status = enrichment.ArtistImageAutoQueueStatus{
+			Pending: st.Pending,
+			Running: st.Running,
+			Failed:  st.Failed,
+		}
 	}
-	writeArtistJSON(w, map[string]any{"autoQueue": a.enrichment.ArtistImageAutoQueueStatus(r.Context())})
+	payload := map[string]any{"autoQueue": status}
+	if status.Failed == 1 {
+		if single := a.loadSingleImageAutoQueueFailure(r.Context()); single != nil {
+			payload["singleFailure"] = single
+		}
+	}
+	writeArtistJSON(w, payload)
 }
 
 func (a *App) handleGetArtistImageSettings(w http.ResponseWriter, r *http.Request) {

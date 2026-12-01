@@ -145,10 +145,12 @@ type identityPageData struct {
 	MatchRuns       []storage.ArtistMatchRun
 	ImageBackfill   artistImageBackfillView
 	BioBackfill     artistBiographyBackfillView
+	AutoQueue       autoQueueCombinedStatus
 	AIConfigured    bool
 	AIReviewEnabled bool
 	ActiveAIRun     *storage.AIReviewRun
 	LastAIRun       *storage.AIReviewRun
+	AIRunHistory    []aiReviewRunView
 	AIApplied           []storage.AIReviewAppliedItem
 	MatchTab            string
 	InitialAIFilter     string
@@ -1116,9 +1118,20 @@ func (a *App) handleMatchReview(w http.ResponseWriter, r *http.Request) {
 	}
 	artistAIScopes := []string{"artists_all", "artist_matches", "credit_splits"}
 	data.AIConfigured, data.AIReviewEnabled, data.ActiveAIRun, data.LastAIRun = a.aiReviewMeta(r.Context(), artistAIScopes)
+	if aiRuns, err := a.store.ListAIReviewRuns(r.Context(), artistAIScopes, 10); err == nil {
+		for _, run := range aiRuns {
+			if data.ActiveAIRun != nil && run.ID == data.ActiveAIRun.ID {
+				continue
+			}
+			data.AIRunHistory = append(data.AIRunHistory, aiReviewRunViewFrom(run))
+		}
+	} else {
+		a.logger.Error("matches ai review history", "error", err)
+	}
 	if applied, err := a.store.RecentAIAppliedDecisions(r.Context(), []string{storage.AITargetArtistMatch, storage.AITargetCreditSplit}, 30); err == nil {
 		data.AIApplied = applied
 	}
+	data.AutoQueue = a.loadAutoQueueCombinedStatus(r.Context())
 	// 头像补全区块：统计只读 DB+磁盘；失败只记日志，页面其余部分照常渲染。
 	if a.enrichment != nil {
 		if cached, total, statsErr := a.enrichment.ArtistImageBackfillStats(r.Context()); statsErr == nil {
@@ -1134,7 +1147,22 @@ func (a *App) handleMatchReview(w http.ResponseWriter, r *http.Request) {
 	} else if !errors.Is(activeErr, sql.ErrNoRows) {
 		a.logger.Error("matches active image backfill run", "error", activeErr)
 	}
-	if data.ImageBackfill.Active == nil {
+	if runs, histErr := a.store.ListArtistImageBackfillRuns(r.Context(), 10); histErr == nil {
+		for _, run := range runs {
+			if data.ImageBackfill.Active != nil && run.ID == data.ImageBackfill.Active.ID {
+				continue
+			}
+			view := artistImageRunDTO(run)
+			if data.ImageBackfill.Active == nil && data.ImageBackfill.Last == nil {
+				cp := view
+				data.ImageBackfill.Last = &cp
+			}
+			data.ImageBackfill.History = append(data.ImageBackfill.History, view)
+		}
+	} else {
+		a.logger.Error("matches image backfill history", "error", histErr)
+	}
+	if data.ImageBackfill.Active == nil && data.ImageBackfill.Last == nil {
 		if latest, latestErr := a.store.LatestArtistImageBackfillRun(r.Context()); latestErr == nil {
 			view := artistImageRunDTO(latest)
 			data.ImageBackfill.Last = &view
@@ -1215,7 +1243,22 @@ func (a *App) handleMatchReview(w http.ResponseWriter, r *http.Request) {
 	} else if !errors.Is(activeErr, sql.ErrNoRows) {
 		a.logger.Error("matches active biography backfill run", "error", activeErr)
 	}
-	if data.BioBackfill.Active == nil {
+	if runs, histErr := a.store.ListArtistBiographyBackfillRuns(r.Context(), 10); histErr == nil {
+		for _, run := range runs {
+			if data.BioBackfill.Active != nil && run.ID == data.BioBackfill.Active.ID {
+				continue
+			}
+			view := artistBiographyRunDTO(run)
+			if data.BioBackfill.Active == nil && data.BioBackfill.Last == nil {
+				cp := view
+				data.BioBackfill.Last = &cp
+			}
+			data.BioBackfill.History = append(data.BioBackfill.History, view)
+		}
+	} else {
+		a.logger.Error("matches biography backfill history", "error", histErr)
+	}
+	if data.BioBackfill.Active == nil && data.BioBackfill.Last == nil {
 		if latest, latestErr := a.store.LatestArtistBiographyBackfillRun(r.Context()); latestErr == nil {
 			view := artistBiographyRunDTO(latest)
 			data.BioBackfill.Last = &view

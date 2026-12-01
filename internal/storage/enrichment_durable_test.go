@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -352,5 +353,228 @@ func TestDurableEnrichmentRecoverMarksExhaustedWaitingRun(t *testing.T) {
 	r, _ = s.DurableEnrichmentRun(ctx, run.ID)
 	if r.PauseReason != "server_restart" || !EnrichmentRunAutoResumeEligible(r) {
 		t.Fatal(r)
+	}
+}
+
+func TestDurableEnrichmentRunHistoryErrorPersistenceAndFailedItems(t *testing.T) {
+	s, ctx := openEnrichmentTestStore(t)
+	albumID, trackID, workID, _ := seedEnrichmentEntities(t, s, ctx)
+
+	// 1. Legacy run with failed=3 and 0 persisted items -> DetailAvailable=false.
+	legacyRes, err := s.db.ExecContext(ctx, `INSERT INTO enrichment_runs(status,scope,total,processed,failed,durable_version,error_message,finished_at) VALUES('completed','all',3,3,3,0,'Authorization: Bearer legacy-enr-secret','2026-01-01T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyID, _ := legacyRes.LastInsertId()
+
+	// 2. Durable run with albums, tracks, works, series failures.
+	run, err := s.CreateDurableEnrichmentRun(ctx, "all", 0, true, []string{"albums", "tracks", "works", "series"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionEnrichmentWorkerWithError(ctx, run.ID, run.Epoch, "pause", "storage_or_runtime_error", "sqlite locked api_key=enr-pause-secret"); err != nil {
+		t.Fatal(err)
+	}
+	paused, err := s.DurableEnrichmentRun(ctx, run.ID)
+	if err != nil || paused.Status != "paused" || strings.Contains(paused.ErrorMessage, "enr-pause-secret") || !strings.Contains(paused.ErrorMessage, "[REDACTED]") {
+		t.Fatalf("paused enrichment run = (%+v, %v)", paused, err)
+	}
+	if err := s.TransitionEnrichmentRun(ctx, run.ID, "resume", ""); err != nil {
+		t.Fatal(err)
+	}
+	run, err = s.DurableEnrichmentRun(ctx, run.ID)
+	if err != nil || run.ErrorMessage != "" {
+		t.Fatalf("resumed enrichment run = (%+v, %v)", run, err)
+	}
+
+	// Prepare and fail 1 item in each stage.
+	if err := s.PrepareEnrichmentStage(ctx, run.ID, run.Epoch, "albums", []EnrichmentItemInput{{ObjectID: albumID, Parameters: json.RawMessage(`{"Album":{"Title":"AlbumSnap"}}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PrepareEnrichmentStage(ctx, run.ID, run.Epoch, "tracks", []EnrichmentItemInput{{ObjectID: trackID, Parameters: json.RawMessage(`{"Track":{"Title":"TrackSnap","AlbumTitle":"AlbSnap"}}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PrepareEnrichmentStage(ctx, run.ID, run.Epoch, "works", []EnrichmentItemInput{{ObjectID: workID, Parameters: json.RawMessage(`{"Work":{"Title":"WorkSnap"}}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PrepareEnrichmentStage(ctx, run.ID, run.Epoch, "series", []EnrichmentItemInput{{ObjectID: 0, Parameters: json.RawMessage(`{}`)}}); err != nil {
+		t.Fatal(err)
+	}
+
+	failStage := func(stage, errText string) {
+		it, err := s.ClaimEnrichmentItem(ctx, run.ID, run.Epoch, stage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompleteEnrichmentItemWithError(ctx, EnrichmentCheckpoint{RunID: run.ID, ItemID: it.ID, Epoch: run.Epoch, Token: it.Token}, "failed", errText); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failStage("albums", `Get "https://api.bgm.tv/v0/search?access_token=bgm-secret-1": context deadline exceeded after 10s`)
+	failStage("tracks", "Bangumi HTTP 429 Too Many Requests")
+	failStage("works", "Bangumi HTTP 503 Service Unavailable")
+	failStage("series", "Bangumi HTTP 500 Internal Server Error")
+
+	if err := s.TransitionEnrichmentWorkerWithError(ctx, run.ID, run.Epoch, "fail", "consecutive_failures", "连续五次来源失败，任务已结束：Bangumi HTTP 500 access_token=bgm-abort-secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resolve album & work after run -> albums item and tracks item (via album_works!) and works item (via work_external_profiles) become Resolved=true!
+	if err := s.AddWorkAlbum(ctx, workID, albumID, "op"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE works SET external_id='bgm-123' WHERE id=?`, workID); err != nil {
+		t.Fatal(err)
+	}
+
+	runs, total, err := s.ListDurableEnrichmentRuns(ctx, 10, 0)
+	if err != nil || total != 2 || len(runs) != 2 {
+		t.Fatalf("ListDurableEnrichmentRuns = (%+v, %d, %v)", runs, total, err)
+	}
+	if runs[0].ID != run.ID || runs[0].RecordedFailedCount != 4 || !runs[0].DetailAvailable || strings.Contains(runs[0].ErrorMessage, "bgm-abort-secret") || !strings.Contains(runs[0].ErrorMessage, "连续五次来源失败") {
+		t.Fatalf("runs[0] = %+v", runs[0])
+	}
+	if runs[1].ID != legacyID || runs[1].DetailAvailable || runs[1].RecordedFailedCount != 0 || strings.Contains(runs[1].ErrorMessage, "legacy-enr-secret") {
+		t.Fatalf("runs[1] = %+v", runs[1])
+	}
+
+	// Paginate failed items (limit=2).
+	p1, err := s.ListEnrichmentRunFailedItems(ctx, run.ID, 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p1.DetailAvailable || p1.Total != 4 || p1.RecordedTotal != 4 || p1.RunFailedCount != 4 || len(p1.Items) != 2 {
+		t.Fatalf("p1 = %+v", p1)
+	}
+	p2, err := s.ListEnrichmentRunFailedItems(ctx, run.ID, 2, 2)
+	if err != nil || len(p2.Items) != 2 {
+		t.Fatalf("p2 = (%+v, %v)", p2, err)
+	}
+	all := append(p1.Items, p2.Items...)
+	if all[0].EntityKind != "album" || all[0].EntityID != albumID || !all[0].Resolved || strings.Contains(all[0].Error, "bgm-secret-1") || all[0].UpdatedAt == "" {
+		t.Fatalf("album failed item = %+v", all[0])
+	}
+	if all[1].EntityKind != "track" || all[1].EntityID != trackID || all[1].ParentID != albumID || !all[1].Resolved || all[1].UpdatedAt == "" {
+		t.Fatalf("track failed item = %+v", all[1])
+	}
+	if all[2].EntityKind != "work" || all[2].EntityID != workID || !all[2].Resolved {
+		t.Fatalf("work failed item = %+v", all[2])
+	}
+	if all[3].EntityKind != "series" || all[3].Title != "作品系列归组" || all[3].Resolved {
+		t.Fatalf("series failed item = %+v", all[3])
+	}
+	if _, err := s.ListEnrichmentRunFailedItems(ctx, 999999, 20, 0); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing run err = %v", err)
+	}
+}
+
+func TestEnrichmentRunFailedWorkTypeCorrectionNotFalselyResolved(t *testing.T) {
+	s, ctx := openEnrichmentTestStore(t)
+
+	// Work 1: already bound to Bangumi, enqueued for type correction (BangumiExternalID != "").
+	wBound, err := s.CreateWork(ctx, WorkInput{Title: "AlreadyBoundAnime", Type: "anime"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO work_external_profiles(work_id,source,external_id,title,type,raw_json,fetched_at) VALUES(?,'bangumi','555','AlreadyBoundAnime','anime','{"type":2}','2026-01-01T00:00:00.000Z')`, wBound.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Work 2: unmatched work (BangumiExternalID == "").
+	wUnmatched, err := s.CreateWork(ctx, WorkInput{Title: "UnmatchedAnime", Type: "anime"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run, err := s.CreateDurableEnrichmentRun(ctx, "works", 0, true, []string{"works"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundParams, _ := json.Marshal(struct {
+		Work WorkEnrichmentTarget
+	}{
+		Work: WorkEnrichmentTarget{
+			ID:                 wBound.ID,
+			Title:              wBound.Title,
+			Type:               "anime",
+			BangumiExternalID:  "555",
+			BangumiProfileType: "anime",
+			BangumiRaw:         json.RawMessage(`{"type":2}`),
+		},
+	})
+	unmatchedParams, _ := json.Marshal(struct {
+		Work WorkEnrichmentTarget
+	}{
+		Work: WorkEnrichmentTarget{
+			ID:    wUnmatched.ID,
+			Title: wUnmatched.Title,
+			Type:  "anime",
+		},
+	})
+	if err := s.PrepareEnrichmentStage(ctx, run.ID, run.Epoch, "works", []EnrichmentItemInput{
+		{ObjectID: wBound.ID, Parameters: boundParams},
+		{ObjectID: wUnmatched.ID, Parameters: unmatchedParams},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		it, err := s.ClaimEnrichmentItem(ctx, run.ID, run.Epoch, "works")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompleteEnrichmentItemWithError(ctx, EnrichmentCheckpoint{RunID: run.ID, ItemID: it.ID, Epoch: run.Epoch, Token: it.Token}, "failed", "Bangumi HTTP 503 Service Unavailable"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Immediately after failure: NEITHER wBound (already had Bangumi profile!) NOR wUnmatched is resolved!
+	page, err := s.ListEnrichmentRunFailedItems(ctx, run.ID, 20, 0)
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("page = (%+v, %v)", page, err)
+	}
+	if page.Items[0].EntityID != wBound.ID || page.Items[0].Resolved {
+		t.Fatalf("already-bound type-correction failure must NOT be falsely marked resolved: %+v", page.Items[0])
+	}
+	if page.Items[1].EntityID != wUnmatched.ID || page.Items[1].Resolved {
+		t.Fatalf("unmatched work failure must not be resolved yet: %+v", page.Items[1])
+	}
+
+	// Resolution path A: works.type corrected -> Resolved=true!
+	if _, err := s.db.ExecContext(ctx, `UPDATE works SET type='movie' WHERE id=?`, wBound.ID); err != nil {
+		t.Fatal(err)
+	}
+	page, err = s.ListEnrichmentRunFailedItems(ctx, run.ID, 20, 0)
+	if err != nil || !page.Items[0].Resolved {
+		t.Fatalf("type-corrected work should be resolved: %+v err=%v", page.Items[0], err)
+	}
+
+	// Reset type -> unresolved again; Resolution path B: raw_json detail fetched -> Resolved=true!
+	if _, err := s.db.ExecContext(ctx, `UPDATE works SET type='anime' WHERE id=?`, wBound.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateBangumiWorkProfileRaw(ctx, wBound.ID, json.RawMessage(`{"type":2,"platform":"TV"}`)); err != nil {
+		t.Fatal(err)
+	}
+	page, err = s.ListEnrichmentRunFailedItems(ctx, run.ID, 20, 0)
+	if err != nil || !page.Items[0].Resolved {
+		t.Fatalf("raw_json updated work should be resolved: %+v err=%v", page.Items[0], err)
+	}
+
+	// Reset raw_json -> unresolved again; Resolution path C: profile re-fetched after item updated_at -> Resolved=true!
+	if _, err := s.db.ExecContext(ctx, `UPDATE work_external_profiles SET raw_json='{"type":2}', fetched_at='2099-01-01T00:00:00.000Z' WHERE work_id=?`, wBound.ID); err != nil {
+		t.Fatal(err)
+	}
+	page, err = s.ListEnrichmentRunFailedItems(ctx, run.ID, 20, 0)
+	if err != nil || !page.Items[0].Resolved {
+		t.Fatalf("re-fetched profile work should be resolved: %+v err=%v", page.Items[0], err)
+	}
+
+	// Unmatched work resolves once a Bangumi profile is attached.
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO work_external_profiles(work_id,source,external_id,title,type,raw_json,fetched_at) VALUES(?,'bangumi','777','UnmatchedAnime','anime','{}','2026-01-01T00:00:00.000Z')`, wUnmatched.ID); err != nil {
+		t.Fatal(err)
+	}
+	page, err = s.ListEnrichmentRunFailedItems(ctx, run.ID, 20, 0)
+	if err != nil || !page.Items[1].Resolved {
+		t.Fatalf("newly matched work should be resolved: %+v err=%v", page.Items[1], err)
 	}
 }

@@ -48,6 +48,10 @@ type ArtistImageBackfillRun struct {
 	PauseReason, WaitSource, WaitingUntil                              string
 	WaitTotalMS, BudgetBaselineMS                                      int64
 	AutoResumeCount                                                    int
+	CreatedAt                                                          string
+	FinishedAt                                                         string
+	RecordedFailedCount                                                int
+	DetailAvailable                                                    bool
 }
 
 // MaxArtistImageBackfillAutoResumeRounds 与身份匹配 run 一致：限流自动恢复
@@ -238,9 +242,7 @@ func (s *Store) CompleteArtistImageBackfillItem(ctx context.Context, c ArtistIma
 	if err = requireArtistImageBackfillCheckpoint(ctx, tx, &c, artistID); err != nil {
 		return err
 	}
-	if len(errText) > 500 {
-		errText = errText[:500]
-	}
+	errText = SanitizeAndTruncateError(errText, DefaultDiagnosticErrorMaxRunes)
 	res, err := tx.ExecContext(ctx, `UPDATE artist_image_backfill_items SET status='completed',outcome=?,error=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status<>'completed'`, outcome, errText, c.ItemID)
 	if err != nil {
 		return err
@@ -257,6 +259,12 @@ func (s *Store) CompleteArtistImageBackfillItem(ctx context.Context, c ArtistIma
 }
 
 func (s *Store) TransitionArtistImageBackfillRun(ctx context.Context, id int64, action, reason string) error {
+	return s.TransitionArtistImageBackfillRunWithError(ctx, id, action, reason, "")
+}
+
+// TransitionArtistImageBackfillRunWithError transitions an image backfill run
+// and persists a sanitized error_message on failure or storage/runtime pause.
+func (s *Store) TransitionArtistImageBackfillRunWithError(ctx context.Context, id int64, action, reason, errMessage string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -269,6 +277,7 @@ func (s *Store) TransitionArtistImageBackfillRun(ctx context.Context, id int64, 
 	if err = tx.QueryRowContext(ctx, `SELECT status FROM artist_image_backfill_runs WHERE id=?`, id).Scan(&status); err != nil {
 		return err
 	}
+	sanitizedErr := SanitizeAndTruncateError(errMessage, DefaultDiagnosticErrorMaxRunes)
 	switch action {
 	case "resume":
 		if status != "paused" {
@@ -295,9 +304,9 @@ func (s *Store) TransitionArtistImageBackfillRun(ctx context.Context, id int64, 
 			}
 		}
 		if clearWaiting {
-			_, err = tx.ExecContext(ctx, `UPDATE artist_image_backfill_runs SET status='running',pause_reason='',waiting_until=NULL,budget_baseline_ms=wait_total_ms WHERE id=?`, id)
+			_, err = tx.ExecContext(ctx, `UPDATE artist_image_backfill_runs SET status='running',pause_reason='',error_message=NULL,waiting_until=NULL,budget_baseline_ms=wait_total_ms WHERE id=?`, id)
 		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE artist_image_backfill_runs SET status='running',pause_reason='',budget_baseline_ms=wait_total_ms WHERE id=?`, id)
+			_, err = tx.ExecContext(ctx, `UPDATE artist_image_backfill_runs SET status='running',pause_reason='',error_message=NULL,budget_baseline_ms=wait_total_ms WHERE id=?`, id)
 		}
 	case "auto_resume":
 		// 自动恢复重新校验持久化状态：先落地的人工暂停/停止优先。
@@ -330,9 +339,9 @@ func (s *Store) TransitionArtistImageBackfillRun(ctx context.Context, id int64, 
 			}
 		}
 		if clearWaiting {
-			_, err = tx.ExecContext(ctx, `UPDATE artist_image_backfill_runs SET status='running',pause_reason='',waiting_until=NULL,budget_baseline_ms=wait_total_ms,auto_resume_count=auto_resume_count+1 WHERE id=?`, id)
+			_, err = tx.ExecContext(ctx, `UPDATE artist_image_backfill_runs SET status='running',pause_reason='',error_message=NULL,waiting_until=NULL,budget_baseline_ms=wait_total_ms,auto_resume_count=auto_resume_count+1 WHERE id=?`, id)
 		} else {
-			_, err = tx.ExecContext(ctx, `UPDATE artist_image_backfill_runs SET status='running',pause_reason='',budget_baseline_ms=wait_total_ms,auto_resume_count=auto_resume_count+1 WHERE id=?`, id)
+			_, err = tx.ExecContext(ctx, `UPDATE artist_image_backfill_runs SET status='running',pause_reason='',error_message=NULL,budget_baseline_ms=wait_total_ms,auto_resume_count=auto_resume_count+1 WHERE id=?`, id)
 		}
 	case "pause", "cancel", "fail":
 		if status != "running" && !(action == "cancel" && status == "paused") {
@@ -341,11 +350,14 @@ func (s *Store) TransitionArtistImageBackfillRun(ctx context.Context, id int64, 
 		next := "paused"
 		if action == "fail" {
 			next = "failed"
+			if sanitizedErr == "" {
+				sanitizedErr = SanitizeAndTruncateError(reason, DefaultDiagnosticErrorMaxRunes)
+			}
 		}
 		if action == "cancel" {
 			next = "cancelled"
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE artist_image_backfill_runs SET status=?,pause_reason=?,finished_at=CASE WHEN ? IN ('cancelled','failed') THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END WHERE id=?`, next, reason, next, id)
+		_, err = tx.ExecContext(ctx, `UPDATE artist_image_backfill_runs SET status=?,pause_reason=?,error_message=CASE WHEN ?<>'' THEN ? ELSE error_message END,finished_at=CASE WHEN ? IN ('cancelled','failed') THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END WHERE id=?`, next, reason, sanitizedErr, sanitizedErr, next, id)
 	case "complete":
 		if status != "running" {
 			return ErrArtistImageBackfillState
@@ -393,10 +405,138 @@ func (s *Store) RecoverArtistImageBackfillRuns(ctx context.Context) (int64, erro
 	return n, nil
 }
 
-func (s *Store) DurableArtistImageBackfillRun(ctx context.Context, id int64) (ArtistImageBackfillRun, error) {
+const artistImageBackfillRunSelect = `SELECT r.id,r.status,r.mode,r.total_items,r.processed_items,r.cached_items,r.kept_items,r.replaced_items,r.cleared_items,r.candidate_items,r.no_url_items,r.skipped_items,r.failed_items,COALESCE(r.current_artist,''),COALESCE(r.error_message,''),r.pause_reason,r.wait_source,COALESCE(r.waiting_until,''),r.wait_total_ms,r.budget_baseline_ms,r.auto_resume_count,r.created_at,COALESCE(r.finished_at,''),(SELECT count(*) FROM artist_image_backfill_items i WHERE i.run_id=r.id AND i.outcome='failed') FROM artist_image_backfill_runs r`
+
+func scanArtistImageBackfillRun(row interface{ Scan(...any) error }) (ArtistImageBackfillRun, error) {
 	var r ArtistImageBackfillRun
-	err := s.db.QueryRowContext(ctx, `SELECT id,status,mode,total_items,processed_items,cached_items,kept_items,replaced_items,cleared_items,candidate_items,no_url_items,skipped_items,failed_items,COALESCE(current_artist,''),COALESCE(error_message,''),pause_reason,wait_source,COALESCE(waiting_until,''),wait_total_ms,budget_baseline_ms,auto_resume_count FROM artist_image_backfill_runs WHERE id=?`, id).Scan(&r.ID, &r.Status, &r.Mode, &r.Total, &r.Processed, &r.Cached, &r.Kept, &r.Replaced, &r.Cleared, &r.Candidate, &r.NoURL, &r.Skipped, &r.Failed, &r.Current, &r.ErrorMessage, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount)
-	return r, err
+	err := row.Scan(&r.ID, &r.Status, &r.Mode, &r.Total, &r.Processed, &r.Cached, &r.Kept, &r.Replaced, &r.Cleared, &r.Candidate, &r.NoURL, &r.Skipped, &r.Failed, &r.Current, &r.ErrorMessage, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount, &r.CreatedAt, &r.FinishedAt, &r.RecordedFailedCount)
+	if err != nil {
+		return r, err
+	}
+	r.ErrorMessage = SanitizeAndTruncateError(r.ErrorMessage, DefaultDiagnosticErrorMaxRunes)
+	r.DetailAvailable = r.Failed == 0 || r.RecordedFailedCount > 0
+	return r, nil
+}
+
+func (s *Store) DurableArtistImageBackfillRun(ctx context.Context, id int64) (ArtistImageBackfillRun, error) {
+	return scanArtistImageBackfillRun(s.db.QueryRowContext(ctx, artistImageBackfillRunSelect+` WHERE r.id=?`, id))
+}
+
+// ListArtistImageBackfillRuns returns recent artist image backfill runs ordered
+// newest first, enriched with timestamps, RecordedFailedCount, and
+// DetailAvailable.
+func (s *Store) ListArtistImageBackfillRuns(ctx context.Context, limit int) ([]ArtistImageBackfillRun, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows, err := s.db.QueryContext(ctx, artistImageBackfillRunSelect+` ORDER BY r.id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	runs := make([]ArtistImageBackfillRun, 0, limit)
+	for rows.Next() {
+		r, scanErr := scanArtistImageBackfillRun(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		runs = append(runs, r)
+	}
+	return runs, rows.Err()
+}
+
+// ListArtistImageBackfillFailedItems returns a paginated failure diagnostic
+// slice for one artist image backfill run, including full-run reason summary,
+// performer classification, and live resolved state (artist now has a custom or
+// cached avatar, was merged, or was deleted).
+func (s *Store) ListArtistImageBackfillFailedItems(ctx context.Context, runID int64, limit, offset int) (RunFailedItemPage, error) {
+	limit, offset = clampDiagnosticPage(limit, offset, 20)
+	var page RunFailedItemPage
+	page.RunID = runID
+	page.Limit = limit
+	page.Offset = offset
+	page.Items = []RunFailedItem{}
+	page.ReasonSummary = []DiagnosticReasonCount{}
+
+	if err := s.db.QueryRowContext(ctx, `SELECT status, failed_items, COALESCE(error_message,'') FROM artist_image_backfill_runs WHERE id=?`, runID).Scan(&page.RunStatus, &page.RunFailedCount, &page.RunErrorMessage); err != nil {
+		return RunFailedItemPage{}, err
+	}
+	page.RunErrorMessage = SanitizeAndTruncateError(page.RunErrorMessage, DefaultDiagnosticErrorMaxRunes)
+
+	errRows, err := s.db.QueryContext(ctx, `SELECT error FROM artist_image_backfill_items WHERE run_id=? AND outcome='failed' ORDER BY id ASC`, runID)
+	if err != nil {
+		return RunFailedItemPage{}, err
+	}
+	var allErrors []string
+	for errRows.Next() {
+		var raw string
+		if scanErr := errRows.Scan(&raw); scanErr != nil {
+			errRows.Close()
+			return RunFailedItemPage{}, scanErr
+		}
+		allErrors = append(allErrors, SanitizeAndTruncateError(raw, DefaultDiagnosticErrorMaxRunes))
+	}
+	if err := errRows.Err(); err != nil {
+		errRows.Close()
+		return RunFailedItemPage{}, err
+	}
+	errRows.Close()
+
+	page.RecordedTotal = len(allErrors)
+	page.Total = page.RecordedTotal
+	page.DetailAvailable = page.RunFailedCount == 0 || page.RecordedTotal > 0
+	page.ReasonSummary = SummarizeDiagnosticReasons(allErrors)
+	if page.RecordedTotal == 0 || offset >= page.RecordedTotal {
+		return page, nil
+	}
+
+	rows, err := s.db.QueryContext(ctx, `SELECT
+			i.id,
+			i.run_id,
+			i.artist_id,
+			COALESCE(NULLIF(a.user_display_name, ''), NULLIF(a.display_name, ''), i.artist_name),
+			CASE WHEN a.id IS NOT NULL AND `+artistBiographyPerformerPredicate+` THEN 1 ELSE 0 END,
+			COALESCE(i.outcome, 'failed'),
+			i.error,
+			i.updated_at,
+			CASE WHEN a.id IS NULL
+				OR a.merged_into_artist_id IS NOT NULL
+				OR EXISTS(SELECT 1 FROM artist_custom_images ci WHERE ci.artist_id=a.id)
+				OR EXISTS(SELECT 1 FROM artist_custom_images ci JOIN artists ma ON ma.id=ci.artist_id WHERE ma.merged_into_artist_id=a.id)
+				OR EXISTS(SELECT 1 FROM artist_image_cache c WHERE c.artist_id=a.id AND COALESCE(c.cache_path,'')<>'')
+				OR EXISTS(SELECT 1 FROM artist_image_cache c JOIN artists ma ON ma.id=c.artist_id WHERE ma.merged_into_artist_id=a.id AND COALESCE(c.cache_path,'')<>'')
+				THEN 1 ELSE 0 END
+		FROM artist_image_backfill_items i
+		LEFT JOIN artists a ON a.id=i.artist_id
+		WHERE i.run_id=? AND i.outcome='failed'
+		ORDER BY i.id ASC
+		LIMIT ? OFFSET ?`, runID, limit, offset)
+	if err != nil {
+		return RunFailedItemPage{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item RunFailedItem
+		var isPerf, resolved int
+		if scanErr := rows.Scan(
+			&item.ID, &item.RunID, &item.EntityID, &item.Title, &isPerf,
+			&item.Outcome, &item.Error, &item.UpdatedAt, &resolved,
+		); scanErr != nil {
+			return RunFailedItemPage{}, scanErr
+		}
+		item.EntityKind = "artist"
+		item.IsPerformer = isPerf != 0
+		item.Resolved = resolved != 0
+		item.Error = SanitizeAndTruncateError(item.Error, DefaultDiagnosticErrorMaxRunes)
+		page.Items = append(page.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return RunFailedItemPage{}, err
+	}
+	return page, nil
 }
 
 func (s *Store) UnfinishedArtistImageBackfillRun(ctx context.Context) (ArtistImageBackfillRun, error) {

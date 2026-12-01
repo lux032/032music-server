@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -593,5 +594,102 @@ func TestArtistBiographyBackfillScopesAndTranslatable(t *testing.T) {
 	hasTrans, err = f.store.ArtistHasTranslatableBiography(f.ctx, creditMissing)
 	if err != nil || !hasTrans {
 		t.Fatalf("merged source wikipedia row must be translatable: (%v, %v)", hasTrans, err)
+	}
+}
+
+func TestArtistBiographyBackfillRunHistoryDeadErrorAndFailedItems(t *testing.T) {
+	f := newBackfillFixture(t)
+	ctx := f.ctx
+	s := f.store
+
+	if err := s.ImportTrack(ctx, ImportInput{
+		LibraryID: f.library, RelativePath: "bio_diag/1.flac", FileSize: 100, ModifiedAtNS: 1,
+		Metadata: metadata.AudioMetadata{
+			Title: "T1", Album: "A1", Artists: []string{"BioPerf"}, AlbumArtists: []string{"BioPerf"},
+			Composer: "BioCredit", DiscNumber: 1, TrackNumber: 1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	perfID := f.artistID(t, "BioPerf")
+	creditID := f.artistID(t, "BioCredit")
+
+	// Legacy run with failed=2 and 0 items -> DetailAvailable=false.
+	legacyRes, err := s.db.ExecContext(ctx, `INSERT INTO artist_biography_backfill_runs(status,mode,scope,total_items,processed_items,failed_items,finished_at) VALUES('completed','missing','all',2,2,2,'2026-01-01T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRunID, _ := legacyRes.LastInsertId()
+
+	runID, err := s.CreateArtistBiographyBackfillRunWithOptions(ctx, "missing", "all", []ArtistBiographyBackfillCandidate{
+		{ID: perfID, Name: "BioPerf"},
+		{ID: creditID, Name: "BioCredit"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Dead error_message fix: pause with storage_or_runtime_error writes sanitized error_message, resume clears it.
+	if err := s.TransitionArtistBiographyBackfillRunWithError(ctx, runID, "pause", "storage_or_runtime_error", "sqlite busy api_key=bio-run-secret"); err != nil {
+		t.Fatal(err)
+	}
+	paused, err := s.DurableArtistBiographyBackfillRun(ctx, runID)
+	if err != nil || paused.Status != "paused" || paused.PauseReason != "storage_or_runtime_error" || strings.Contains(paused.ErrorMessage, "bio-run-secret") || !strings.Contains(paused.ErrorMessage, "[REDACTED]") {
+		t.Fatalf("paused bio run = (%+v, %v)", paused, err)
+	}
+	if err := s.TransitionArtistBiographyBackfillRun(ctx, runID, "resume", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	it1, err := s.ClaimArtistBiographyBackfillItem(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteArtistBiographyBackfillItem(ctx, ArtistBiographyBackfillCheckpoint{RunID: runID, ItemID: it1.ID, ClaimToken: it1.ClaimToken}, "failed", `Get "https://ws.audioscrobbler.com/?api_key=bio-item-secret": context deadline exceeded after 60s`); err != nil {
+		t.Fatal(err)
+	}
+	it2, err := s.ClaimArtistBiographyBackfillItem(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteArtistBiographyBackfillItem(ctx, ArtistBiographyBackfillCheckpoint{RunID: runID, ItemID: it2.ID, ClaimToken: it2.ClaimToken}, "failed", "HTTP 401 Unauthorized from AI service"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionArtistBiographyBackfillRun(ctx, runID, "complete", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fill biography for perfID after run -> Resolved=true for perfID, false for creditID.
+	if err := s.UpsertArtistBiography(ctx, perfID, ArtistBiography{Source: "wikipedia", Language: "zh", Biography: "补全成功", Status: "found"}); err != nil {
+		t.Fatal(err)
+	}
+
+	runs, err := s.ListArtistBiographyBackfillRuns(ctx, 10)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("ListArtistBiographyBackfillRuns = (%+v, %v)", runs, err)
+	}
+	if runs[0].ID != runID || runs[0].RecordedFailedCount != 2 || !runs[0].DetailAvailable || runs[0].CreatedAt == "" || runs[0].FinishedAt == "" {
+		t.Fatalf("runs[0] = %+v", runs[0])
+	}
+	if runs[1].ID != legacyRunID || runs[1].DetailAvailable || runs[1].RecordedFailedCount != 0 {
+		t.Fatalf("runs[1] = %+v", runs[1])
+	}
+
+	page, err := s.ListArtistBiographyBackfillFailedItems(ctx, runID, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.DetailAvailable || page.Total != 2 || page.RecordedTotal != 2 || page.RunFailedCount != 2 || len(page.Items) != 2 || len(page.ReasonSummary) != 2 {
+		t.Fatalf("page = %+v", page)
+	}
+	if page.Items[0].EntityID != perfID || !page.Items[0].IsPerformer || !page.Items[0].Resolved || strings.Contains(page.Items[0].Error, "bio-item-secret") {
+		t.Fatalf("item0 = %+v", page.Items[0])
+	}
+	if page.Items[1].EntityID != creditID || page.Items[1].IsPerformer || page.Items[1].Resolved {
+		t.Fatalf("item1 = %+v", page.Items[1])
+	}
+
+	if _, err := s.ListArtistBiographyBackfillFailedItems(ctx, 999999, 20, 0); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing run err = %v", err)
 	}
 }

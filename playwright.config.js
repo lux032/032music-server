@@ -9,7 +9,10 @@ module.exports = defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:45439',
     trace: 'retain-on-failure',
-    screenshot: 'only-on-failure'
+    screenshot: 'only-on-failure',
+    ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+      ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } }
+      : {})
   },
   globalSetup: './scripts/e2e-global-setup.mjs',
   globalTeardown: './scripts/e2e-global-teardown.mjs',

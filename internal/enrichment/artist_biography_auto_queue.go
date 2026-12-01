@@ -200,6 +200,46 @@ func (m *Manager) ArtistBiographyAutoQueueStatus(ctx context.Context) ArtistBiog
 	return out
 }
 
+// RetryFailedArtistBiographyAutoQueueItem retries a single failed biography
+// auto-queue row using a status='failed' guard and wakes the background worker
+// when the row transitions back to pending.
+func (m *Manager) RetryFailedArtistBiographyAutoQueueItem(ctx context.Context, artistID int64) (storage.AutoQueueActionResult, error) {
+	res, err := m.store.RetryFailedArtistBiographyAutoQueueItem(ctx, artistID)
+	if err != nil {
+		return res, err
+	}
+	if res.Matched {
+		m.WakeAutoBiographyQueue()
+	}
+	return res, nil
+}
+
+// RetryFailedArtistBiographyAutoQueueItems retries the explicitly specified
+// failed biography auto-queue items (1..100 IDs) and wakes the worker if any
+// row transitioned to pending.
+func (m *Manager) RetryFailedArtistBiographyAutoQueueItems(ctx context.Context, artistIDs []int64) (int64, error) {
+	affected, err := m.store.RetryFailedArtistBiographyAutoQueueItems(ctx, artistIDs)
+	if err != nil {
+		return 0, err
+	}
+	if affected > 0 {
+		m.WakeAutoBiographyQueue()
+	}
+	return affected, nil
+}
+
+// DismissFailedArtistBiographyAutoQueueItem removes a single failed biography
+// auto-queue row with a status='failed' state guard.
+func (m *Manager) DismissFailedArtistBiographyAutoQueueItem(ctx context.Context, artistID int64) (storage.AutoQueueActionResult, error) {
+	return m.store.DismissFailedArtistBiographyAutoQueueItem(ctx, artistID)
+}
+
+// ClearFailedArtistBiographyAutoQueueItems removes the explicitly specified
+// failed biography auto-queue rows (1..100 IDs) with a status='failed' guard.
+func (m *Manager) ClearFailedArtistBiographyAutoQueueItems(ctx context.Context, artistIDs []int64) (int64, error) {
+	return m.store.ClearFailedArtistBiographyAutoQueueItems(ctx, artistIDs)
+}
+
 func (m *Manager) retryAutoBioDBTransition(fn func() error) error {
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {

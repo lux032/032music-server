@@ -1408,3 +1408,21 @@ func TestArtistBiographyBackfillCreditsScopeAndPauseResume(t *testing.T) {
 		t.Fatalf("all run finished = %+v, want completed scope=all total=1 filled=1", allFinished)
 	}
 }
+
+func TestArtistBiographyBackfillFailureWritesSanitizedErrorMessage(t *testing.T) {
+	bt := newBioTransport()
+	manager, artistID := bioBackfillManager(t, bt, "BioFailErrArtist")
+	ctx := context.Background()
+	runID, err := manager.store.CreateArtistBiographyBackfillRun(ctx, []storage.ArtistBiographyBackfillCandidate{{ID: artistID, Name: "BioFailErrArtist"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.artistBiographyBackfillFailure(runID, errors.New(`sqlite readonly database https://ws.audioscrobbler.com/?api_key=bio-deadcol-secret`))
+	run, err := manager.store.DurableArtistBiographyBackfillRun(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "paused" || run.PauseReason != "storage_or_runtime_error" || run.ErrorMessage == "" || strings.Contains(run.ErrorMessage, "bio-deadcol-secret") || !strings.Contains(run.ErrorMessage, "[REDACTED]") {
+		t.Fatalf("bio run after failure = %+v", run)
+	}
+}

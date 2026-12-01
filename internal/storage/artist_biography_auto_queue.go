@@ -9,6 +9,51 @@ import (
 	"time"
 )
 
+// ArtistBiographyAutoQueueMaxAttempts is the maximum retry attempts before a
+// biography auto-queue row enters terminal status='failed'.
+const ArtistBiographyAutoQueueMaxAttempts = 3
+
+// ErrAutoQueueInvalidBatch indicates an invalid explicit artistIDs batch for
+// auto-queue bulk retry/clear operations (must contain 1..100 positive IDs).
+var ErrAutoQueueInvalidBatch = errors.New("auto queue batch requires 1 to 100 positive artist IDs")
+
+// AutoQueueActionResult reports the state-guarded outcome of a single-item
+// auto-queue retry or dismiss write so HTTP handlers can respond idempotently
+// without clobbering running/pending rows.
+type AutoQueueActionResult struct {
+	ArtistID int64  `json:"artistId"`
+	Matched  bool   `json:"matched"`
+	Status   string `json:"status"`
+}
+
+// ArtistBiographyAutoQueueFailedItem is one active (non-stale) failed entry in
+// artist_biography_auto_queue enriched with performer classification and
+// double-boundary sanitized error text.
+type ArtistBiographyAutoQueueFailedItem struct {
+	ArtistID      int64  `json:"artistId"`
+	ArtistName    string `json:"artistName"`
+	IsPerformer   bool   `json:"isPerformer"`
+	TriggerSource string `json:"triggerSource"`
+	Status        string `json:"status"`
+	Attempts      int    `json:"attempts"`
+	MaxAttempts   int    `json:"maxAttempts"`
+	LastError     string `json:"lastError"`
+	NextRetryAt   string `json:"nextRetryAt,omitempty"`
+	CreatedAt     string `json:"createdAt"`
+	UpdatedAt     string `json:"updatedAt"`
+}
+
+// ArtistBiographyAutoQueueFailurePage is a paginated snapshot of active failed
+// biography auto-queue rows plus a reason summary aggregated across all
+// matching failed items.
+type ArtistBiographyAutoQueueFailurePage struct {
+	Items         []ArtistBiographyAutoQueueFailedItem `json:"items"`
+	Total         int                                  `json:"total"`
+	Limit         int                                  `json:"limit"`
+	Offset        int                                  `json:"offset"`
+	ReasonSummary []DiagnosticReasonCount              `json:"reasonSummary"`
+}
+
 // ArtistBiographyAutoQueueItem represents a newly confirmed-identity artist
 // (performer or backstage credit) queued for background biography enrichment
 // with persistent exponential-backoff retries.
@@ -339,25 +384,343 @@ func (s *Store) RecoverArtistBiographyAutoQueue(ctx context.Context) (int64, err
 }
 
 // ArtistBiographyAutoQueueStats reports current pending, immediately-ready
-// pending, running, and failed counts plus the earliest future retry timestamp.
+// pending, running, and non-stale failed counts plus the earliest future retry
+// timestamp. Stale failed entries (merged/deleted artists or artists that
+// already have a biography) are excluded and lazily removed.
 func (s *Store) ArtistBiographyAutoQueueStats(ctx context.Context) (ArtistBiographyAutoQueueStats, error) {
 	var stats ArtistBiographyAutoQueueStats
+	var staleFailed int
+	activePred, activeArgs := s.artistBiographyAutoQueueActiveFailedSQL(ctx, "a")
+	args := make([]any, 0, len(activeArgs)*2)
+	args = append(args, activeArgs...)
+	args = append(args, activeArgs...)
 	err := s.db.QueryRowContext(ctx, `SELECT
-		COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status='pending' AND next_retry_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status='running' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END), 0),
-		COALESCE(MIN(CASE WHEN status='pending' AND next_retry_at>strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN next_retry_at END), '')
-	FROM artist_biography_auto_queue`).Scan(&stats.Pending, &stats.ReadyPending, &stats.Running, &stats.Failed, &stats.NextRetryAt)
-	return stats, err
+		COALESCE(SUM(CASE WHEN q.status='pending' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN q.status='pending' AND q.next_retry_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN q.status='running' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN q.status='failed' AND `+activePred+` THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN q.status='failed' AND NOT `+activePred+` THEN 1 ELSE 0 END), 0),
+		COALESCE(MIN(CASE WHEN q.status='pending' AND q.next_retry_at>strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN q.next_retry_at END), '')
+	FROM artist_biography_auto_queue q
+	LEFT JOIN artists a ON a.id=q.artist_id`, args...).Scan(&stats.Pending, &stats.ReadyPending, &stats.Running, &stats.Failed, &staleFailed, &stats.NextRetryAt)
+	if err != nil {
+		return stats, err
+	}
+	if staleFailed > 0 {
+		_, _ = s.PruneStaleFailedArtistBiographyAutoQueue(ctx)
+	}
+	return stats, nil
+}
+
+func (s *Store) artistBiographyAutoQueueActiveFailedSQL(ctx context.Context, alias string) (string, []any) {
+	dispSQL, dispArgs := artistBiographyDisplayableSQL(alias, s.biographySettingsOrDefault(ctx))
+	pred := `(` + alias + `.id IS NOT NULL AND ` + alias + `.merged_into_artist_id IS NULL AND COALESCE(` + alias + `.user_biography,'')='' AND NOT ` + dispSQL + `)`
+	return pred, dispArgs
+}
+
+// PruneStaleFailedArtistBiographyAutoQueue atomically deletes status='failed'
+// rows whose artist is missing, merged, or already has a manual/displayable
+// biography inside a single guarded DELETE statement (eliminating TOCTOU).
+func (s *Store) PruneStaleFailedArtistBiographyAutoQueue(ctx context.Context) (int64, error) {
+	dispSQL, dispArgs := artistBiographyDisplayableSQL("a", s.biographySettingsOrDefault(ctx))
+	query := `DELETE FROM artist_biography_auto_queue
+		WHERE status='failed'
+		  AND NOT EXISTS(
+			SELECT 1 FROM artists a
+			WHERE a.id=artist_biography_auto_queue.artist_id
+			  AND a.merged_into_artist_id IS NULL
+			  AND COALESCE(a.user_biography,'')=''
+			  AND NOT ` + dispSQL + `
+		  )`
+	var deleted int64
+	err := withBusyRetry(ctx, func() error {
+		res, execErr := s.db.ExecContext(ctx, query, dispArgs...)
+		if execErr != nil {
+			return execErr
+		}
+		deleted, execErr = res.RowsAffected()
+		return execErr
+	})
+	return deleted, err
+}
+
+// ListFailedArtistBiographyAutoQueueItems returns a paginated list of active
+// failed biography auto-queue rows, lazily pruning stale failed rows first and
+// aggregating diagnostic reason counts over all matching failed items.
+func (s *Store) ListFailedArtistBiographyAutoQueueItems(ctx context.Context, limit, offset int) (ArtistBiographyAutoQueueFailurePage, error) {
+	limit, offset = clampDiagnosticPage(limit, offset, 20)
+	_, _ = s.PruneStaleFailedArtistBiographyAutoQueue(ctx)
+
+	activePred, activeArgs := s.artistBiographyAutoQueueActiveFailedSQL(ctx, "a")
+	errRows, err := s.db.QueryContext(ctx, `SELECT q.last_error
+		FROM artist_biography_auto_queue q
+		JOIN artists a ON a.id=q.artist_id
+		WHERE q.status='failed' AND `+activePred, activeArgs...)
+	if err != nil {
+		return ArtistBiographyAutoQueueFailurePage{}, err
+	}
+	var allErrors []string
+	for errRows.Next() {
+		var raw string
+		if scanErr := errRows.Scan(&raw); scanErr != nil {
+			errRows.Close()
+			return ArtistBiographyAutoQueueFailurePage{}, scanErr
+		}
+		allErrors = append(allErrors, SanitizeAndTruncateError(raw, DefaultDiagnosticErrorMaxRunes))
+	}
+	if err := errRows.Err(); err != nil {
+		errRows.Close()
+		return ArtistBiographyAutoQueueFailurePage{}, err
+	}
+	errRows.Close()
+
+	page := ArtistBiographyAutoQueueFailurePage{
+		Items:         []ArtistBiographyAutoQueueFailedItem{},
+		Total:         len(allErrors),
+		Limit:         limit,
+		Offset:        offset,
+		ReasonSummary: SummarizeDiagnosticReasons(allErrors),
+	}
+	if page.Total == 0 || offset >= page.Total {
+		return page, nil
+	}
+
+	queryArgs := make([]any, 0, len(activeArgs)+2)
+	queryArgs = append(queryArgs, activeArgs...)
+	queryArgs = append(queryArgs, limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT q.artist_id,
+			COALESCE(a.user_display_name, a.display_name),
+			CASE WHEN `+artistBiographyPerformerPredicate+` THEN 1 ELSE 0 END,
+			q.trigger_source,
+			q.status,
+			q.attempts,
+			q.last_error,
+			COALESCE(q.next_retry_at, ''),
+			q.created_at,
+			q.updated_at
+		FROM artist_biography_auto_queue q
+		JOIN artists a ON a.id=q.artist_id
+		WHERE q.status='failed' AND `+activePred+`
+		ORDER BY q.updated_at DESC, q.artist_id DESC
+		LIMIT ? OFFSET ?`, queryArgs...)
+	if err != nil {
+		return ArtistBiographyAutoQueueFailurePage{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item ArtistBiographyAutoQueueFailedItem
+		var isPerf int
+		if scanErr := rows.Scan(
+			&item.ArtistID, &item.ArtistName, &isPerf, &item.TriggerSource, &item.Status,
+			&item.Attempts, &item.LastError, &item.NextRetryAt, &item.CreatedAt, &item.UpdatedAt,
+		); scanErr != nil {
+			return ArtistBiographyAutoQueueFailurePage{}, scanErr
+		}
+		item.IsPerformer = isPerf != 0
+		item.MaxAttempts = ArtistBiographyAutoQueueMaxAttempts
+		item.LastError = SanitizeAndTruncateError(item.LastError, DefaultDiagnosticErrorMaxRunes)
+		page.Items = append(page.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return ArtistBiographyAutoQueueFailurePage{}, err
+	}
+	return page, nil
+}
+
+// RetryFailedArtistBiographyAutoQueueItem resets a single failed biography
+// auto-queue row back to immediately-ready pending using a strict status='failed'
+// state guard. If the row is no longer failed (e.g. running, pending, or absent),
+// it returns Matched=false along with the current row status without modifying it.
+func (s *Store) RetryFailedArtistBiographyAutoQueueItem(ctx context.Context, artistID int64) (AutoQueueActionResult, error) {
+	out := AutoQueueActionResult{ArtistID: artistID}
+	if artistID <= 0 {
+		return out, nil
+	}
+	err := withBusyRetry(ctx, func() error {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		res, err := tx.ExecContext(ctx, `UPDATE artist_biography_auto_queue
+			SET status='pending',
+			    attempts=0,
+			    next_retry_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+			    last_error='',
+			    revision=revision+1,
+			    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+			WHERE artist_id=? AND status='failed'`, artistID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			out.Matched = true
+			out.Status = "pending"
+			return nil
+		}
+		var curStatus string
+		if scanErr := tx.QueryRowContext(ctx, `SELECT status FROM artist_biography_auto_queue WHERE artist_id=?`, artistID).Scan(&curStatus); scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+			return scanErr
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		out.Matched = false
+		out.Status = curStatus
+		return nil
+	})
+	return out, err
+}
+
+// DismissFailedArtistBiographyAutoQueueItem deletes a single failed biography
+// auto-queue row using a strict status='failed' state guard. If the row is not
+// currently failed, it returns Matched=false and the current row status.
+func (s *Store) DismissFailedArtistBiographyAutoQueueItem(ctx context.Context, artistID int64) (AutoQueueActionResult, error) {
+	out := AutoQueueActionResult{ArtistID: artistID}
+	if artistID <= 0 {
+		return out, nil
+	}
+	err := withBusyRetry(ctx, func() error {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		res, err := tx.ExecContext(ctx, `DELETE FROM artist_biography_auto_queue WHERE artist_id=? AND status='failed'`, artistID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			out.Matched = true
+			out.Status = ""
+			return nil
+		}
+		var curStatus string
+		if scanErr := tx.QueryRowContext(ctx, `SELECT status FROM artist_biography_auto_queue WHERE artist_id=?`, artistID).Scan(&curStatus); scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+			return scanErr
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		out.Matched = false
+		out.Status = curStatus
+		return nil
+	})
+	return out, err
+}
+
+// RetryFailedArtistBiographyAutoQueueItems resets the explicitly specified
+// failed biography auto-queue rows (1..100 deduplicated positive IDs) back to
+// ready pending with an AND status='failed' guard.
+func (s *Store) RetryFailedArtistBiographyAutoQueueItems(ctx context.Context, artistIDs []int64) (int64, error) {
+	ids, err := NormalizeAutoQueueBatchIDs(artistIDs)
+	if err != nil {
+		return 0, err
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	var affected int64
+	err = withBusyRetry(ctx, func() error {
+		res, execErr := s.db.ExecContext(ctx, `UPDATE artist_biography_auto_queue
+			SET status='pending',
+			    attempts=0,
+			    next_retry_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+			    last_error='',
+			    revision=revision+1,
+			    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+			WHERE status='failed' AND artist_id IN (`+sqlPlaceholders(len(ids))+`)`, args...)
+		if execErr != nil {
+			return execErr
+		}
+		affected, execErr = res.RowsAffected()
+		return execErr
+	})
+	return affected, err
+}
+
+// ClearFailedArtistBiographyAutoQueueItems deletes the explicitly specified
+// failed biography auto-queue rows (1..100 deduplicated positive IDs) with an
+// AND status='failed' guard so newly arrived or running rows are untouched.
+func (s *Store) ClearFailedArtistBiographyAutoQueueItems(ctx context.Context, artistIDs []int64) (int64, error) {
+	ids, err := NormalizeAutoQueueBatchIDs(artistIDs)
+	if err != nil {
+		return 0, err
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	var affected int64
+	err = withBusyRetry(ctx, func() error {
+		res, execErr := s.db.ExecContext(ctx, `DELETE FROM artist_biography_auto_queue WHERE status='failed' AND artist_id IN (`+sqlPlaceholders(len(ids))+`)`, args...)
+		if execErr != nil {
+			return execErr
+		}
+		affected, execErr = res.RowsAffected()
+		return execErr
+	})
+	return affected, err
+}
+
+// NormalizeAutoQueueBatchIDs validates that an explicit bulk batch contains
+// between 1 and 100 positive artist IDs and returns a deduplicated slice
+// preserving input order.
+func NormalizeAutoQueueBatchIDs(raw []int64) ([]int64, error) {
+	if len(raw) == 0 || len(raw) > 100 {
+		return nil, ErrAutoQueueInvalidBatch
+	}
+	seen := make(map[int64]struct{}, len(raw))
+	out := make([]int64, 0, len(raw))
+	for _, id := range raw {
+		if id <= 0 {
+			return nil, ErrAutoQueueInvalidBatch
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil, ErrAutoQueueInvalidBatch
+	}
+	return out, nil
+}
+
+func clampDiagnosticPage(limit, offset, defaultLimit int) (int, int) {
+	if defaultLimit <= 0 {
+		defaultLimit = 20
+	}
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
 }
 
 func trimAutoQueueErr(errText string) string {
-	errText = strings.TrimSpace(errText)
-	if runes := []rune(errText); len(runes) > 400 {
-		errText = strings.TrimSpace(string(runes[:400]))
-	}
-	return errText
+	return SanitizeAndTruncateError(errText, DefaultDiagnosticErrorMaxRunes)
 }
 
 func backoffSecondsCeil(backoff time.Duration) int {

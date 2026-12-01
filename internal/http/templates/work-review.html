@@ -79,8 +79,80 @@
       </article>
       {{else}}
       {{with .LastAIRun}}
-      <p class="muted run-last" style="margin-top:8px;">最近一次 AI 预审：#{{.ID}}（{{aiReviewScopeLabel .Scope}}）· {{runStatusLabel .Status}} · 处理 {{.Processed}}/{{.Total}} · 自动处理 {{.AutoApplied}} · 建议 {{.Recommended}} · 不确定 {{.Uncertain}}{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</p>
+      {{$aiDur := formatDurationRange .CreatedAt .FinishedAt}}
+      <div class="ai-review-runs-wrap">
+        <div class="run-row">
+          <div class="run-row-head">
+            <span class="run-row-title">最近一次 AI 预审：#{{.ID}}（{{aiReviewScopeLabel .Scope}}）<span class="run-latest-tag">最近</span></span>
+            <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+          </div>
+          {{if or .CreatedAt .FinishedAt $aiDur}}
+          <span class="run-row-time">{{if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if $aiDur}} · 耗时 {{$aiDur}}{{end}}</span>
+          {{end}}
+          {{if .ErrorMessage}}
+          <div class="job-danger-box">
+            <div class="job-danger-main">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+              <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+            </div>
+            <div class="job-danger-actions">
+              <a class="secondary-button compact-button" href="/admin/settings/ai">前往 AI 设置</a>
+            </div>
+          </div>
+          {{end}}
+          <div class="run-counts-row">
+            <span>处理 {{.Processed}} / {{.Total}} · 自动处理 {{.AutoApplied}} · 建议 {{.Recommended}} · 不确定 {{.Uncertain}} · 跳过 {{.Skipped}}{{if eq .Failed 0}} · 失败 0{{end}}</span>
+            {{if gt .Failed 0}}
+              {{if .DetailAvailable}}
+              <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:ai:{{.ID}}">失败 {{.Failed}}</button>
+              {{else}}
+              <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+              {{end}}
+            {{end}}
+          </div>
+        </div>
+      </div>
       {{end}}
+      {{end}}
+      {{$earlierWorkAI := 0}}
+      {{range .AIRunHistory}}{{if and (or (not $.LastAIRun) (ne .ID $.LastAIRun.ID)) (or (not $.ActiveAIRun) (ne .ID $.ActiveAIRun.ID))}}{{$earlierWorkAI = add $earlierWorkAI 1}}{{end}}{{end}}
+      {{if gt $earlierWorkAI 0}}
+      <details class="history-disclosure" style="margin-top:10px;">
+        <summary><span>更早记录（{{$earlierWorkAI}} 条）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-chevron-down"></use></svg></summary>
+        <div class="history-list">
+          {{range .AIRunHistory}}
+            {{if and (or (not $.LastAIRun) (ne .ID $.LastAIRun.ID)) (or (not $.ActiveAIRun) (ne .ID $.ActiveAIRun.ID))}}
+            <div class="run-row">
+              <div class="run-row-head">
+                <span class="run-row-title">#{{.ID}} · {{aiReviewScopeLabel .Scope}}</span>
+                <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+              </div>
+              {{if or .CreatedAt .FinishedAt .Duration}}
+              <span class="run-row-time">{{if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}} · 耗时 {{.Duration}}{{end}}</span>
+              {{end}}
+              {{if .ErrorMessage}}
+              <div class="job-danger-box">
+                <div class="job-danger-main">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                  <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+                </div>
+              </div>
+              {{end}}
+              <div class="run-counts-row">
+                <span>处理 {{.Processed}} / {{.Total}} · 自动处理 {{.AutoApplied}} · 建议 {{.Recommended}} · 不确定 {{.Uncertain}} · 跳过 {{.Skipped}}{{if eq .Failed 0}} · 失败 0{{end}}</span>
+                {{if gt .Failed 0}}
+                  {{if .DetailAvailable}}
+                  <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:ai:{{.ID}}">失败 {{.Failed}}</button>
+                  {{else}}
+                  <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+                  {{end}}
+                {{end}}
+              </div>
+            </div>
+            {{end}}
+          {{end}}
+        </div>
+      </details>
       {{end}}
 
       <div class="ai-filter-row">

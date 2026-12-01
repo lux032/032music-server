@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -965,20 +966,76 @@ func (a *App) renderLibrary(w http.ResponseWriter, data libraryPageData, err err
 }
 
 func (a *App) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	job := latestScan(a.store, r)
-	stats, err := a.cachedStatistics(r.Context(), scanCacheKey(job))
+	stats, err := a.cachedStatistics(r.Context(), latestAnyScanKey(a.store, r.Context(), job))
 	if err != nil {
 		writeAPIError(w, 500, "statistics_unavailable", err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"statistics": stats, "scan": job})
+	finished, hasFinished := latestFinishedRegularScan(a.store, r.Context())
+	var (
+		diagJobID             int64
+		finishedJobStatus     string
+		failedFiles           int64
+		recordedErrorCount    int64
+		detailAvailable       bool
+		latestJobErrorMessage string
+		isMountProtected      bool
+		diagKey               string
+	)
+	if hasFinished {
+		diagJobID = finished.ID
+		finishedJobStatus = finished.Status
+		failedFiles = finished.FailedFiles
+		recordedErrorCount = finished.RecordedErrorCount
+		detailAvailable = finished.DetailAvailable
+		latestJobErrorMessage = finished.ErrorMessage
+		isMountProtected = finished.Status == "failed" && isMountProtectedScanError(finished.ErrorMessage)
+		if finished.ID > 0 && (finished.Status == "failed" || finished.FailedFiles > 0 || finished.RecordedErrorCount > 0) {
+			diagKey = fmt.Sprintf("scan:%d", finished.ID)
+		}
+	}
+	writeJSON(w, 200, map[string]any{
+		"statistics":              stats,
+		"scan":                    job,
+		"latestJobId":             job.ID,
+		"latestJobStatus":         job.Status,
+		"diagJobId":               diagJobID,
+		"latestFinishedJobId":     diagJobID,
+		"latestFinishedJobStatus": finishedJobStatus,
+		"latestJobErrorMessage":   latestJobErrorMessage,
+		"failedFiles":             failedFiles,
+		"recordedErrorCount":      recordedErrorCount,
+		"detailAvailable":         detailAvailable,
+		"isMountProtected":        isMountProtected,
+		"diagKey":                 diagKey,
+	})
 }
 func latestScan(store *storage.Store, r *http.Request) storage.ScanJob {
-	job, err := store.LatestScanJob(r.Context())
+	job, err := store.LatestRegularScanJob(r.Context())
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.ScanJob{Status: "never"}
 	}
+	if err != nil {
+		return storage.ScanJob{Status: "never"}
+	}
+	job.ErrorMessage = storage.SanitizeAndTruncateError(job.ErrorMessage, storage.DefaultDiagnosticErrorMaxRunes)
 	return job
+}
+func latestFinishedRegularScan(store *storage.Store, ctx context.Context) (storage.ScanJob, bool) {
+	job, err := store.LatestFinishedRegularScanJob(ctx)
+	if err != nil {
+		return storage.ScanJob{}, false
+	}
+	job.ErrorMessage = storage.SanitizeAndTruncateError(job.ErrorMessage, storage.DefaultDiagnosticErrorMaxRunes)
+	return job, true
+}
+func latestAnyScanKey(store *storage.Store, ctx context.Context, fallback storage.ScanJob) string {
+	if latest, err := store.LatestScanJob(ctx); err == nil {
+		return scanCacheKey(latest)
+	}
+	return scanCacheKey(fallback)
 }
 func (a *App) handleStartScan(w http.ResponseWriter, r *http.Request) {
 	if !a.validCSRF(r) {

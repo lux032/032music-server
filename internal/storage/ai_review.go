@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/lux032/032music-server/internal/metadata"
 )
 
 // AIReviewMode controls how AI participates in a review module.
@@ -445,22 +447,61 @@ func (s *Store) batchAIDecisionTargetSummaries(ctx context.Context, decisions []
 // ---------------------------------------------------------------- runs
 
 type AIReviewRun struct {
-	ID           int64  `json:"id"`
-	Scope        string `json:"scope"`
-	Force        bool   `json:"force"`
-	Status       string `json:"status"`
-	Total        int    `json:"total"`
-	Processed    int    `json:"processed"`
-	AutoApplied  int    `json:"autoApplied"`
-	Recommended  int    `json:"recommended"`
-	Uncertain    int    `json:"uncertain"`
-	Skipped      int    `json:"skipped"`
-	Failed       int    `json:"failed"`
-	CurrentLabel string `json:"currentLabel"`
-	ErrorMessage string `json:"errorMessage"`
-	CreatedAt    string `json:"createdAt"`
-	UpdatedAt    string `json:"updatedAt"`
-	FinishedAt   string `json:"finishedAt"`
+	ID                  int64  `json:"id"`
+	Scope               string `json:"scope"`
+	Force               bool   `json:"force"`
+	Status              string `json:"status"`
+	Total               int    `json:"total"`
+	Processed           int    `json:"processed"`
+	AutoApplied         int    `json:"autoApplied"`
+	Recommended         int    `json:"recommended"`
+	Uncertain           int    `json:"uncertain"`
+	Skipped             int    `json:"skipped"`
+	Failed              int    `json:"failed"`
+	RecordedFailedCount int    `json:"recordedFailedCount"`
+	DetailAvailable     bool   `json:"detailAvailable"`
+	CurrentLabel        string `json:"currentLabel"`
+	ErrorMessage        string `json:"errorMessage"`
+	CreatedAt           string `json:"createdAt"`
+	UpdatedAt           string `json:"updatedAt"`
+	FinishedAt          string `json:"finishedAt"`
+}
+
+// AIReviewRunFailedItem represents a persisted non-fatal failure recorded for
+// a target inside an AI review run, enriched with real entity metadata and live
+// resolution status.
+type AIReviewRunFailedItem struct {
+	ID          int64  `json:"id"`
+	RunID       int64  `json:"runId"`
+	TargetKind  string `json:"targetKind"`
+	TargetID    int64  `json:"targetId"`
+	EntityKind  string `json:"entityKind"`
+	EntityID    int64  `json:"entityId"`
+	Title       string `json:"title"`
+	Subtitle    string `json:"subtitle"`
+	URL         string `json:"url"`
+	IsPerformer bool   `json:"isPerformer"`
+	Resolved    bool   `json:"resolved"`
+	Error       string `json:"error"`
+	ReasonKind  string `json:"reasonKind"`
+	ReasonLabel string `json:"reasonLabel"`
+	Summary     string `json:"summary"`
+	RepairURL   string `json:"repairUrl,omitempty"`
+	RepairLabel string `json:"repairLabel,omitempty"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
+// AIReviewRunFailedItemsPage holds one paginated slice of AI review run failure
+// diagnostics along with run-level counts and reason summary.
+type AIReviewRunFailedItemsPage struct {
+	Items           []AIReviewRunFailedItem `json:"items"`
+	Total           int                     `json:"total"`
+	RecordedTotal   int                     `json:"recordedTotal"`
+	RunFailedCount  int                     `json:"runFailedCount"`
+	DetailAvailable bool                    `json:"detailAvailable"`
+	ReasonSummary   []DiagnosticReasonCount `json:"reasonSummary"`
+	Limit           int                     `json:"limit"`
+	Offset          int                     `json:"offset"`
 }
 
 func scanAIReviewRun(scanner interface{ Scan(...any) error }) (AIReviewRun, error) {
@@ -468,17 +509,25 @@ func scanAIReviewRun(scanner interface{ Scan(...any) error }) (AIReviewRun, erro
 	var force int
 	var finished sql.NullString
 	err := scanner.Scan(&r.ID, &r.Scope, &force, &r.Status, &r.Total, &r.Processed, &r.AutoApplied,
-		&r.Recommended, &r.Uncertain, &r.Skipped, &r.Failed, &r.CurrentLabel, &r.ErrorMessage,
+		&r.Recommended, &r.Uncertain, &r.Skipped, &r.Failed, &r.RecordedFailedCount, &r.CurrentLabel, &r.ErrorMessage,
 		&r.CreatedAt, &r.UpdatedAt, &finished)
 	if err != nil {
 		return r, err
 	}
 	r.Force = force != 0
 	r.FinishedAt = finished.String
+	// Align reported Failed count with persisted ai_review_run_items whenever
+	// per-item rows exist, while preserving legacy pre-101 runs where failed>0
+	// and recorded_failed_count=0 so DetailAvailable=false works accurately.
+	if r.RecordedFailedCount > 0 {
+		r.Failed = r.RecordedFailedCount
+	}
+	r.DetailAvailable = r.Failed == 0 || r.RecordedFailedCount > 0
+	r.ErrorMessage = SanitizeAndTruncateError(r.ErrorMessage, DefaultDiagnosticErrorMaxRunes)
 	return r, nil
 }
 
-const aiRunSelectCols = `id,scope,force,status,total,processed,auto_applied,recommended,uncertain,skipped,failed,current_label,error_message,created_at,updated_at,finished_at`
+const aiRunSelectCols = `r.id,r.scope,r.force,r.status,r.total,r.processed,r.auto_applied,r.recommended,r.uncertain,r.skipped,r.failed,(SELECT COUNT(*) FROM ai_review_run_items i WHERE i.run_id=r.id),r.current_label,r.error_message,r.created_at,r.updated_at,r.finished_at`
 
 func (s *Store) CreateAIReviewRun(ctx context.Context, scope string, force bool, total int) (AIReviewRun, error) {
 	var id int64
@@ -490,12 +539,12 @@ func (s *Store) CreateAIReviewRun(ctx context.Context, scope string, force bool,
 }
 
 func (s *Store) AIReviewRunByID(ctx context.Context, id int64) (AIReviewRun, error) {
-	return scanAIReviewRun(s.db.QueryRowContext(ctx, `SELECT `+aiRunSelectCols+` FROM ai_review_runs WHERE id=?`, id))
+	return scanAIReviewRun(s.db.QueryRowContext(ctx, `SELECT `+aiRunSelectCols+` FROM ai_review_runs r WHERE r.id=?`, id))
 }
 
 func (s *Store) ActiveAIReviewRun(ctx context.Context, scopes []string) (AIReviewRun, bool, error) {
 	encoded, _ := json.Marshal(scopes)
-	row := s.db.QueryRowContext(ctx, `SELECT `+aiRunSelectCols+` FROM ai_review_runs WHERE status IN ('running','paused') AND scope IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT 1`, string(encoded))
+	row := s.db.QueryRowContext(ctx, `SELECT `+aiRunSelectCols+` FROM ai_review_runs r WHERE r.status IN ('running','paused') AND r.scope IN (SELECT value FROM json_each(?)) ORDER BY r.id DESC LIMIT 1`, string(encoded))
 	r, err := scanAIReviewRun(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AIReviewRun{}, false, nil
@@ -505,12 +554,49 @@ func (s *Store) ActiveAIReviewRun(ctx context.Context, scopes []string) (AIRevie
 
 func (s *Store) LatestAIReviewRun(ctx context.Context, scopes []string) (AIReviewRun, bool, error) {
 	encoded, _ := json.Marshal(scopes)
-	row := s.db.QueryRowContext(ctx, `SELECT `+aiRunSelectCols+` FROM ai_review_runs WHERE scope IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT 1`, string(encoded))
+	row := s.db.QueryRowContext(ctx, `SELECT `+aiRunSelectCols+` FROM ai_review_runs r WHERE r.scope IN (SELECT value FROM json_each(?)) ORDER BY r.id DESC LIMIT 1`, string(encoded))
 	r, err := scanAIReviewRun(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AIReviewRun{}, false, nil
 	}
 	return r, err == nil, err
+}
+
+// ListAIReviewRuns lists recent AI review runs ordered newest-first, optionally
+// filtered by scope, with RecordedFailedCount and DetailAvailable populated.
+func (s *Store) ListAIReviewRuns(ctx context.Context, scopes []string, limit int) ([]AIReviewRun, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if len(scopes) > 0 {
+		encoded, marshalErr := json.Marshal(scopes)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		rows, err = s.db.QueryContext(ctx, `SELECT `+aiRunSelectCols+` FROM ai_review_runs r WHERE r.scope IN (SELECT value FROM json_each(?)) ORDER BY r.id DESC LIMIT ?`, string(encoded), limit)
+	} else {
+		rows, err = s.db.QueryContext(ctx, `SELECT `+aiRunSelectCols+` FROM ai_review_runs r ORDER BY r.id DESC LIMIT ?`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]AIReviewRun, 0)
+	for rows.Next() {
+		r, scanErr := scanAIReviewRun(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) UpdateAIReviewRun(ctx context.Context, r AIReviewRun) error {
@@ -520,7 +606,8 @@ func (s *Store) UpdateAIReviewRun(ctx context.Context, r AIReviewRun) error {
 }
 
 func (s *Store) FinishAIReviewRun(ctx context.Context, id int64, status, errMsg string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE ai_review_runs SET status=?,error_message=?,current_label='',finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`, status, errMsg, id)
+	sanitized := SanitizeAndTruncateError(errMsg, DefaultDiagnosticErrorMaxRunes)
+	_, err := s.db.ExecContext(ctx, `UPDATE ai_review_runs SET status=?,error_message=?,current_label='',finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`, status, sanitized, id)
 	return err
 }
 
@@ -529,12 +616,444 @@ func (s *Store) PauseAIReviewRun(ctx context.Context, id int64) error {
 	return err
 }
 
-func (s *Store) ResumeAIReviewRun(ctx context.Context, id int64, total int) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE ai_review_runs SET status='running',total=?,processed=0,auto_applied=0,recommended=0,uncertain=0,skipped=0,failed=0,error_message='',finished_at=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status='paused'`, total, id)
+// ResumeAIReviewRun atomically transitions a paused AI review run back to
+// running, syncs failed to COUNT(ai_review_run_items), and returns the
+// ready-to-launch AIReviewRun inside the same transaction so callers never need
+// a post-commit read that could fail and strand the run in 'running'.
+func (s *Store) ResumeAIReviewRun(ctx context.Context, id int64, total int) (AIReviewRun, int64, error) {
+	var resumed AIReviewRun
+	var affected int64
+	err := withBusyRetry(ctx, func() error {
+		resumed = AIReviewRun{}
+		affected = 0
+		tx, err := s.beginWrite(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+
+		var failedCount int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_review_run_items WHERE run_id=?`, id).Scan(&failedCount); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE ai_review_runs SET status='running',total=?,processed=0,auto_applied=0,recommended=0,uncertain=0,skipped=0,failed=?,error_message='',finished_at=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status='paused'`, total, failedCount, id)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		affected = n
+		if n == 0 {
+			return tx.Commit()
+		}
+		resumed, err = scanAIReviewRun(tx.QueryRowContext(ctx, `SELECT `+aiRunSelectCols+` FROM ai_review_runs r WHERE r.id=?`, id))
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 	if err != nil {
-		return 0, err
+		return AIReviewRun{}, 0, err
 	}
-	return res.RowsAffected()
+	return resumed, affected, nil
+}
+
+// RecordAIReviewRunFailedItem records or refreshes a single failed target in
+// ai_review_run_items in O(log N) without scanning COUNT(*), returning
+// inserted=true only when a new failure row was added (delta = +1).
+func (s *Store) RecordAIReviewRunFailedItem(ctx context.Context, runID int64, targetKind string, targetID int64, errText string) (bool, error) {
+	sanitized := SanitizeAndTruncateError(errText, DefaultDiagnosticErrorMaxRunes)
+	var inserted bool
+	err := withBusyRetry(ctx, func() error {
+		inserted = false
+		tx, err := s.beginWrite(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		var existed int
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ai_review_run_items WHERE run_id=? AND target_kind=? AND target_id=?)`, runID, targetKind, targetID).Scan(&existed); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO ai_review_run_items(run_id,target_kind,target_id,error)
+			VALUES(?,?,?,?)
+			ON CONFLICT(run_id,target_kind,target_id) DO UPDATE SET
+				error=excluded.error,
+				updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`, runID, targetKind, targetID, sanitized); err != nil {
+			return err
+		}
+		if existed == 0 {
+			inserted = true
+			if _, err = tx.ExecContext(ctx, `UPDATE ai_review_runs SET failed=failed+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`, runID); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
+	return inserted, err
+}
+
+// UpsertAIReviewRunFailedItem records or refreshes a single failed target in
+// ai_review_run_items and maintains ai_review_runs.failed incrementally.
+func (s *Store) UpsertAIReviewRunFailedItem(ctx context.Context, runID int64, targetKind string, targetID int64, errText string) error {
+	_, err := s.RecordAIReviewRunFailedItem(ctx, runID, targetKind, targetID, errText)
+	return err
+}
+
+// ClearAIReviewRunFailedItem removes a previously recorded failure in O(log N)
+// without scanning COUNT(*), returning deleted=true only when an existing
+// failure row was removed (delta = -1).
+func (s *Store) ClearAIReviewRunFailedItem(ctx context.Context, runID int64, targetKind string, targetID int64) (bool, error) {
+	var deleted bool
+	err := withBusyRetry(ctx, func() error {
+		deleted = false
+		tx, err := s.beginWrite(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		res, err := tx.ExecContext(ctx, `DELETE FROM ai_review_run_items WHERE run_id=? AND target_kind=? AND target_id=?`, runID, targetKind, targetID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			deleted = true
+			if _, err = tx.ExecContext(ctx, `UPDATE ai_review_runs SET failed=MAX(0,failed-1),updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`, runID); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
+	return deleted, err
+}
+
+// DeleteAIReviewRunFailedItem removes a previously recorded failure when that
+// target succeeds on resume/re-evaluation and updates ai_review_runs.failed.
+func (s *Store) DeleteAIReviewRunFailedItem(ctx context.Context, runID int64, targetKind string, targetID int64) error {
+	_, err := s.ClearAIReviewRunFailedItem(ctx, runID, targetKind, targetID)
+	return err
+}
+
+// IsAIReviewTargetResolved reports whether an AI review target is no longer
+// pending (e.g., manually confirmed/rejected, merged, split, exempted, or
+// deleted) so skipped evaluations only clear prior failure items when the
+// target is genuinely resolved.
+func (s *Store) IsAIReviewTargetResolved(ctx context.Context, targetKind string, targetID int64) (bool, error) {
+	switch targetKind {
+	case AITargetAlbumSubject:
+		var resolved int
+		err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM album_subject_candidates c WHERE c.album_id=? AND c.status='candidate') THEN 1 ELSE 0 END`, targetID).Scan(&resolved)
+		return resolved != 0, err
+	case AITargetTrackSubject:
+		var resolved int
+		err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM track_subject_candidates c WHERE c.track_id=? AND c.status='candidate') THEN 1 ELSE 0 END`, targetID).Scan(&resolved)
+		return resolved != 0, err
+	case AITargetWorkMatch:
+		var resolved int
+		err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM work_match_candidates c WHERE c.work_id=? AND c.status='candidate') THEN 1 ELSE 0 END`, targetID).Scan(&resolved)
+		return resolved != 0, err
+	case AITargetArtistMatch:
+		var resolved int
+		err := s.db.QueryRowContext(ctx, artistInheritedProfilesCTE+`SELECT CASE
+			WHEN ar.id IS NULL
+				OR ar.merged_into_artist_id IS NOT NULL
+				OR EXISTS(SELECT 1 FROM ai_review_decisions d WHERE d.target_kind='artist_match' AND d.target_id=ar.id AND d.applied=1 AND d.reverted=0)
+				OR NOT EXISTS(SELECT 1 FROM artist_match_candidates c WHERE c.artist_id=ar.id AND c.status='candidate' AND `+artistCandidateUnmatchedSQL+`)
+			THEN 1 ELSE 0 END
+			FROM (SELECT ? AS tid) t
+			LEFT JOIN artists ar ON ar.id=t.tid`, targetID).Scan(&resolved)
+		return resolved != 0, err
+	case AITargetCreditSplit:
+		var resolved int
+		var artistName string
+		err := s.db.QueryRowContext(ctx, `SELECT
+			COALESCE(COALESCE(ar.user_display_name, ar.display_name), ''),
+			CASE WHEN ar.id IS NULL
+				OR ar.merged_into_artist_id IS NOT NULL
+				OR EXISTS(SELECT 1 FROM artist_credit_splits cs WHERE cs.composite_artist_id=ar.id AND cs.status='active')
+				OR EXISTS(SELECT 1 FROM artist_composite_exemptions ex WHERE ex.artist_id=ar.id)
+				OR NOT (
+					EXISTS(SELECT 1 FROM artist_match_candidates c WHERE c.artist_id=ar.id AND c.status='candidate')
+					OR (NOT EXISTS(SELECT 1 FROM artist_external_profiles p WHERE p.artist_id=ar.id)
+						AND (EXISTS(SELECT 1 FROM track_artists ta WHERE ta.artist_id=ar.id)
+							OR EXISTS(SELECT 1 FROM album_artists aa WHERE aa.artist_id=ar.id)))
+				)
+			THEN 1 ELSE 0 END
+			FROM (SELECT ? AS tid) t
+			LEFT JOIN artists ar ON ar.id=t.tid`, targetID).Scan(&artistName, &resolved)
+		if err != nil {
+			return false, err
+		}
+		if resolved != 0 {
+			return true, nil
+		}
+		artistName = strings.TrimSpace(artistName)
+		return artistName != "" && !metadata.CompositeArtistCredit(artistName), nil
+	case AITargetSeriesSuggestion:
+		var resolved int
+		err := s.db.QueryRowContext(ctx, `SELECT CASE
+			WHEN ss.id IS NULL
+				OR EXISTS(SELECT 1 FROM work_series_locks l WHERE l.work_id=ss.work_a OR l.work_id=ss.work_b)
+			THEN 1 ELSE 0 END
+			FROM (SELECT ? AS tid) t
+			LEFT JOIN work_series_suggestions ss ON ss.id=t.tid`, targetID).Scan(&resolved)
+		return resolved != 0, err
+	default:
+		return false, nil
+	}
+}
+
+// CountAIReviewRunFailedItems returns the exact number of failed items recorded
+// in ai_review_run_items for runID.
+func (s *Store) CountAIReviewRunFailedItems(ctx context.Context, runID int64) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ai_review_run_items WHERE run_id=?`, runID).Scan(&count)
+	return count, err
+}
+
+// ListAIReviewRunFailedItems returns a paginated slice of persisted failure
+// diagnostics for an AI review run with real entity title resolution via SQL
+// JOIN, performer/credit routing, live resolution status, and reason summary.
+func (s *Store) ListAIReviewRunFailedItems(ctx context.Context, runID int64, limit, offset int) (AIReviewRunFailedItemsPage, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	run, err := s.AIReviewRunByID(ctx, runID)
+	if err != nil {
+		return AIReviewRunFailedItemsPage{}, err
+	}
+	page := AIReviewRunFailedItemsPage{
+		Items:           make([]AIReviewRunFailedItem, 0),
+		Total:           run.RecordedFailedCount,
+		RecordedTotal:   run.RecordedFailedCount,
+		RunFailedCount:  run.Failed,
+		DetailAvailable: run.DetailAvailable,
+		ReasonSummary:   make([]DiagnosticReasonCount, 0),
+		Limit:           limit,
+		Offset:          offset,
+	}
+	if run.RecordedFailedCount == 0 {
+		return page, nil
+	}
+
+	errRows, err := s.db.QueryContext(ctx, `SELECT error FROM ai_review_run_items WHERE run_id=? ORDER BY id ASC`, runID)
+	if err != nil {
+		return page, err
+	}
+	rawErrors := make([]string, 0, run.RecordedFailedCount)
+	for errRows.Next() {
+		var raw string
+		if scanErr := errRows.Scan(&raw); scanErr != nil {
+			errRows.Close()
+			return page, scanErr
+		}
+		rawErrors = append(rawErrors, SanitizeAndTruncateError(raw, DefaultDiagnosticErrorMaxRunes))
+	}
+	if err = errRows.Err(); err != nil {
+		errRows.Close()
+		return page, err
+	}
+	errRows.Close()
+	page.ReasonSummary = SummarizeDiagnosticReasons(rawErrors)
+
+	query := artistInheritedProfilesCTE + `
+	SELECT
+		i.id,
+		i.run_id,
+		i.target_kind,
+		i.target_id,
+		i.error,
+		i.updated_at,
+		COALESCE(COALESCE(al.user_title, al.title), '') AS album_title,
+		COALESCE(COALESCE(tr.user_title, tr.title), '') AS track_title,
+		COALESCE(tr.album_id, 0) AS track_album_id,
+		COALESCE(w.title, '') AS work_title,
+		COALESCE(COALESCE(ar.user_display_name, ar.display_name), '') AS artist_name,
+		CASE WHEN ar.id IS NOT NULL AND (
+			EXISTS(SELECT 1 FROM album_artists aa WHERE aa.artist_id = ar.id)
+			OR EXISTS(SELECT 1 FROM track_artists ta WHERE ta.role = 'primary' AND ta.artist_id = ar.id)
+		) THEN 1 ELSE 0 END AS is_performer,
+		CASE WHEN ss.id IS NOT NULL THEN 1 ELSE 0 END AS series_exists,
+		COALESCE(wa.title, '') AS series_work_a_title,
+		COALESCE(wb.title, '') AS series_work_b_title,
+		CASE i.target_kind
+			WHEN 'album_subject' THEN
+				CASE WHEN NOT EXISTS(SELECT 1 FROM album_subject_candidates c WHERE c.album_id = i.target_id AND c.status = 'candidate') THEN 1 ELSE 0 END
+			WHEN 'track_subject' THEN
+				CASE WHEN NOT EXISTS(SELECT 1 FROM track_subject_candidates c WHERE c.track_id = i.target_id AND c.status = 'candidate') THEN 1 ELSE 0 END
+			WHEN 'work_match' THEN
+				CASE WHEN NOT EXISTS(SELECT 1 FROM work_match_candidates c WHERE c.work_id = i.target_id AND c.status = 'candidate') THEN 1 ELSE 0 END
+			WHEN 'artist_match' THEN
+				CASE WHEN ar.id IS NULL
+					OR ar.merged_into_artist_id IS NOT NULL
+					OR EXISTS(SELECT 1 FROM ai_review_decisions d WHERE d.target_kind = 'artist_match' AND d.target_id = ar.id AND d.applied = 1 AND d.reverted = 0)
+					OR NOT EXISTS(SELECT 1 FROM artist_match_candidates c WHERE c.artist_id = ar.id AND c.status = 'candidate' AND ` + artistCandidateUnmatchedSQL + `)
+				THEN 1 ELSE 0 END
+			WHEN 'credit_split' THEN
+				CASE WHEN ar.id IS NULL
+					OR ar.merged_into_artist_id IS NOT NULL
+					OR EXISTS(SELECT 1 FROM artist_credit_splits cs WHERE cs.composite_artist_id = ar.id AND cs.status = 'active')
+					OR EXISTS(SELECT 1 FROM artist_composite_exemptions ex WHERE ex.artist_id = ar.id)
+					OR NOT (
+						EXISTS(SELECT 1 FROM artist_match_candidates c WHERE c.artist_id = ar.id AND c.status = 'candidate')
+						OR (NOT EXISTS(SELECT 1 FROM artist_external_profiles p WHERE p.artist_id = ar.id)
+							AND (EXISTS(SELECT 1 FROM track_artists ta WHERE ta.artist_id = ar.id)
+								OR EXISTS(SELECT 1 FROM album_artists aa WHERE aa.artist_id = ar.id)))
+					)
+				THEN 1 ELSE 0 END
+			WHEN 'series_suggestion' THEN
+				CASE WHEN ss.id IS NULL
+					OR EXISTS(SELECT 1 FROM work_series_locks l WHERE l.work_id = ss.work_a OR l.work_id = ss.work_b)
+				THEN 1 ELSE 0 END
+			ELSE 0
+		END AS resolved
+	FROM ai_review_run_items i
+	LEFT JOIN albums al ON i.target_kind = 'album_subject' AND al.id = i.target_id
+	LEFT JOIN tracks tr ON i.target_kind = 'track_subject' AND tr.id = i.target_id
+	LEFT JOIN works w ON i.target_kind = 'work_match' AND w.id = i.target_id
+	LEFT JOIN artists ar ON i.target_kind IN ('artist_match', 'credit_split') AND ar.id = i.target_id
+	LEFT JOIN work_series_suggestions ss ON i.target_kind = 'series_suggestion' AND ss.id = i.target_id
+	LEFT JOIN works wa ON wa.id = ss.work_a
+	LEFT JOIN works wb ON wb.id = ss.work_b
+	WHERE i.run_id = ?
+	ORDER BY i.id ASC
+	LIMIT ? OFFSET ?`
+
+	rows, err := s.db.QueryContext(ctx, query, runID, limit, offset)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			item            AIReviewRunFailedItem
+			rawErr          string
+			albumTitle      string
+			trackTitle      string
+			trackAlbumID    int64
+			workTitle       string
+			artistName      string
+			isPerformerInt  int
+			seriesExistsInt int
+			seriesWorkA     string
+			seriesWorkB     string
+			resolvedInt     int
+		)
+		if err = rows.Scan(
+			&item.ID, &item.RunID, &item.TargetKind, &item.TargetID, &rawErr, &item.UpdatedAt,
+			&albumTitle, &trackTitle, &trackAlbumID, &workTitle, &artistName,
+			&isPerformerInt, &seriesExistsInt, &seriesWorkA, &seriesWorkB, &resolvedInt,
+		); err != nil {
+			return page, err
+		}
+		item.EntityID = item.TargetID
+		item.IsPerformer = isPerformerInt != 0
+		item.Resolved = resolvedInt != 0
+		item.Error = SanitizeAndTruncateError(rawErr, DefaultDiagnosticErrorMaxRunes)
+		reason := ClassifyDiagnosticError(item.Error)
+		item.ReasonKind = reason.Kind
+		item.ReasonLabel = reason.Label
+		item.Summary = reason.Summary
+		item.RepairURL = reason.RepairURL
+		item.RepairLabel = reason.RepairLabel
+
+		switch item.TargetKind {
+		case AITargetAlbumSubject:
+			item.EntityKind = "album"
+			item.Title = strings.TrimSpace(albumTitle)
+			if item.Title == "" {
+				item.Title = fmt.Sprintf("专辑 #%d", item.TargetID)
+				item.URL = "/admin/work-review?tab=albums"
+			} else {
+				item.URL = fmt.Sprintf("/admin/albums/%d", item.TargetID)
+			}
+			item.Subtitle = "专辑作品关联 · AI 预审"
+		case AITargetTrackSubject:
+			item.EntityKind = "track"
+			item.Title = strings.TrimSpace(trackTitle)
+			if item.Title == "" {
+				item.Title = fmt.Sprintf("曲目 #%d", item.TargetID)
+			}
+			if trackAlbumID > 0 {
+				item.URL = fmt.Sprintf("/admin/albums/%d", trackAlbumID)
+			} else {
+				item.URL = "/admin/work-review?tab=tracks"
+			}
+			item.Subtitle = "曲目作品关联 · AI 预审"
+		case AITargetWorkMatch:
+			item.EntityKind = "work"
+			item.Title = strings.TrimSpace(workTitle)
+			if item.Title == "" {
+				item.Title = fmt.Sprintf("作品 #%d", item.TargetID)
+				item.URL = "/admin/work-review?tab=works"
+			} else {
+				item.URL = fmt.Sprintf("/admin/works/%d", item.TargetID)
+			}
+			item.Subtitle = "作品匹配 · AI 预审"
+		case AITargetArtistMatch:
+			item.EntityKind = "artist"
+			item.Title = strings.TrimSpace(artistName)
+			if item.Title == "" {
+				item.Title = fmt.Sprintf("艺术家 #%d", item.TargetID)
+				item.URL = "/admin/matches"
+				item.Subtitle = "身份匹配 · AI 预审"
+			} else if item.IsPerformer {
+				item.URL = fmt.Sprintf("/admin/artists/%d?view=profile", item.TargetID)
+				item.Subtitle = "歌手 · AI 身份匹配"
+			} else {
+				item.URL = fmt.Sprintf("/admin/credits/%d", item.TargetID)
+				item.Subtitle = "幕后人员 · AI 身份匹配"
+			}
+		case AITargetCreditSplit:
+			item.EntityKind = "artist"
+			item.Title = strings.TrimSpace(artistName)
+			if !item.Resolved && item.Title != "" && !metadata.CompositeArtistCredit(item.Title) {
+				item.Resolved = true
+			}
+			if item.Title == "" {
+				item.Title = fmt.Sprintf("艺术家 #%d", item.TargetID)
+				item.URL = "/admin/matches?tab=credits"
+				item.Subtitle = "复合署名拆分 · AI 预审"
+			} else if item.IsPerformer {
+				item.URL = fmt.Sprintf("/admin/artists/%d?view=profile", item.TargetID)
+				item.Subtitle = "歌手 · 复合署名拆分"
+			} else {
+				item.URL = fmt.Sprintf("/admin/credits/%d", item.TargetID)
+				item.Subtitle = "幕后人员 · 复合署名拆分"
+			}
+		case AITargetSeriesSuggestion:
+			item.EntityKind = "series_suggestion"
+			waTitle := strings.TrimSpace(seriesWorkA)
+			wbTitle := strings.TrimSpace(seriesWorkB)
+			switch {
+			case seriesExistsInt != 0 && waTitle != "" && wbTitle != "":
+				item.Title = waTitle + " ↔ " + wbTitle
+			case waTitle != "":
+				item.Title = waTitle
+			case wbTitle != "":
+				item.Title = wbTitle
+			default:
+				item.Title = fmt.Sprintf("系列建议 #%d", item.TargetID)
+			}
+			item.URL = "/admin/work-review?tab=series"
+			item.Subtitle = "作品系列建议 · AI 预审"
+		default:
+			item.EntityKind = item.TargetKind
+			item.Title = fmt.Sprintf("#%d", item.TargetID)
+			item.Subtitle = "AI 预审"
+		}
+		page.Items = append(page.Items, item)
+	}
+	return page, rows.Err()
 }
 
 func (s *Store) RecoverAIReviewRuns(ctx context.Context) (int64, error) {

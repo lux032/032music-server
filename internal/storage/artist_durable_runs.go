@@ -50,6 +50,47 @@ type DurableArtistRun struct {
 	PauseReason, WaitSource, WaitingUntil string
 	WaitTotalMS, BudgetBaselineMS         int64
 	AutoResumeCount                       int
+	CreatedAt                             string
+	FinishedAt                            string
+	RecordedFailedCount                   int
+	DetailAvailable                       bool
+}
+
+// RunFailedItem represents one persisted failed item from a core batch run
+// (artist matching, biography backfill, image backfill, or Bangumi enrichment),
+// enriched with live entity title, performer classification, sanitized error,
+// and live-state resolved status.
+type RunFailedItem struct {
+	ID          int64  `json:"id"`
+	RunID       int64  `json:"runId"`
+	Stage       string `json:"stage,omitempty"`
+	EntityKind  string `json:"entityKind"`
+	EntityID    int64  `json:"entityId"`
+	ParentID    int64  `json:"parentId,omitempty"`
+	Title       string `json:"title"`
+	Subtitle    string `json:"subtitle,omitempty"`
+	IsPerformer bool   `json:"isPerformer,omitempty"`
+	Outcome     string `json:"outcome"`
+	Error       string `json:"error"`
+	UpdatedAt   string `json:"updatedAt"`
+	Resolved    bool   `json:"resolved"`
+}
+
+// RunFailedItemPage holds a paginated slice of failed run items together with
+// run-level metadata, pre-migration detail availability, and reason counts
+// aggregated across all persisted failed items of the run.
+type RunFailedItemPage struct {
+	RunID           int64                   `json:"runId"`
+	RunStatus       string                  `json:"runStatus"`
+	RunErrorMessage string                  `json:"runErrorMessage,omitempty"`
+	Total           int                     `json:"total"`
+	RecordedTotal   int                     `json:"recordedTotal"`
+	RunFailedCount  int                     `json:"runFailedCount"`
+	DetailAvailable bool                    `json:"detailAvailable"`
+	Limit           int                     `json:"limit"`
+	Offset          int                     `json:"offset"`
+	ReasonSummary   []DiagnosticReasonCount `json:"reasonSummary"`
+	Items           []RunFailedItem         `json:"items"`
 }
 
 // MaxArtistAutoResumeRounds caps automatic rate-limit recovery per run.
@@ -192,6 +233,12 @@ func (s *Store) ClaimArtistRunItem(ctx context.Context, runID int64) (ArtistRunI
 	return item, tx.Commit()
 }
 func (s *Store) CompleteArtistRunItem(ctx context.Context, c ArtistRunCheckpoint, outcome string) error {
+	return s.CompleteArtistRunItemWithError(ctx, c, outcome, "")
+}
+
+// CompleteArtistRunItemWithError atomically marks a durable artist match run
+// item completed with its outcome and sanitized diagnostic error text.
+func (s *Store) CompleteArtistRunItemWithError(ctx context.Context, c ArtistRunCheckpoint, outcome, errText string) error {
 	switch outcome {
 	case "matched", "review", "no_result", "skipped", "failed":
 	default:
@@ -240,7 +287,8 @@ func (s *Store) CompleteArtistRunItem(ctx context.Context, c ArtistRunCheckpoint
 	default:
 		return ErrArtistRunState
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE artist_match_run_items SET status='completed',outcome=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status<>'completed'`, outcome, c.ItemID)
+	errText = SanitizeAndTruncateError(errText, DefaultDiagnosticErrorMaxRunes)
+	res, err := tx.ExecContext(ctx, `UPDATE artist_match_run_items SET status='completed',outcome=?,error=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status<>'completed'`, outcome, errText, c.ItemID)
 	if err != nil {
 		return err
 	}
@@ -254,7 +302,14 @@ func (s *Store) CompleteArtistRunItem(ctx context.Context, c ArtistRunCheckpoint
 	}
 	return tx.Commit()
 }
+
 func (s *Store) TransitionArtistRun(ctx context.Context, id int64, action, reason string) error {
+	return s.TransitionArtistRunWithError(ctx, id, action, reason, "")
+}
+
+// TransitionArtistRunWithError transitions a durable artist matching run and
+// persists a sanitized error_message on failure or storage/runtime error pause.
+func (s *Store) TransitionArtistRunWithError(ctx context.Context, id int64, action, reason, errMessage string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -267,6 +322,7 @@ func (s *Store) TransitionArtistRun(ctx context.Context, id int64, action, reaso
 	if err = tx.QueryRowContext(ctx, `SELECT status FROM artist_match_runs WHERE id=? AND durable_version=1`, id).Scan(&status); err != nil {
 		return err
 	}
+	sanitizedErr := SanitizeAndTruncateError(errMessage, DefaultDiagnosticErrorMaxRunes)
 	switch action {
 	case "resume":
 		if status != "paused" {
@@ -282,19 +338,19 @@ func (s *Store) TransitionArtistRun(ctx context.Context, id int64, action, reaso
 		if _, err = tx.ExecContext(ctx, `UPDATE artist_match_run_items SET status='pending',rate_limit_count=0,claim_token=claim_token+1 WHERE run_id=? AND status<>'completed'`, id); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE artist_match_runs SET status='running',pause_reason='',budget_baseline_ms=wait_total_ms WHERE id=?`, id)
+		_, err = tx.ExecContext(ctx, `UPDATE artist_match_runs SET status='running',pause_reason='',error_message=NULL,budget_baseline_ms=wait_total_ms WHERE id=?`, id)
 	case "auto_resume":
 		// Automatic recovery re-validates the persisted state instead of
 		// trusting the scheduler: a user pause/cancel that landed first wins.
 		if status != "paused" {
 			return ErrArtistRunState
 		}
-		var reason, waiting string
+		var pauseReason, waiting string
 		var autoCount int
-		if err = tx.QueryRowContext(ctx, `SELECT pause_reason,COALESCE(waiting_until,''),auto_resume_count FROM artist_match_runs WHERE id=?`, id).Scan(&reason, &waiting, &autoCount); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT pause_reason,COALESCE(waiting_until,''),auto_resume_count FROM artist_match_runs WHERE id=?`, id).Scan(&pauseReason, &waiting, &autoCount); err != nil {
 			return err
 		}
-		eligible := DurableArtistRun{ArtistMatchRun: ArtistMatchRun{Status: status}, PauseReason: reason, WaitingUntil: waiting, AutoResumeCount: autoCount}
+		eligible := DurableArtistRun{ArtistMatchRun: ArtistMatchRun{Status: status}, PauseReason: pauseReason, WaitingUntil: waiting, AutoResumeCount: autoCount}
 		if !ArtistRunAutoResumeEligible(eligible) {
 			return ErrArtistRunState
 		}
@@ -308,7 +364,7 @@ func (s *Store) TransitionArtistRun(ctx context.Context, id int64, action, reaso
 		if _, err = tx.ExecContext(ctx, `UPDATE artist_match_run_items SET status='pending',rate_limit_count=0,claim_token=claim_token+1 WHERE run_id=? AND status<>'completed'`, id); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE artist_match_runs SET status='running',pause_reason='',budget_baseline_ms=wait_total_ms,auto_resume_count=auto_resume_count+1 WHERE id=?`, id)
+		_, err = tx.ExecContext(ctx, `UPDATE artist_match_runs SET status='running',pause_reason='',error_message=NULL,budget_baseline_ms=wait_total_ms,auto_resume_count=auto_resume_count+1 WHERE id=?`, id)
 	case "pause", "cancel", "fail":
 		if status != "running" && !(action == "cancel" && status == "paused") {
 			return ErrArtistRunState
@@ -316,11 +372,14 @@ func (s *Store) TransitionArtistRun(ctx context.Context, id int64, action, reaso
 		next := "paused"
 		if action == "fail" {
 			next = "failed"
+			if sanitizedErr == "" {
+				sanitizedErr = SanitizeAndTruncateError(reason, DefaultDiagnosticErrorMaxRunes)
+			}
 		}
 		if action == "cancel" {
 			next = "cancelled"
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE artist_match_runs SET status=?,pause_reason=?,finished_at=CASE WHEN ? IN ('cancelled','failed') THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END WHERE id=?`, next, reason, next, id)
+		_, err = tx.ExecContext(ctx, `UPDATE artist_match_runs SET status=?,pause_reason=?,error_message=CASE WHEN ?<>'' THEN ? ELSE error_message END,finished_at=CASE WHEN ? IN ('cancelled','failed') THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NULL END WHERE id=?`, next, reason, sanitizedErr, sanitizedErr, next, id)
 	case "complete":
 		if status != "running" {
 			return ErrArtistRunState
@@ -371,9 +430,7 @@ func (s *Store) RecoverDurableArtistRuns(ctx context.Context) (int64, error) {
 	return n, nil
 }
 func (s *Store) DurableArtistRun(ctx context.Context, id int64) (DurableArtistRun, error) {
-	var r DurableArtistRun
-	err := s.db.QueryRowContext(ctx, `SELECT r.id,r.status,COALESCE((SELECT m.scan_mode FROM artist_match_run_modes m WHERE m.run_id=r.id),'incremental'),r.total_artists,r.processed_artists,r.matched_artists,r.review_artists,r.failed_artists,r.skipped_artists,r.no_result_artists,COALESCE(r.current_artist,''),COALESCE(r.error_message,''),r.durable_version,r.pause_reason,r.wait_source,COALESCE(r.waiting_until,''),r.wait_total_ms,r.budget_baseline_ms,r.auto_resume_count FROM artist_match_runs r WHERE r.id=?`, id).Scan(&r.ID, &r.Status, &r.ScanMode, &r.Total, &r.Processed, &r.Matched, &r.Review, &r.Failed, &r.Skipped, &r.NoResult, &r.Current, &r.ErrorMessage, &r.DurableVersion, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount)
-	return r, err
+	return scanDurableArtistRun(s.db.QueryRowContext(ctx, durableArtistRunSelect+` WHERE r.id=?`, id))
 }
 
 // RecordArtistRunWait records one rate-limit response independently of sleep.
@@ -490,12 +547,17 @@ func (s *Store) ArtistRunItemSource(ctx context.Context, itemID int64, source, i
 	return snapshot, err
 }
 
-const durableArtistRunSelect = `SELECT r.id,r.status,COALESCE(m.scan_mode,'incremental'),r.total_artists,r.processed_artists,r.matched_artists,r.review_artists,r.failed_artists,r.skipped_artists,r.no_result_artists,COALESCE(r.current_artist,''),COALESCE(r.error_message,''),r.durable_version,r.pause_reason,r.wait_source,COALESCE(r.waiting_until,''),r.wait_total_ms,r.budget_baseline_ms,r.auto_resume_count FROM artist_match_runs r LEFT JOIN artist_match_run_modes m ON m.run_id=r.id`
+const durableArtistRunSelect = `SELECT r.id,r.status,COALESCE(m.scan_mode,'incremental'),r.total_artists,r.processed_artists,r.matched_artists,r.review_artists,r.failed_artists,r.skipped_artists,r.no_result_artists,COALESCE(r.current_artist,''),COALESCE(r.error_message,''),r.durable_version,r.pause_reason,r.wait_source,COALESCE(r.waiting_until,''),r.wait_total_ms,r.budget_baseline_ms,r.auto_resume_count,r.created_at,COALESCE(r.finished_at,''),(SELECT count(*) FROM artist_match_run_items i WHERE i.run_id=r.id AND i.outcome='failed') FROM artist_match_runs r LEFT JOIN artist_match_run_modes m ON m.run_id=r.id`
 
 func scanDurableArtistRun(row interface{ Scan(...any) error }) (DurableArtistRun, error) {
 	var r DurableArtistRun
-	err := row.Scan(&r.ID, &r.Status, &r.ScanMode, &r.Total, &r.Processed, &r.Matched, &r.Review, &r.Failed, &r.Skipped, &r.NoResult, &r.Current, &r.ErrorMessage, &r.DurableVersion, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount)
-	return r, err
+	err := row.Scan(&r.ID, &r.Status, &r.ScanMode, &r.Total, &r.Processed, &r.Matched, &r.Review, &r.Failed, &r.Skipped, &r.NoResult, &r.Current, &r.ErrorMessage, &r.DurableVersion, &r.PauseReason, &r.WaitSource, &r.WaitingUntil, &r.WaitTotalMS, &r.BudgetBaselineMS, &r.AutoResumeCount, &r.CreatedAt, &r.FinishedAt, &r.RecordedFailedCount)
+	if err != nil {
+		return r, err
+	}
+	r.ErrorMessage = SanitizeAndTruncateError(r.ErrorMessage, DefaultDiagnosticErrorMaxRunes)
+	r.DetailAvailable = r.Failed == 0 || r.RecordedFailedCount > 0
+	return r, nil
 }
 
 func (s *Store) ListDurableArtistRuns(ctx context.Context, limit, offset int) ([]DurableArtistRun, int, error) {
@@ -573,4 +635,98 @@ func (s *Store) ArtistRunItemHasSource(ctx context.Context, itemID int64, source
 	var exists bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artist_match_item_sources WHERE item_id=? AND source=?)`, itemID, source).Scan(&exists)
 	return exists, err
+}
+
+// ListArtistMatchRunFailedItems returns a paginated failure diagnostic slice
+// for a single artist_match_runs record, including pre-migration detail
+// availability, full-run reason summary, performer classification, and live
+// resolved status (whether the artist is now matched, merged, or deleted).
+func (s *Store) ListArtistMatchRunFailedItems(ctx context.Context, runID int64, limit, offset int) (RunFailedItemPage, error) {
+	limit, offset = clampDiagnosticPage(limit, offset, 20)
+	var page RunFailedItemPage
+	page.RunID = runID
+	page.Limit = limit
+	page.Offset = offset
+	page.Items = []RunFailedItem{}
+	page.ReasonSummary = []DiagnosticReasonCount{}
+
+	if err := s.db.QueryRowContext(ctx, `SELECT status, failed_artists, COALESCE(error_message,'') FROM artist_match_runs WHERE id=?`, runID).Scan(&page.RunStatus, &page.RunFailedCount, &page.RunErrorMessage); err != nil {
+		return RunFailedItemPage{}, err
+	}
+	page.RunErrorMessage = SanitizeAndTruncateError(page.RunErrorMessage, DefaultDiagnosticErrorMaxRunes)
+
+	errRows, err := s.db.QueryContext(ctx, `SELECT error FROM artist_match_run_items WHERE run_id=? AND outcome='failed' ORDER BY id ASC`, runID)
+	if err != nil {
+		return RunFailedItemPage{}, err
+	}
+	var allErrors []string
+	for errRows.Next() {
+		var raw string
+		if scanErr := errRows.Scan(&raw); scanErr != nil {
+			errRows.Close()
+			return RunFailedItemPage{}, scanErr
+		}
+		allErrors = append(allErrors, SanitizeAndTruncateError(raw, DefaultDiagnosticErrorMaxRunes))
+	}
+	if err := errRows.Err(); err != nil {
+		errRows.Close()
+		return RunFailedItemPage{}, err
+	}
+	errRows.Close()
+
+	page.RecordedTotal = len(allErrors)
+	page.Total = page.RecordedTotal
+	page.DetailAvailable = page.RunFailedCount == 0 || page.RecordedTotal > 0
+	page.ReasonSummary = SummarizeDiagnosticReasons(allErrors)
+	if page.RecordedTotal == 0 || offset >= page.RecordedTotal {
+		return page, nil
+	}
+
+	rows, err := s.db.QueryContext(ctx, `SELECT
+			i.id,
+			i.run_id,
+			i.object_id,
+			COALESCE(
+				NULLIF(a.user_display_name, ''),
+				NULLIF(a.display_name, ''),
+				CASE WHEN json_valid(i.input_json) THEN COALESCE(json_extract(i.input_json, '$.Artist.Name'), '') ELSE '' END,
+				''
+			),
+			CASE WHEN a.id IS NOT NULL AND `+artistBiographyPerformerPredicate+` THEN 1 ELSE 0 END,
+			COALESCE(i.outcome, 'failed'),
+			i.error,
+			i.updated_at,
+			CASE WHEN a.id IS NULL
+				OR a.merged_into_artist_id IS NOT NULL
+				OR EXISTS(SELECT 1 FROM artist_external_profiles p WHERE p.artist_id=a.id)
+				OR EXISTS(SELECT 1 FROM artist_external_profiles p JOIN artists ma ON ma.id=p.artist_id WHERE ma.merged_into_artist_id=a.id)
+				THEN 1 ELSE 0 END
+		FROM artist_match_run_items i
+		LEFT JOIN artists a ON a.id=i.object_id
+		WHERE i.run_id=? AND i.outcome='failed'
+		ORDER BY i.id ASC
+		LIMIT ? OFFSET ?`, runID, limit, offset)
+	if err != nil {
+		return RunFailedItemPage{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item RunFailedItem
+		var isPerf, resolved int
+		if scanErr := rows.Scan(
+			&item.ID, &item.RunID, &item.EntityID, &item.Title, &isPerf,
+			&item.Outcome, &item.Error, &item.UpdatedAt, &resolved,
+		); scanErr != nil {
+			return RunFailedItemPage{}, scanErr
+		}
+		item.EntityKind = "artist"
+		item.IsPerformer = isPerf != 0
+		item.Resolved = resolved != 0
+		item.Error = SanitizeAndTruncateError(item.Error, DefaultDiagnosticErrorMaxRunes)
+		page.Items = append(page.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return RunFailedItemPage{}, err
+	}
+	return page, nil
 }

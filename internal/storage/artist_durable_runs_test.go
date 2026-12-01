@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lux032/032music-server/internal/metadata"
 )
 
 func durableArtistFixture(t *testing.T) (*Store, int64, int64) {
@@ -582,5 +584,130 @@ func TestDurableArtistRecoverMarksExhaustedWaitingRun(t *testing.T) {
 	r, _ = s.DurableArtistRun(ctx, run)
 	if r.PauseReason != "server_restart" || !ArtistRunAutoResumeEligible(r) {
 		t.Fatal(r)
+	}
+}
+
+func TestDurableArtistRunDiagnosticsHistoryAndFailedItems(t *testing.T) {
+	f := newBackfillFixture(t)
+	ctx := f.ctx
+	s := f.store
+
+	if err := s.ImportTrack(ctx, ImportInput{
+		LibraryID: f.library, RelativePath: "run_diag/1.flac", FileSize: 100, ModifiedAtNS: 1,
+		Metadata: metadata.AudioMetadata{
+			Title: "T1", Album: "A1", Artists: []string{"PerfA"}, AlbumArtists: []string{"PerfA"},
+			Composer: "CreditB", DiscNumber: 1, TrackNumber: 1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.importArtistTrack(t, "run_diag/2.flac", "PerfC")
+	perfA := f.artistID(t, "PerfA")
+	creditB := f.artistID(t, "CreditB")
+	perfC := f.artistID(t, "PerfC")
+
+	// 1. Legacy run with failed=4 and 0 persisted items -> DetailAvailable=false.
+	legacyRes, err := s.db.ExecContext(ctx, `INSERT INTO artist_match_runs(status,total_artists,processed_artists,failed_artists,durable_version,error_message,finished_at) VALUES('completed',4,4,4,0,'legacy error api_key=old-secret','2026-01-01T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRunID, _ := legacyRes.LastInsertId()
+
+	// 2. Durable run with per-item sanitized errors and storage_or_runtime_error pause error_message.
+	runID, err := s.CreateDurableArtistRun(ctx, []ArtistRunItemInput{
+		{Artist: ArtistMatchInput{ID: perfA, Name: "PerfA"}},
+		{Artist: ArtistMatchInput{ID: creditB, Name: "CreditB"}},
+		{Artist: ArtistMatchInput{ID: perfC, Name: "PerfC"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify TransitionArtistRunWithError writes sanitized error_message on storage_or_runtime_error pause & clears on resume.
+	if err := s.TransitionArtistRunWithError(ctx, runID, "pause", "storage_or_runtime_error", `sqlite readonly database token=secret-db-tok`); err != nil {
+		t.Fatal(err)
+	}
+	pausedRun, err := s.DurableArtistRun(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pausedRun.Status != "paused" || pausedRun.PauseReason != "storage_or_runtime_error" || !strings.Contains(pausedRun.ErrorMessage, "[REDACTED]") || strings.Contains(pausedRun.ErrorMessage, "secret-db-tok") {
+		t.Fatalf("pausedRun error_message not sanitized: %+v", pausedRun)
+	}
+	if err := s.TransitionArtistRun(ctx, runID, "resume", ""); err != nil {
+		t.Fatal(err)
+	}
+	resumedRun, err := s.DurableArtistRun(ctx, runID)
+	if err != nil || resumedRun.ErrorMessage != "" {
+		t.Fatalf("resume must clear error_message, got %+v err=%v", resumedRun, err)
+	}
+
+	// Complete items: perfA failed (with secret), creditB failed (rate limit), perfC matched.
+	for _, tc := range []struct {
+		wantID  int64
+		outcome string
+		errText string
+	}{
+		{perfA, "failed", `Get "https://ws.audioscrobbler.com/2.0/?api_key=lfm-secret-1": context deadline exceeded after 30s`},
+		{creditB, "failed", "HTTP 429 Too Many Requests"},
+		{perfC, "matched", ""},
+	} {
+		it, err := s.ClaimArtistRunItem(ctx, runID)
+		if err != nil || it.ObjectID != tc.wantID {
+			t.Fatalf("claim = (%+v, %v), want object %d", it, err, tc.wantID)
+		}
+		if err := s.CompleteArtistRunItemWithError(ctx, ArtistRunCheckpoint{RunID: runID, ItemID: it.ID, ClaimToken: it.ClaimToken}, tc.outcome, tc.errText); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.TransitionArtistRun(ctx, runID, "complete", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Confirm identity on perfA AFTER run finished -> perfA should report Resolved=true, creditB Resolved=false.
+	f.confirmIdentity(t, perfA, "musicbrainz", "mbid-perfa-resolved", "")
+
+	// History query verifies timestamps, RecordedFailedCount, DetailAvailable, and read-boundary sanitization.
+	runs, total, err := s.ListDurableArtistRuns(ctx, 10, 0)
+	if err != nil || total != 2 || len(runs) != 2 {
+		t.Fatalf("ListDurableArtistRuns = (%+v, %d, %v)", runs, total, err)
+	}
+	if runs[0].ID != runID || runs[0].RecordedFailedCount != 2 || !runs[0].DetailAvailable || runs[0].CreatedAt == "" || runs[0].FinishedAt == "" {
+		t.Fatalf("new run history row = %+v", runs[0])
+	}
+	if runs[1].ID != legacyRunID || runs[1].Failed != 4 || runs[1].RecordedFailedCount != 0 || runs[1].DetailAvailable || strings.Contains(runs[1].ErrorMessage, "old-secret") {
+		t.Fatalf("legacy run history row = %+v", runs[1])
+	}
+
+	// Legacy run failed items page reports DetailAvailable=false.
+	legacyPage, err := s.ListArtistMatchRunFailedItems(ctx, legacyRunID, 20, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyPage.DetailAvailable || legacyPage.RunFailedCount != 4 || legacyPage.RecordedTotal != 0 || len(legacyPage.Items) != 0 {
+		t.Fatalf("legacyPage = %+v", legacyPage)
+	}
+
+	// Durable run failed items page with pagination (limit=1).
+	p1, err := s.ListArtistMatchRunFailedItems(ctx, runID, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p1.DetailAvailable || p1.Total != 2 || p1.RecordedTotal != 2 || p1.RunFailedCount != 2 || len(p1.Items) != 1 || len(p1.ReasonSummary) != 2 {
+		t.Fatalf("p1 = %+v", p1)
+	}
+	if p1.Items[0].EntityID != perfA || !p1.Items[0].IsPerformer || !p1.Items[0].Resolved || strings.Contains(p1.Items[0].Error, "lfm-secret-1") || !strings.Contains(p1.Items[0].Error, "[REDACTED]") {
+		t.Fatalf("p1 item0 = %+v", p1.Items[0])
+	}
+	p2, err := s.ListArtistMatchRunFailedItems(ctx, runID, 1, 1)
+	if err != nil || len(p2.Items) != 1 {
+		t.Fatalf("p2 = (%+v, %v)", p2, err)
+	}
+	if p2.Items[0].EntityID != creditB || p2.Items[0].IsPerformer || p2.Items[0].Resolved {
+		t.Fatalf("p2 item0 = %+v, want creditB IsPerformer=false Resolved=false", p2.Items[0])
+	}
+
+	if _, err := s.ListArtistMatchRunFailedItems(ctx, 999999, 20, 0); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing run err = %v, want ErrNoRows", err)
 	}
 }

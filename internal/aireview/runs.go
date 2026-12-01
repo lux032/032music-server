@@ -4,11 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 
 	"github.com/lux032/032music-server/internal/storage"
 	"github.com/lux032/032music-server/internal/tagging"
 )
+
+func (s *Service) log() *slog.Logger {
+	if s.logger != nil {
+		return s.logger
+	}
+	return slog.Default()
+}
 
 var (
 	ErrRunAlreadyActive = errors.New("已有 AI 预审任务正在运行或暂停中")
@@ -139,17 +147,14 @@ func (s *Service) ResumeRun(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	run.Total = len(tasks)
-	run.Processed = 0
-	run.AutoApplied = 0
-	run.Recommended = 0
-	run.Uncertain = 0
-	run.Skipped = 0
-	run.Failed = 0
-	if _, err = s.store.ResumeAIReviewRun(ctx, run.ID, len(tasks)); err != nil {
+	resumedRun, n, err := s.store.ResumeAIReviewRun(ctx, run.ID, len(tasks))
+	if err != nil {
 		return err
 	}
-	s.launchRunLocked(run, tasks, ai.Concurrency)
+	if n == 0 {
+		return errors.New("当前任务不在暂停状态")
+	}
+	s.launchRunLocked(resumedRun, tasks, ai.Concurrency)
 	return nil
 }
 
@@ -246,8 +251,16 @@ func (s *Service) launchRunLocked(run storage.AIReviewRun, tasks []runTask, conc
 		}()
 
 		if len(tasks) == 0 {
-			_ = s.store.FinishAIReviewRun(context.Background(), run.ID, "completed", "")
+			if finishErr := s.store.FinishAIReviewRun(context.Background(), run.ID, "completed", ""); finishErr != nil {
+				s.log().Warn("finish empty ai review run failed", "run_id", run.ID, "err", storage.SanitizeError(finishErr.Error()))
+			}
 			return
+		}
+
+		// Initialize run.Failed once from persisted ai_review_run_items before
+		// workers start, then maintain it in O(1) via row-change deltas.
+		if cnt, cntErr := s.store.CountAIReviewRunFailedItems(context.Background(), run.ID); cntErr == nil {
+			run.Failed = cnt
 		}
 
 		var progressMu sync.Mutex
@@ -271,22 +284,71 @@ func (s *Service) launchRunLocked(run storage.AIReviewRun, tasks []runTask, conc
 					run.Processed++
 					run.CurrentLabel = t.label
 					if err != nil {
-						run.Failed++
+						sanitizedErr := storage.SanitizeAndTruncateError(err.Error(), storage.DefaultDiagnosticErrorMaxRunes)
+						s.log().Warn("ai review target failed",
+							"run_id", run.ID,
+							"target_kind", t.kind,
+							"target_id", t.id,
+							"err", sanitizedErr,
+						)
+						inserted, upsertErr := s.store.RecordAIReviewRunFailedItem(context.Background(), run.ID, t.kind, t.id, err.Error())
+						if upsertErr != nil {
+							s.log().Warn("persist ai review failed item failed",
+								"run_id", run.ID,
+								"target_kind", t.kind,
+								"target_id", t.id,
+								"err", storage.SanitizeError(upsertErr.Error()),
+							)
+						} else if inserted {
+							run.Failed++
+						}
 						var le *tagging.LLMError
 						if errors.As(err, &le) && (le.Kind == tagging.KindAuth || le.Kind == tagging.KindModel || le.Kind == tagging.KindQuota) {
-							fatalErr = le.Error()
+							fatalErr = storage.SanitizeAndTruncateError(le.Error(), storage.DefaultDiagnosticErrorMaxRunes)
 							cancel()
 						}
-					} else if res.Skipped {
-						run.Skipped++
-					} else if res.Applied {
-						run.AutoApplied++
-					} else if res.Action == storage.AIActionUncertain {
-						run.Uncertain++
 					} else {
-						run.Recommended++
+						shouldClear := !res.Skipped
+						if res.Skipped && run.Failed > 0 {
+							// Do not clear prior failure items when a target was
+							// merely skipped without re-evaluation (e.g. review
+							// mode turned off mid-run). Only clear skipped items
+							// confirmed resolved/missing in storage.
+							if resolved, resErr := s.store.IsAIReviewTargetResolved(context.Background(), t.kind, t.id); resErr == nil && resolved {
+								shouldClear = true
+							}
+						}
+						if shouldClear {
+							deleted, delErr := s.store.ClearAIReviewRunFailedItem(context.Background(), run.ID, t.kind, t.id)
+							if delErr != nil {
+								s.log().Warn("delete ai review failed item failed",
+									"run_id", run.ID,
+									"target_kind", t.kind,
+									"target_id", t.id,
+									"err", storage.SanitizeError(delErr.Error()),
+								)
+							} else if deleted && run.Failed > 0 {
+								run.Failed--
+							}
+						}
+						if res.Skipped {
+							run.Skipped++
+						} else if res.Applied {
+							run.AutoApplied++
+						} else if res.Action == storage.AIActionUncertain {
+							run.Uncertain++
+						} else {
+							run.Recommended++
+						}
 					}
-					_ = s.store.UpdateAIReviewRun(context.Background(), run)
+					if updErr := s.store.UpdateAIReviewRun(context.Background(), run); updErr != nil {
+						s.log().Warn("update ai review run progress failed",
+							"run_id", run.ID,
+							"target_kind", t.kind,
+							"target_id", t.id,
+							"err", storage.SanitizeError(updErr.Error()),
+						)
+					}
 					progressMu.Unlock()
 				}
 			}()
@@ -309,13 +371,21 @@ func (s *Service) launchRunLocked(run storage.AIReviewRun, tasks []runTask, conc
 
 		switch {
 		case fatalErr != "":
-			_ = s.store.FinishAIReviewRun(context.Background(), run.ID, "failed", fatalErr)
+			if finishErr := s.store.FinishAIReviewRun(context.Background(), run.ID, "failed", fatalErr); finishErr != nil {
+				s.log().Warn("finish failed ai review run error", "run_id", run.ID, "err", storage.SanitizeError(finishErr.Error()))
+			}
 		case paused:
-			_ = s.store.PauseAIReviewRun(context.Background(), run.ID)
+			if pauseErr := s.store.PauseAIReviewRun(context.Background(), run.ID); pauseErr != nil {
+				s.log().Warn("pause ai review run error", "run_id", run.ID, "err", storage.SanitizeError(pauseErr.Error()))
+			}
 		case ctx.Err() != nil:
-			_ = s.store.FinishAIReviewRun(context.Background(), run.ID, "cancelled", "已停止")
+			if finishErr := s.store.FinishAIReviewRun(context.Background(), run.ID, "cancelled", "已停止"); finishErr != nil {
+				s.log().Warn("cancel ai review run error", "run_id", run.ID, "err", storage.SanitizeError(finishErr.Error()))
+			}
 		default:
-			_ = s.store.FinishAIReviewRun(context.Background(), run.ID, "completed", "")
+			if finishErr := s.store.FinishAIReviewRun(context.Background(), run.ID, "completed", ""); finishErr != nil {
+				s.log().Warn("complete ai review run error", "run_id", run.ID, "err", storage.SanitizeError(finishErr.Error()))
+			}
 		}
 	}()
 }

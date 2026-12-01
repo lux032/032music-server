@@ -1105,12 +1105,12 @@ func (m *Manager) lastFMInfoLanguage(ctx context.Context, artist storage.ArtistM
 	endpoint := "https://ws.audioscrobbler.com/2.0/?" + query.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return storage.ArtistCandidate{}, storage.ExternalArtistProfile{}, err
+		return storage.ArtistCandidate{}, storage.ExternalArtistProfile{}, RedactSourceError(err)
 	}
 	req.Header.Set("User-Agent", userAgent(setting))
 	var response lastFMResponse
 	if err = m.doSourceJSON(m.client, req, "lastfm", &response); err != nil {
-		return storage.ArtistCandidate{}, storage.ExternalArtistProfile{}, err
+		return storage.ArtistCandidate{}, storage.ExternalArtistProfile{}, RedactSourceError(err)
 	}
 	if response.Error == 29 {
 		// Last.fm error 29 is "rate limit exceeded"; the API reports it with a

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ type reviewHubTaskItem struct {
 	StatusLabel    string `json:"statusLabel"`
 	Processed      int    `json:"processed"`
 	Total          int    `json:"total"`
+	Failed         int    `json:"failed"`
 	Percent        int    `json:"percent"`
 	CountsText     string `json:"countsText"`
 	Current        string `json:"current,omitempty"`
@@ -45,6 +47,20 @@ type reviewHubTaskItem struct {
 	ResumeURL      string `json:"resumeUrl,omitempty"`
 	CancelURL      string `json:"cancelUrl,omitempty"`
 	StopJSONURL    string `json:"stopJsonUrl,omitempty"`
+}
+
+type reviewHubFinishedTask struct {
+	Key             string `json:"key"`
+	Kind            string `json:"kind"`
+	ID              int64  `json:"id"`
+	Title           string `json:"title"`
+	Status          string `json:"status"`
+	StatusLabel     string `json:"statusLabel"`
+	Failed          int    `json:"failed"`
+	ErrorMessage    string `json:"errorMessage,omitempty"`
+	DetailAvailable bool   `json:"detailAvailable"`
+	DiagKey         string `json:"diagKey,omitempty"`
+	ManageURL       string `json:"manageUrl"`
 }
 
 type reviewHubAutoQueueItem struct {
@@ -64,6 +80,7 @@ type reviewHubActiveTasks struct {
 	ActiveAutoQueueCount int                      `json:"activeAutoQueueCount"`
 	Tasks                []reviewHubTaskItem      `json:"tasks"`
 	AutoQueues           []reviewHubAutoQueueItem `json:"autoQueues"`
+	RecentFinished       []reviewHubFinishedTask  `json:"recentFinished"`
 }
 
 func (t reviewHubActiveTasks) HasAny() bool {
@@ -80,11 +97,14 @@ type reviewHubUndoItem struct {
 }
 
 type reviewHubOpsItem struct {
-	Title       string
-	Subtitle    string
-	URL         string
-	ActionLabel string
-	Tone        string // "warn" | "danger"
+	Title           string
+	Subtitle        string
+	URL             string
+	ActionLabel     string
+	Tone            string // "warn" | "danger"
+	Severity        string // "warning" | "danger"
+	DiagKey         string // whitelist key for .diag-rail, empty when non-diagnostic
+	DetailAvailable bool
 }
 
 type reviewHubPageData struct {
@@ -287,6 +307,31 @@ func formatFailureSummary(perm, retry int64, permLabel, retryLabel string) strin
 	return strings.Join(parts, " · ")
 }
 
+func severityForTone(tone string) string {
+	if tone == "danger" {
+		return "danger"
+	}
+	return "warning"
+}
+
+func isActiveReviewTaskStatus(status string) bool {
+	switch status {
+	case "running", "queued", "paused":
+		return true
+	default:
+		return false
+	}
+}
+
+func isArtistAIReviewScope(scope string) bool {
+	switch scope {
+	case "artists_all", "artist_matches", "credit_splits":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewHubSummary) []reviewHubOpsItem {
 	var ops []reviewHubOpsItem
 
@@ -297,6 +342,7 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 			URL:         "/admin/works#unreferenced-works",
 			ActionLabel: "前往处理",
 			Tone:        "warn",
+			Severity:    "warning",
 		})
 	}
 	if summary.MissingFilesCount > 0 {
@@ -306,6 +352,278 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 			URL:         "/admin/library/missing",
 			ActionLabel: "查看与清理",
 			Tone:        "warn",
+			Severity:    "warning",
+		})
+	}
+
+	// 自动补简介 / 自动补图队列失败（仅统计过滤并清理过期行后的活跃失败数）。
+	if bioStats, err := a.store.ArtistBiographyAutoQueueStats(ctx); err != nil {
+		a.logger.Warn("review hub bio auto-queue stats", "error", err)
+	} else if bioStats.Failed > 0 {
+		ops = append(ops, reviewHubOpsItem{
+			Title:           fmt.Sprintf("自动补简介队列失败（%d 位）", bioStats.Failed),
+			Subtitle:        "新确认艺人自动补简介重试耗尽，可直接查看明细并重试或忽略。",
+			URL:             "/admin/matches?tab=tasks&diag=auto:bio",
+			ActionLabel:     "查看",
+			Tone:            "warn",
+			Severity:        "warning",
+			DiagKey:         "auto:bio",
+			DetailAvailable: true,
+		})
+	}
+	if imgStats, err := a.store.ArtistImageAutoQueueStats(ctx); err != nil {
+		a.logger.Warn("review hub image auto-queue stats", "error", err)
+	} else if imgStats.Failed > 0 {
+		ops = append(ops, reviewHubOpsItem{
+			Title:           fmt.Sprintf("自动补图队列失败（%d 位）", imgStats.Failed),
+			Subtitle:        "新确认艺人自动补图重试耗尽，可直接查看明细并重试或忽略。",
+			URL:             "/admin/matches?tab=avatars&diag=auto:image",
+			ActionLabel:     "查看",
+			Tone:            "warn",
+			Severity:        "warning",
+			DiagKey:         "auto:image",
+			DetailAvailable: true,
+		})
+	}
+
+	// 最近一次已完成常规曲库扫描失败（排除 release_group_rebuild.scan_job_id 与 RG 重建去重）。
+	if scanJob, err := a.store.LatestFinishedRegularScanJob(ctx); err == nil {
+		sanErr := storage.SanitizeAndTruncateError(scanJob.ErrorMessage, 160)
+		diagKey := fmt.Sprintf("scan:%d", scanJob.ID)
+		switch {
+		case scanJob.Status == "failed":
+			sub := sanErr
+			if sub == "" {
+				sub = "最近一次常规曲库扫描异常中止，请检查音乐目录挂载与扫描明细。"
+			}
+			hasDetail := scanJob.RecordedErrorCount > 0 || sanErr != ""
+			item := reviewHubOpsItem{
+				Title:           fmt.Sprintf("常规曲库扫描失败（#%d）", scanJob.ID),
+				Subtitle:        sub,
+				URL:             "/admin?diag=" + diagKey,
+				ActionLabel:     "查看",
+				Tone:            "danger",
+				Severity:        "danger",
+				DiagKey:         diagKey,
+				DetailAvailable: hasDetail,
+			}
+			if !hasDetail {
+				item.DiagKey = ""
+				item.URL = "/admin"
+				item.ActionLabel = "前往"
+			}
+			ops = append(ops, item)
+		case scanJob.FailedFiles > 0 || scanJob.RecordedErrorCount > 0:
+			failCount := max(scanJob.FailedFiles, scanJob.RecordedErrorCount)
+			typeLabel := scanJob.ScanTypeLabel
+			if typeLabel == "" {
+				typeLabel = storage.ScanJobTypeLabel(scanJob.ScanType, false)
+			}
+			item := reviewHubOpsItem{
+				Title:           fmt.Sprintf("常规曲库扫描失败文件（%d 个）", failCount),
+				Subtitle:        fmt.Sprintf("最近一次%s（#%d）存在未成功读取或导入的音频文件。", typeLabel, scanJob.ID),
+				URL:             "/admin?diag=" + diagKey,
+				ActionLabel:     "查看",
+				Tone:            "warn",
+				Severity:        "warning",
+				DiagKey:         diagKey,
+				DetailAvailable: scanJob.DetailAvailable,
+			}
+			if !scanJob.DetailAvailable {
+				item.DiagKey = ""
+				item.URL = "/admin"
+				item.ActionLabel = "前往"
+			}
+			ops = append(ops, item)
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		a.logger.Warn("review hub latest regular scan job", "error", err)
+	}
+
+	// 发行组身份重建失败（与常规曲库扫描严格去重；绑定具体 scan:<scan_job_id>）。
+	if rgState, err := a.store.ReleaseGroupRebuildState(ctx); err == nil {
+		rgFailCount, cntErr := a.store.ReleaseGroupRebuildFailuresCount(ctx)
+		if cntErr != nil {
+			a.logger.Warn("review hub rg rebuild failures count", "error", cntErr)
+		}
+		sanErr := storage.SanitizeAndTruncateError(rgState.Error, 160)
+		rgDiagKey := "rg"
+		if rgState.ScanJobID > 0 {
+			rgDiagKey = fmt.Sprintf("scan:%d", rgState.ScanJobID)
+		}
+		switch {
+		case rgState.Status == "error":
+			sub := sanErr
+			if sub == "" {
+				sub = "发行组身份重建异常中止，请前往控制台核对并重新重建。"
+			}
+			hasDetail := rgFailCount > 0 || sanErr != ""
+			item := reviewHubOpsItem{
+				Title:           "发行组身份重建失败",
+				Subtitle:        sub,
+				URL:             "/admin?diag=" + rgDiagKey,
+				ActionLabel:     "查看",
+				Tone:            "danger",
+				Severity:        "danger",
+				DiagKey:         rgDiagKey,
+				DetailAvailable: hasDetail,
+			}
+			if !hasDetail {
+				item.DiagKey = ""
+				item.URL = "/admin"
+				item.ActionLabel = "前往"
+			}
+			ops = append(ops, item)
+		case rgState.Status != "rebuilding" && rgFailCount > 0:
+			ops = append(ops, reviewHubOpsItem{
+				Title:           fmt.Sprintf("发行组身份重建失败文件（%d 个）", rgFailCount),
+				Subtitle:        "部分音频文件未能读取标签，未纳入发行组身份判定，修复后执行增量扫描即可纳入。",
+				URL:             "/admin?diag=" + rgDiagKey,
+				ActionLabel:     "查看",
+				Tone:            "warn",
+				Severity:        "warning",
+				DiagKey:         rgDiagKey,
+				DetailAvailable: true,
+			})
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		a.logger.Warn("review hub rg rebuild state", "error", err)
+	}
+
+	// 核心批量流水线最近终态失败（单行索引 ORDER BY id DESC LIMIT 1/2，绑定具体 run_id）。
+	appendRunFailureOp := func(name string, runID int64, status string, failed int, detailAvailable bool, errMsg, diagPrefix, workbenchURL string) {
+		if status != "failed" && failed <= 0 {
+			return
+		}
+		sanErr := storage.SanitizeAndTruncateError(errMsg, 160)
+		tone := "warn"
+		title := fmt.Sprintf("%s #%d 有 %d 项失败", name, runID, failed)
+		sub := fmt.Sprintf("最近一次%s存在 %d 项失败记录，可查看明细并处理。", name, failed)
+		if status == "failed" {
+			tone = "danger"
+			title = fmt.Sprintf("%s #%d 异常失败", name, runID)
+			if sanErr != "" {
+				sub = sanErr
+			} else {
+				sub = fmt.Sprintf("最近一次%s异常中止，请检查任务错误与明细。", name)
+			}
+		} else if sanErr != "" {
+			sub = sanErr
+		}
+		hasDetail := detailAvailable
+		if status == "failed" {
+			hasDetail = sanErr != "" || (failed > 0 && detailAvailable)
+		}
+		diagKey := fmt.Sprintf("%s:%d", diagPrefix, runID)
+		targetURL := workbenchURL
+		actionLabel := "查看"
+		if !hasDetail {
+			diagKey = ""
+			actionLabel = "前往"
+			if status != "failed" {
+				sub = "早于诊断升级，未记录明细；可前往任务页查看摘要。"
+			}
+		} else {
+			sep := "?"
+			if strings.Contains(workbenchURL, "?") {
+				sep = "&"
+			}
+			targetURL = workbenchURL + sep + "diag=" + diagKey
+		}
+		ops = append(ops, reviewHubOpsItem{
+			Title:           title,
+			Subtitle:        sub,
+			URL:             targetURL,
+			ActionLabel:     actionLabel,
+			Tone:            tone,
+			Severity:        severityForTone(tone),
+			DiagKey:         diagKey,
+			DetailAvailable: hasDetail,
+		})
+	}
+
+	if run, err := a.store.LatestFinishedDurableArtistRun(ctx); err == nil {
+		appendRunFailureOp("艺术家身份匹配", run.ID, run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:artist", "/admin/matches?tab=tasks")
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		a.logger.Warn("review hub latest finished artist run", "error", err)
+	}
+
+	worksAIScopes := []string{"works_all", "albums", "tracks", "works", "series"}
+	if runs, err := a.store.ListAIReviewRuns(ctx, worksAIScopes, 2); err == nil {
+		for _, run := range runs {
+			if isActiveReviewTaskStatus(run.Status) {
+				continue
+			}
+			appendRunFailureOp("作品 AI 预审", run.ID, run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:ai", "/admin/work-review")
+			break
+		}
+	} else {
+		a.logger.Warn("review hub latest works ai review run", "error", err)
+	}
+
+	artistAIScopes := []string{"artists_all", "artist_matches", "credit_splits"}
+	if runs, err := a.store.ListAIReviewRuns(ctx, artistAIScopes, 2); err == nil {
+		for _, run := range runs {
+			if isActiveReviewTaskStatus(run.Status) {
+				continue
+			}
+			appendRunFailureOp("艺人 AI 预审", run.ID, run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:ai", "/admin/matches?tab=tasks")
+			break
+		}
+	} else {
+		a.logger.Warn("review hub latest artists ai review run", "error", err)
+	}
+
+	if runs, err := a.store.ListArtistImageBackfillRuns(ctx, 2); err == nil {
+		for _, run := range runs {
+			if isActiveReviewTaskStatus(run.Status) {
+				continue
+			}
+			appendRunFailureOp("艺术家头像补全", run.ID, run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:image", "/admin/matches?tab=tasks")
+			break
+		}
+	} else {
+		a.logger.Warn("review hub latest artist image backfill run", "error", err)
+	}
+
+	if runs, err := a.store.ListArtistBiographyBackfillRuns(ctx, 2); err == nil {
+		for _, run := range runs {
+			if isActiveReviewTaskStatus(run.Status) {
+				continue
+			}
+			appendRunFailureOp("人物简介补全", run.ID, run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:bio", "/admin/matches?tab=tasks")
+			break
+		}
+	} else {
+		a.logger.Warn("review hub latest artist bio backfill run", "error", err)
+	}
+
+	if runs, _, err := a.store.ListDurableEnrichmentRuns(ctx, 2, 0); err == nil {
+		for _, run := range runs {
+			if isActiveReviewTaskStatus(run.Status) {
+				continue
+			}
+			appendRunFailureOp("元数据自动增强", run.ID, run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:enrichment", "/admin/enrichment")
+			break
+		}
+	} else {
+		a.logger.Warn("review hub latest enrichment run", "error", err)
+	}
+
+	// 严格只读索引计数，避免打开审核中心时做磁盘探测或写删除。
+	posterFailCount, posterErr := a.store.CountWorkPosterFailures(ctx)
+	if posterErr != nil {
+		a.logger.Warn("review hub work poster failure count", "error", posterErr)
+	} else if posterFailCount > 0 {
+		ops = append(ops, reviewHubOpsItem{
+			Title:           fmt.Sprintf("作品海报补全失败（%d 部）", posterFailCount),
+			Subtitle:        "部分作品海报未能缓存到本地，可直接查看失败清单并重试。",
+			URL:             "/admin/enrichment?diag=poster",
+			ActionLabel:     "查看",
+			Tone:            "warn",
+			Severity:        "warning",
+			DiagKey:         "poster",
+			DetailAvailable: true,
 		})
 	}
 
@@ -318,6 +636,7 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 				URL:         audioAnalysisPath,
 				ActionLabel: "前往核对",
 				Tone:        "warn",
+				Severity:    "warning",
 			})
 		} else if perm > 0 || retry > 0 {
 			tone := "warn"
@@ -330,6 +649,7 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 				URL:         audioAnalysisPath,
 				ActionLabel: "查看失败",
 				Tone:        tone,
+				Severity:    severityForTone(tone),
 			})
 		}
 	}
@@ -343,6 +663,7 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 				URL:         aiTaggingPath,
 				ActionLabel: "前往核对",
 				Tone:        "warn",
+				Severity:    "warning",
 			})
 		} else if perm > 0 || retry > 0 {
 			tone := "warn"
@@ -355,6 +676,7 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 				URL:         aiTaggingPath,
 				ActionLabel: "查看失败",
 				Tone:        tone,
+				Severity:    severityForTone(tone),
 			})
 		}
 	}
@@ -368,6 +690,7 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 				URL:         loudnessPath,
 				ActionLabel: "前往核对",
 				Tone:        "warn",
+				Severity:    "warning",
 			})
 		} else if perm > 0 || retry > 0 {
 			tone := "warn"
@@ -380,6 +703,7 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 				URL:         loudnessPath,
 				ActionLabel: "查看失败",
 				Tone:        tone,
+				Severity:    severityForTone(tone),
 			})
 		}
 	}
@@ -391,8 +715,8 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 		if loveErr != nil {
 			a.logger.Warn("review hub lastfm love stats", "error", loveErr)
 		}
-		lastErr := strings.TrimSpace(lfm.LastError)
-		loveLastErr := strings.TrimSpace(lfm.LastLoveError)
+		lastErr := strings.TrimSpace(storage.SanitizeError(lfm.LastError))
+		loveLastErr := strings.TrimSpace(storage.SanitizeError(lfm.LastLoveError))
 		if (lfm.Enabled || lfm.Connected() || loveStats.Failed > 0) && (lastErr != "" || loveLastErr != "" || loveStats.Failed > 0) {
 			title := "Last.fm 同步异常"
 			if loveStats.Failed > 0 {
@@ -413,6 +737,7 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 				URL:         "/admin/settings/metadata#playback-sync",
 				ActionLabel: "检查同步",
 				Tone:        "danger",
+				Severity:    "danger",
 			})
 		}
 	}
@@ -424,8 +749,8 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 		if loveErr != nil {
 			a.logger.Warn("review hub listenbrainz love stats", "error", loveErr)
 		}
-		lastErr := strings.TrimSpace(lb.LastError)
-		loveLastErr := strings.TrimSpace(lb.LastLoveError)
+		lastErr := strings.TrimSpace(storage.SanitizeError(lb.LastError))
+		loveLastErr := strings.TrimSpace(storage.SanitizeError(lb.LastLoveError))
 		if (lb.Enabled || lb.Connected() || loveStats.Failed > 0) && (lastErr != "" || loveLastErr != "" || loveStats.Failed > 0) {
 			title := "ListenBrainz 同步异常"
 			if loveStats.Failed > 0 {
@@ -446,6 +771,7 @@ func (a *App) loadReviewHubOpsItems(ctx context.Context, summary storage.ReviewH
 				URL:         "/admin/settings/metadata#playback-sync",
 				ActionLabel: "检查同步",
 				Tone:        "danger",
+				Severity:    "danger",
 			})
 		}
 	}
@@ -496,11 +822,13 @@ func formatArtistImageCountsText(r storage.ArtistImageBackfillRun) string {
 
 func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activeArtistAI *storage.AIReviewRun, loadAI bool) (reviewHubActiveTasks, bool) {
 	out := reviewHubActiveTasks{
-		Tasks:      []reviewHubTaskItem{},
-		AutoQueues: []reviewHubAutoQueueItem{},
+		Tasks:          []reviewHubTaskItem{},
+		AutoQueues:     []reviewHubAutoQueueItem{},
+		RecentFinished: []reviewHubFinishedTask{},
 	}
 	hadErr := false
 	addTask := func(item reviewHubTaskItem) {
+		item.ErrorMessage = storage.SanitizeAndTruncateError(item.ErrorMessage, storage.DefaultDiagnosticErrorMaxRunes)
 		switch item.Status {
 		case "running", "queued":
 			out.RunningCount++
@@ -526,6 +854,7 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 			StatusLabel:    runStatusLabel(run.Status),
 			Processed:      run.Processed,
 			Total:          run.Total,
+			Failed:         run.Failed,
 			Percent:        percentDone(run.Processed, run.Total),
 			CountsText:     fmt.Sprintf("处理 %d / %d · 成功 %d · 跳过 %d · 审核 %d · 失败 %d", run.Processed, run.Total, run.Succeeded, run.Skipped, run.Review, run.Failed),
 			Current:        run.Current,
@@ -556,6 +885,7 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 			StatusLabel:    runStatusLabel(run.Status),
 			Processed:      run.Processed,
 			Total:          run.Total,
+			Failed:         run.Failed,
 			Percent:        percentDone(run.Processed, run.Total),
 			CountsText:     fmt.Sprintf("处理 %d / %d · 匹配 %d · 审核 %d · 无结果 %d · 跳过 %d · 失败 %d", run.Processed, run.Total, run.Matched, run.Review, run.NoResult, run.Skipped, run.Failed),
 			Current:        run.Current,
@@ -590,6 +920,7 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 			StatusLabel:    runStatusLabel(run.Status),
 			Processed:      run.Processed,
 			Total:          run.Total,
+			Failed:         run.Failed,
 			Percent:        percentDone(run.Processed, run.Total),
 			CountsText:     formatArtistImageCountsText(run),
 			Current:        run.Current,
@@ -622,6 +953,7 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 				StatusLabel:    runStatusLabel("running"),
 				Processed:      sq.Completed,
 				Total:          sq.Total,
+				Failed:         sq.Failed,
 				Percent:        percentDone(sq.Completed, sq.Total),
 				CountsText:     fmt.Sprintf("已搜 %d / %d · 待搜 %d · 找到 %d · 未找到 %d · 失败 %d", sq.Completed, sq.Total, sq.Waiting, sq.Found, sq.NotFound, sq.Failed),
 				Current:        sq.CurrentArtist,
@@ -650,6 +982,7 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 			StatusLabel:    runStatusLabel(run.Status),
 			Processed:      run.Processed,
 			Total:          run.Total,
+			Failed:         run.Failed,
 			Percent:        percentDone(run.Processed, run.Total),
 			CountsText:     fmt.Sprintf("处理 %d / %d · 已补全 %d · 无简介 %d · 跳过 %d · 失败 %d", run.Processed, run.Total, run.Filled, run.Missing, run.Skipped, run.Failed),
 			Current:        run.Current,
@@ -696,6 +1029,7 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 					StatusLabel:    runStatusLabel(status),
 					Processed:      done,
 					Total:          total,
+					Failed:         aliasStats.Failed,
 					Percent:        percentDone(done, total),
 					CountsText:     fmt.Sprintf("待处理 %d · 处理中 %d · 已补全 %d · 待审核 %d · 未找到 %d · 失败 %d", aliasStats.Queued, aliasStats.Running, aliasStats.Filled, aliasStats.Pending, aliasStats.Missing, aliasStats.Failed),
 					Current:        current,
@@ -741,6 +1075,7 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 			StatusLabel:    runStatusLabel(r.Status),
 			Processed:      r.Processed,
 			Total:          r.Total,
+			Failed:         r.Failed,
 			Percent:        percentDone(r.Processed, r.Total),
 			CountsText:     fmt.Sprintf("处理 %d / %d · AI 自动处理 %d · 给建议 %d · 不确定 %d · 跳过 %d · 失败 %d", r.Processed, r.Total, r.AutoApplied, r.Recommended, r.Uncertain, r.Skipped, r.Failed),
 			Current:        r.CurrentLabel,
@@ -763,6 +1098,7 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 			StatusLabel:    runStatusLabel(r.Status),
 			Processed:      r.Processed,
 			Total:          r.Total,
+			Failed:         r.Failed,
 			Percent:        percentDone(r.Processed, r.Total),
 			CountsText:     fmt.Sprintf("处理 %d / %d · AI 自动处理 %d · 给建议 %d · 不确定 %d · 跳过 %d · 失败 %d", r.Processed, r.Total, r.AutoApplied, r.Recommended, r.Uncertain, r.Skipped, r.Failed),
 			Current:        r.CurrentLabel,
@@ -786,6 +1122,9 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 			if imgAQ.Processed > 0 {
 				summary += fmt.Sprintf(" · 本次已处理 %d", imgAQ.Processed)
 			}
+			if imgAQ.Failed > 0 {
+				summary += fmt.Sprintf(" · 失败 %d", imgAQ.Failed)
+			}
 			out.ActiveAutoQueueCount++
 			out.AutoQueues = append(out.AutoQueues, reviewHubAutoQueueItem{
 				Key:          "artistImageAuto",
@@ -795,6 +1134,16 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 				Failed:       imgAQ.Failed,
 				Current:      imgAQ.CurrentArtist,
 				SummaryText:  summary,
+				WorkbenchURL: "/admin/matches?tab=avatars",
+			})
+		} else if imgAQ.Failed > 0 && (len(out.Tasks) > 0 || out.ActiveAutoQueueCount > 0) {
+			out.AutoQueues = append(out.AutoQueues, reviewHubAutoQueueItem{
+				Key:          "artistImageAuto",
+				Label:        "新确认艺人自动补图",
+				Active:       0,
+				Processed:    imgAQ.Processed,
+				Failed:       imgAQ.Failed,
+				SummaryText:  fmt.Sprintf("新确认艺人自动补图 · %d 项重试失败", imgAQ.Failed),
 				WorkbenchURL: "/admin/matches?tab=avatars",
 			})
 		}
@@ -839,6 +1188,227 @@ func (a *App) loadReviewHubActiveTasks(ctx context.Context, activeWorksAI, activ
 	return out, hadErr
 }
 
+const maxTrackedReviewTasks = 20
+
+type trackedTaskRef struct {
+	kind string
+	id   int64
+}
+
+// canonicalTrackedTaskKind maps client-supplied kind/key tokens against the
+// strict whitelist of persistent Review Hub run kinds (each backed by a real
+// primary-keyed run row).
+func canonicalTrackedTaskKind(raw string) (string, bool) {
+	switch strings.TrimSpace(raw) {
+	case "enrichment":
+		return "enrichment", true
+	case "artist", "artistMatch":
+		return "artist", true
+	case "artistImage", "image":
+		return "artistImage", true
+	case "artistBio", "bio":
+		return "artistBio", true
+	case "aiReview", "aiReviewWorks", "aiReviewArtists", "ai":
+		return "aiReview", true
+	default:
+		return "", false
+	}
+}
+
+// parseTrackedReviewTasks parses bounded, deduplicated tracked=kind:id,... query
+// parameters strictly against the persistent run kind whitelist (max 20 entries).
+func parseTrackedReviewTasks(r *http.Request) []trackedTaskRef {
+	rawParams := r.URL.Query()["tracked"]
+	if len(rawParams) == 0 {
+		return nil
+	}
+	seen := make(map[trackedTaskRef]struct{}, maxTrackedReviewTasks)
+	out := make([]trackedTaskRef, 0, maxTrackedReviewTasks)
+	for _, rawParam := range rawParams {
+		for _, tok := range strings.Split(rawParam, ",") {
+			if len(out) >= maxTrackedReviewTasks {
+				return out
+			}
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				continue
+			}
+			rawKind, rawID, ok := strings.Cut(tok, ":")
+			if !ok || strings.Contains(rawID, ":") {
+				continue
+			}
+			kind, validKind := canonicalTrackedTaskKind(rawKind)
+			if !validKind {
+				continue
+			}
+			id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
+			if err != nil || id <= 0 {
+				continue
+			}
+			ref := trackedTaskRef{kind: kind, id: id}
+			if _, dup := seen[ref]; dup {
+				continue
+			}
+			seen[ref] = struct{}{}
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+func trackedRunDiag(status string, failed int, detailAvailable bool, errMsg, diagPrefix string, id int64) (string, bool, string) {
+	sanErr := storage.SanitizeAndTruncateError(errMsg, storage.DefaultDiagnosticErrorMaxRunes)
+	hasDetail := detailAvailable
+	if status == "failed" {
+		hasDetail = sanErr != "" || (failed > 0 && detailAvailable)
+	}
+	diagKey := ""
+	if hasDetail && (status == "failed" || failed > 0) {
+		diagKey = fmt.Sprintf("%s:%d", diagPrefix, id)
+	}
+	return sanErr, hasDetail, diagKey
+}
+
+func (a *App) lookupTrackedFinishedTasks(ctx context.Context, tracked []trackedTaskRef, active []reviewHubTaskItem) []reviewHubFinishedTask {
+	out := []reviewHubFinishedTask{}
+	if len(tracked) == 0 {
+		return out
+	}
+	activeSet := make(map[trackedTaskRef]struct{}, len(active))
+	for _, item := range active {
+		if kind, ok := canonicalTrackedTaskKind(item.Kind); ok {
+			activeSet[trackedTaskRef{kind: kind, id: item.ID}] = struct{}{}
+		}
+	}
+	for _, ref := range tracked {
+		if _, stillActive := activeSet[ref]; stillActive {
+			continue
+		}
+		switch ref.kind {
+		case "enrichment":
+			run, err := a.store.DurableEnrichmentRun(ctx, ref.id)
+			if err != nil || isActiveReviewTaskStatus(run.Status) {
+				continue
+			}
+			dto := enrichmentRunDTO(run)
+			title := fmt.Sprintf("元数据自动增强 #%d · %s", run.ID, enrichmentScopeLabel(dto))
+			if run.Force {
+				title += " · 强制刷新"
+			}
+			sanErr, hasDetail, diagKey := trackedRunDiag(run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:enrichment", run.ID)
+			out = append(out, reviewHubFinishedTask{
+				Key:             "enrichment",
+				Kind:            "enrichment",
+				ID:              run.ID,
+				Title:           title,
+				Status:          run.Status,
+				StatusLabel:     runStatusLabel(run.Status),
+				Failed:          run.Failed,
+				ErrorMessage:    sanErr,
+				DetailAvailable: hasDetail,
+				DiagKey:         diagKey,
+				ManageURL:       "/admin/enrichment",
+			})
+		case "artist":
+			run, err := a.store.DurableArtistRun(ctx, ref.id)
+			if err != nil || isActiveReviewTaskStatus(run.Status) {
+				continue
+			}
+			sanErr, hasDetail, diagKey := trackedRunDiag(run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:artist", run.ID)
+			out = append(out, reviewHubFinishedTask{
+				Key:             "artistMatch",
+				Kind:            "artist",
+				ID:              run.ID,
+				Title:           fmt.Sprintf("艺术家身份匹配 #%d · %s", run.ID, artistScanModeLabel(run.ScanMode)),
+				Status:          run.Status,
+				StatusLabel:     runStatusLabel(run.Status),
+				Failed:          run.Failed,
+				ErrorMessage:    sanErr,
+				DetailAvailable: hasDetail,
+				DiagKey:         diagKey,
+				ManageURL:       "/admin/matches?tab=tasks",
+			})
+		case "artistImage":
+			run, err := a.store.DurableArtistImageBackfillRun(ctx, ref.id)
+			if err != nil || isActiveReviewTaskStatus(run.Status) {
+				continue
+			}
+			title := fmt.Sprintf("头像补全任务 #%d", run.ID)
+			if run.Mode != "" {
+				title += " · " + artistImageModeLabel(run.Mode)
+			}
+			sanErr, hasDetail, diagKey := trackedRunDiag(run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:image", run.ID)
+			out = append(out, reviewHubFinishedTask{
+				Key:             "artistImage",
+				Kind:            "artistImage",
+				ID:              run.ID,
+				Title:           title,
+				Status:          run.Status,
+				StatusLabel:     runStatusLabel(run.Status),
+				Failed:          run.Failed,
+				ErrorMessage:    sanErr,
+				DetailAvailable: hasDetail,
+				DiagKey:         diagKey,
+				ManageURL:       "/admin/matches?tab=tasks",
+			})
+		case "artistBio":
+			run, err := a.store.DurableArtistBiographyBackfillRun(ctx, ref.id)
+			if err != nil || isActiveReviewTaskStatus(run.Status) {
+				continue
+			}
+			title := fmt.Sprintf("人物简介补全 #%d", run.ID)
+			if run.Scope != "" {
+				title += " · " + artistBioScopeLabel(run.Scope)
+			}
+			if run.Mode != "" {
+				title += " · " + artistBioModeLabel(run.Mode)
+			}
+			sanErr, hasDetail, diagKey := trackedRunDiag(run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:bio", run.ID)
+			out = append(out, reviewHubFinishedTask{
+				Key:             "artistBio",
+				Kind:            "artistBio",
+				ID:              run.ID,
+				Title:           title,
+				Status:          run.Status,
+				StatusLabel:     runStatusLabel(run.Status),
+				Failed:          run.Failed,
+				ErrorMessage:    sanErr,
+				DetailAvailable: hasDetail,
+				DiagKey:         diagKey,
+				ManageURL:       "/admin/matches?tab=tasks",
+			})
+		case "aiReview":
+			run, err := a.store.AIReviewRunByID(ctx, ref.id)
+			if err != nil || isActiveReviewTaskStatus(run.Status) {
+				continue
+			}
+			key := "aiReviewWorks"
+			title := fmt.Sprintf("作品 AI 预审 #%d · %s", run.ID, aiReviewScopeLabel(run.Scope))
+			manageURL := "/admin/work-review"
+			if isArtistAIReviewScope(run.Scope) {
+				key = "aiReviewArtists"
+				title = fmt.Sprintf("艺人 AI 预审 #%d · %s", run.ID, aiReviewScopeLabel(run.Scope))
+				manageURL = "/admin/matches?tab=tasks"
+			}
+			sanErr, hasDetail, diagKey := trackedRunDiag(run.Status, run.Failed, run.DetailAvailable, run.ErrorMessage, "run:ai", run.ID)
+			out = append(out, reviewHubFinishedTask{
+				Key:             key,
+				Kind:            "aiReview",
+				ID:              run.ID,
+				Title:           title,
+				Status:          run.Status,
+				StatusLabel:     runStatusLabel(run.Status),
+				Failed:          run.Failed,
+				ErrorMessage:    sanErr,
+				DetailAvailable: hasDetail,
+				DiagKey:         diagKey,
+				ManageURL:       manageURL,
+			})
+		}
+	}
+	return out
+}
+
 func (a *App) handleReviewHubActiveTasks(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	payload, hadErr := a.loadReviewHubActiveTasks(r.Context(), nil, nil, true)
@@ -846,6 +1416,8 @@ func (a *App) handleReviewHubActiveTasks(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "任务状态暂时不可用，请稍后重试"})
 		return
 	}
+	tracked := parseTrackedReviewTasks(r)
+	payload.RecentFinished = a.lookupTrackedFinishedTasks(r.Context(), tracked, payload.Tasks)
 	writeJSON(w, http.StatusOK, payload)
 }
 

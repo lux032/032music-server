@@ -43,8 +43,13 @@ func (m *Manager) launchArtistRunLocked(runID int64) {
 	})
 }
 func (m *Manager) artistRuntimeFailure(runID int64, err error) {
-	m.logger.Error("durable artist run persistence/execution failed", "runId", runID, "error", err)
-	if e := m.store.TransitionArtistRun(context.Background(), runID, "pause", "storage_or_runtime_error"); e != nil && !errors.Is(e, storage.ErrArtistRunState) {
+	sanitized := RedactSourceError(err)
+	errMsg := ""
+	if sanitized != nil {
+		errMsg = storage.SanitizeAndTruncateError(sanitized.Error(), storage.DefaultDiagnosticErrorMaxRunes)
+	}
+	m.logger.Error("durable artist run persistence/execution failed", "runId", runID, "error", sanitized)
+	if e := m.store.TransitionArtistRunWithError(context.Background(), runID, "pause", "storage_or_runtime_error", errMsg); e != nil && !errors.Is(e, storage.ErrArtistRunState) {
 		m.logger.Error("pause artist run failed", "runId", runID, "error", e)
 	}
 }
@@ -133,6 +138,7 @@ func (m *Manager) executeArtistRun(ctx context.Context, runID int64) bool {
 				}
 				continue
 			}
+			itemErrText := ""
 			if matchErr != nil {
 				if !result.AutoMatched && errors.Is(matchErr, storage.ErrArtistRunInputStale) {
 					// The artist was renamed or merged by someone else while this
@@ -145,10 +151,14 @@ func (m *Manager) executeArtistRun(ctx context.Context, runID int64) bool {
 					m.artistRuntimeFailure(runID, matchErr)
 					return false
 				} else {
-					m.logger.Warn("artist item warning", "runId", runID, "error", matchErr)
+					sanitized := RedactSourceError(matchErr)
+					m.logger.Warn("artist item warning", "runId", runID, "error", sanitized)
+					if result.Outcome == "failed" {
+						itemErrText = sanitized.Error()
+					}
 				}
 			}
-			if e = m.store.CompleteArtistRunItem(ctx, checkpoint, result.Outcome); e != nil {
+			if e = m.store.CompleteArtistRunItemWithError(ctx, checkpoint, result.Outcome, itemErrText); e != nil {
 				if !errors.Is(e, storage.ErrArtistRunState) {
 					m.artistRuntimeFailure(runID, e)
 				} else if r, stateErr := m.store.DurableArtistRun(context.Background(), runID); stateErr != nil || r.Status == "running" {

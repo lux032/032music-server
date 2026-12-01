@@ -11,33 +11,73 @@ import (
 )
 
 type enrichmentRunView struct {
-	ID               int64  `json:"id"`
-	Status           string `json:"status"`
-	Scope            string `json:"scope"`
-	TargetID         int64  `json:"targetId"`
-	Force            bool   `json:"force"`
-	Total            int    `json:"total"`
-	Processed        int    `json:"processed"`
-	Succeeded        int    `json:"succeeded"`
-	Skipped          int    `json:"skipped"`
-	Review           int    `json:"review"`
-	Failed           int    `json:"failed"`
-	Stage            string `json:"stage"`
-	StageAlbums      int    `json:"stageAlbums"`
-	StageTracks      int    `json:"stageTracks"`
-	StageWorks       int    `json:"stageWorks"`
-	Current          string `json:"current"`
-	ErrorMessage     string `json:"errorMessage"`
-	PauseReason      string `json:"pauseReason"`
-	WaitSource       string `json:"waitSource"`
-	WaitingUntil     string `json:"waitingUntil"`
-	WaitTotalMS      int64  `json:"waitTotalMs"`
-	BudgetBaselineMS int64  `json:"budgetBaselineMs"`
-	Resumable        bool   `json:"resumable"`
+	ID                  int64  `json:"id"`
+	Status              string `json:"status"`
+	Scope               string `json:"scope"`
+	TargetID            int64  `json:"targetId"`
+	Force               bool   `json:"force"`
+	Total               int    `json:"total"`
+	Processed           int    `json:"processed"`
+	Succeeded           int    `json:"succeeded"`
+	Skipped             int    `json:"skipped"`
+	Review              int    `json:"review"`
+	Failed              int    `json:"failed"`
+	RecordedFailedCount int    `json:"recordedFailedCount"`
+	DetailAvailable     bool   `json:"detailAvailable"`
+	Stage               string `json:"stage"`
+	StageAlbums         int    `json:"stageAlbums"`
+	StageTracks         int    `json:"stageTracks"`
+	StageWorks          int    `json:"stageWorks"`
+	Current             string `json:"current"`
+	ErrorMessage        string `json:"errorMessage"`
+	PauseReason         string `json:"pauseReason"`
+	WaitSource          string `json:"waitSource"`
+	WaitingUntil        string `json:"waitingUntil"`
+	WaitTotalMS         int64  `json:"waitTotalMs"`
+	BudgetBaselineMS    int64  `json:"budgetBaselineMs"`
+	CreatedAt           string `json:"createdAt"`
+	StartedAt           string `json:"startedAt"`
+	FinishedAt          string `json:"finishedAt"`
+	Duration            string `json:"duration"`
+	Resumable           bool   `json:"resumable"`
 }
 
 func enrichmentRunDTO(r storage.DurableEnrichmentRun) enrichmentRunView {
-	return enrichmentRunView{r.ID, r.Status, r.Scope, r.TargetID, r.Force, r.Total, r.Processed, r.Succeeded, r.Skipped, r.Review, r.Failed, r.Stage, r.StageAlbums, r.StageTracks, r.StageWorks, r.Current, r.ErrorMessage, r.PauseReason, r.WaitSource, r.WaitingUntil, r.WaitTotalMS, r.BudgetBaselineMS, r.Version == 1 && r.Status == "paused"}
+	start := r.StartedAt
+	if start == "" {
+		start = r.CreatedAt
+	}
+	return enrichmentRunView{
+		ID:                  r.ID,
+		Status:              r.Status,
+		Scope:               r.Scope,
+		TargetID:            r.TargetID,
+		Force:               r.Force,
+		Total:               r.Total,
+		Processed:           r.Processed,
+		Succeeded:           r.Succeeded,
+		Skipped:             r.Skipped,
+		Review:              r.Review,
+		Failed:              r.Failed,
+		RecordedFailedCount: r.RecordedFailedCount,
+		DetailAvailable:     r.DetailAvailable,
+		Stage:               r.Stage,
+		StageAlbums:         r.StageAlbums,
+		StageTracks:         r.StageTracks,
+		StageWorks:          r.StageWorks,
+		Current:             r.Current,
+		ErrorMessage:        storage.SanitizeAndTruncateError(r.ErrorMessage, storage.DefaultDiagnosticErrorMaxRunes),
+		PauseReason:         r.PauseReason,
+		WaitSource:          r.WaitSource,
+		WaitingUntil:        r.WaitingUntil,
+		WaitTotalMS:         r.WaitTotalMS,
+		BudgetBaselineMS:    r.BudgetBaselineMS,
+		CreatedAt:           r.CreatedAt,
+		StartedAt:           r.StartedAt,
+		FinishedAt:          r.FinishedAt,
+		Duration:            formatRunDuration(start, r.FinishedAt),
+		Resumable:           r.Version == 1 && r.Status == "paused",
+	}
 }
 func (a *App) enrichmentRunError(w http.ResponseWriter, err error) {
 	if errors.Is(err, storage.ErrEnrichmentRunState) || errors.Is(err, enrichment.ErrRunNotActive) {
@@ -126,23 +166,13 @@ func (a *App) handleEnrichmentRunList(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid pagination", 400)
 		return
 	}
-	rows, err := a.store.ListEnrichmentRuns(r.Context(), limit, offset)
+	runs, count, err := a.store.ListDurableEnrichmentRuns(r.Context(), limit, offset)
 	if err != nil {
 		a.enrichmentRunError(w, err)
 		return
 	}
-	count, err := a.store.CountEnrichmentRuns(r.Context())
-	if err != nil {
-		a.enrichmentRunError(w, err)
-		return
-	}
-	views := []enrichmentRunView{}
-	for _, row := range rows {
-		run, e := a.store.DurableEnrichmentRun(r.Context(), row.ID)
-		if e != nil {
-			a.enrichmentRunError(w, e)
-			return
-		}
+	views := make([]enrichmentRunView, 0, len(runs))
+	for _, run := range runs {
 		views = append(views, enrichmentRunDTO(run))
 	}
 	writeArtistJSON(w, map[string]any{"runs": views, "count": count, "limit": limit, "offset": offset})

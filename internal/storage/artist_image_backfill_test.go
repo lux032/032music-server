@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -677,5 +678,101 @@ func TestArtistImageBackfillResumeClearsExpiredWaitingUntil(t *testing.T) {
 	}
 	if got.WaitTotalMS != int64((2*time.Minute)/time.Millisecond) || got.WaitSource != "artist image:upload.wikimedia.org" {
 		t.Fatalf("historical wait metadata must be preserved: %+v", got)
+	}
+}
+
+func TestArtistImageBackfillRunHistoryDeadErrorAndFailedItems(t *testing.T) {
+	f := newBackfillFixture(t)
+	ctx := f.ctx
+	s := f.store
+
+	if err := s.ImportTrack(ctx, ImportInput{
+		LibraryID: f.library, RelativePath: "img_diag/1.flac", FileSize: 100, ModifiedAtNS: 1,
+		Metadata: metadata.AudioMetadata{
+			Title: "T1", Album: "A1", Artists: []string{"ImgPerf"}, AlbumArtists: []string{"ImgPerf"},
+			Composer: "ImgCredit", DiscNumber: 1, TrackNumber: 1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	perfID := f.artistID(t, "ImgPerf")
+	creditID := f.artistID(t, "ImgCredit")
+
+	legacyRes, err := s.db.ExecContext(ctx, `INSERT INTO artist_image_backfill_runs(status,mode,total_items,processed_items,failed_items,finished_at) VALUES('completed','matched',3,3,3,'2026-01-01T00:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRunID, _ := legacyRes.LastInsertId()
+
+	runID, err := s.CreateArtistImageBackfillRun(ctx, []ArtistImageBackfillCandidate{
+		{ID: perfID, Name: "ImgPerf"},
+		{ID: creditID, Name: "ImgCredit"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Dead error_message fix: pause with storage_or_runtime_error writes sanitized error_message.
+	if err := s.TransitionArtistImageBackfillRunWithError(ctx, runID, "pause", "storage_or_runtime_error", "cache write error token=img-run-secret"); err != nil {
+		t.Fatal(err)
+	}
+	paused, err := s.DurableArtistImageBackfillRun(ctx, runID)
+	if err != nil || paused.Status != "paused" || strings.Contains(paused.ErrorMessage, "img-run-secret") || !strings.Contains(paused.ErrorMessage, "[REDACTED]") {
+		t.Fatalf("paused image run = (%+v, %v)", paused, err)
+	}
+	if err := s.TransitionArtistImageBackfillRun(ctx, runID, "resume", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	it1, err := s.ClaimArtistImageBackfillItem(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteArtistImageBackfillItem(ctx, ArtistImageBackfillCheckpoint{RunID: runID, ItemID: it1.ID, ClaimToken: it1.ClaimToken}, "failed", `https://webservice.fanart.tv/v3/music/id?api_key=fanart-item-secret HTTP 403 Forbidden`); err != nil {
+		t.Fatal(err)
+	}
+	it2, err := s.ClaimArtistImageBackfillItem(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CompleteArtistImageBackfillItem(ctx, ArtistImageBackfillCheckpoint{RunID: runID, ItemID: it2.ID, ClaimToken: it2.ClaimToken}, "failed", "context deadline exceeded after 15s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransitionArtistImageBackfillRun(ctx, runID, "complete", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add cached avatar to perfID after run -> Resolved=true for perfID, false for creditID.
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO artist_image_cache(artist_id,source,remote_url,content_hash,mime_type,cache_path,byte_size) VALUES(?,?,?,?,?,?,?)`,
+		perfID, "deezer", "https://example.com/p.jpg", "hp1", "image/jpeg", "/tmp/p.jpg", 42); err != nil {
+		t.Fatal(err)
+	}
+
+	runs, err := s.ListArtistImageBackfillRuns(ctx, 10)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("ListArtistImageBackfillRuns = (%+v, %v)", runs, err)
+	}
+	if runs[0].ID != runID || runs[0].RecordedFailedCount != 2 || !runs[0].DetailAvailable || runs[0].CreatedAt == "" || runs[0].FinishedAt == "" {
+		t.Fatalf("runs[0] = %+v", runs[0])
+	}
+	if runs[1].ID != legacyRunID || runs[1].DetailAvailable || runs[1].RecordedFailedCount != 0 {
+		t.Fatalf("runs[1] = %+v", runs[1])
+	}
+
+	page, err := s.ListArtistImageBackfillFailedItems(ctx, runID, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.DetailAvailable || page.Total != 2 || page.RecordedTotal != 2 || page.RunFailedCount != 2 || len(page.Items) != 2 {
+		t.Fatalf("page = %+v", page)
+	}
+	if page.Items[0].EntityID != perfID || !page.Items[0].IsPerformer || !page.Items[0].Resolved || strings.Contains(page.Items[0].Error, "fanart-item-secret") {
+		t.Fatalf("item0 = %+v", page.Items[0])
+	}
+	if page.Items[1].EntityID != creditID || page.Items[1].IsPerformer || page.Items[1].Resolved {
+		t.Fatalf("item1 = %+v", page.Items[1])
+	}
+	if _, err := s.ListArtistImageBackfillFailedItems(ctx, 999999, 20, 0); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing run err = %v", err)
 	}
 }

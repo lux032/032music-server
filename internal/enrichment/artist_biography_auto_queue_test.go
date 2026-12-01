@@ -304,3 +304,70 @@ func TestArtistBiographyAutoQueueStartupRecovery(t *testing.T) {
 		t.Fatalf("recovered detail bio = %q err=%v", detail.Biography, err)
 	}
 }
+
+func TestArtistBiographyAutoQueueRetryWakesWorkerAndStateGuard(t *testing.T) {
+	bt := newBioTransport()
+	bt.mbBody = bioMBBody
+	bt.wikidataBody = bioWikidataBody
+	bt.wikiExtract = "重试唤醒后补全的简介。"
+	manager, oneID := bioBackfillManager(t, bt, "RetryBioOne")
+	ctx := context.Background()
+	twoID := bioImportArtist(t, manager.store, "RetryBioTwo")
+	runningID := bioImportArtist(t, manager.store, "RunningBioThree")
+
+	confirmBioIdentity(t, manager.store, oneID, "mbid-retry-bio-1")
+	confirmBioIdentity(t, manager.store, twoID, "mbid-retry-bio-2")
+	confirmBioIdentity(t, manager.store, runningID, "mbid-retry-bio-3")
+
+	for _, id := range []int64{oneID, twoID, runningID} {
+		if ok, err := manager.store.EnqueueArtistBiographyAutoQueue(ctx, id, "auto_match"); err != nil || !ok {
+			t.Fatalf("enqueue %d: (%v, %v)", id, ok, err)
+		}
+	}
+	for _, id := range []int64{oneID, twoID} {
+		for a := 0; a < 3; a++ {
+			if _, err := manager.store.RetryArtistBiographyAutoQueueItem(ctx, id, 1, time.Second, 3, "timeout"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := manager.store.ClaimNextArtistBiographyAutoQueueItem(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// State guard: retrying a running item returns Matched=false, Status="running" without clobbering.
+	runRes, err := manager.RetryFailedArtistBiographyAutoQueueItem(ctx, runningID)
+	if err != nil || runRes.Matched || runRes.Status != "running" {
+		t.Fatalf("retry running = (%+v, %v), want matched=false status=running", runRes, err)
+	}
+
+	// Single retry on oneID transitions to pending, wakes worker, and fills biography (leaving twoID failed).
+	res1, err := manager.RetryFailedArtistBiographyAutoQueueItem(ctx, oneID)
+	if err != nil || !res1.Matched || res1.Status != "pending" {
+		t.Fatalf("retry oneID = (%+v, %v)", res1, err)
+	}
+	manager.Wait()
+	d1, err := manager.store.ArtistDetail(ctx, oneID)
+	if err != nil || !strings.Contains(d1.Biography, "重试唤醒后补全的简介") {
+		t.Fatalf("oneID bio after retry = %q err=%v", d1.Biography, err)
+	}
+	stats, err := manager.store.ArtistBiographyAutoQueueStats(ctx)
+	if err != nil || stats.Failed != 1 || stats.Running != 1 {
+		t.Fatalf("stats after single retry = (%+v, %v), want failed=1 running=1", stats, err)
+	}
+
+	// Bulk retry explicit IDs [twoID, runningID] affects only twoID and wakes worker.
+	affected, err := manager.RetryFailedArtistBiographyAutoQueueItems(ctx, []int64{twoID, runningID})
+	if err != nil || affected != 1 {
+		t.Fatalf("bulk retry = (%d, %v), want 1", affected, err)
+	}
+	manager.Wait()
+	d2, err := manager.store.ArtistDetail(ctx, twoID)
+	if err != nil || !strings.Contains(d2.Biography, "重试唤醒后补全的简介") {
+		t.Fatalf("twoID bio after bulk retry = %q err=%v", d2.Biography, err)
+	}
+	stats, err = manager.store.ArtistBiographyAutoQueueStats(ctx)
+	if err != nil || stats.Failed != 0 || stats.Running != 1 {
+		t.Fatalf("final stats = (%+v, %v), want failed=0 running=1", stats, err)
+	}
+}

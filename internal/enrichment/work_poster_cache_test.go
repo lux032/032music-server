@@ -3,11 +3,15 @@ package enrichment
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,4 +126,185 @@ func TestCachedWorkPosterMemoryIndexAndInvalidation(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestWorkPosterFailuresPersistAcrossRestartAndClearOnRetry(t *testing.T) {
+	store := batch8Store(t)
+	ctx := context.Background()
+	imgDir := filepath.Join(t.TempDir(), "artist-images")
+	goodPNG := makeAvatarPNG(t, 200, 200)
+
+	urlRetry := "http://93.184.216.34/posters/retry.png?api_key=poster-secret-1"
+	urlExt := "http://93.184.216.34/posters/ext.png"
+	wRetry, err := store.CreateWork(ctx, storage.WorkInput{Title: "葬送のフリーレン", Type: "anime", PosterURL: urlRetry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wExt, err := store.CreateWork(ctx, storage.WorkInput{Title: "ぼっち・ざ・ろっく！", Type: "anime", PosterURL: urlExt})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var retryReady atomic.Bool
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/posters/retry.png" {
+			if retryReady.Load() {
+				return cannedResponse(http.StatusOK, http.Header{"Content-Type": {"image/png"}}, goodPNG), nil
+			}
+			return cannedResponse(http.StatusServiceUnavailable, http.Header{}, "upstream unavailable"), nil
+		}
+		if r.URL.Path == "/posters/ext.png" {
+			return cannedResponse(http.StatusForbidden, http.Header{}, "forbidden"), nil
+		}
+		return cannedResponse(http.StatusNotFound, http.Header{}, "not found"), nil
+	})
+
+	newMgr := func() *Manager {
+		baseCtx, cancel := context.WithCancel(context.Background())
+		m := New(baseCtx, store, nil, imgDir)
+		m.client = &http.Client{Transport: transport, Timeout: 5 * time.Second}
+		m.bangumiPace = time.Millisecond
+		m.SetPosterBackfillEnabled(false)
+		t.Cleanup(func() {
+			cancel()
+			m.Wait()
+		})
+		return m
+	}
+
+	m1 := newMgr()
+	if err := m1.CacheWorkPoster(ctx, wRetry.ID); err == nil {
+		t.Fatal("expected wRetry poster download to fail on 503")
+	}
+	if err := m1.CacheWorkPoster(ctx, wExt.ID); err == nil {
+		t.Fatal("expected wExt poster download to fail on 403")
+	}
+
+	// Simulate server restart with a brand new Manager backed by the same SQLite DB.
+	m2 := newMgr()
+	cnt, err := m2.CountWorkPosterFailures(ctx)
+	if err != nil || cnt != 2 {
+		t.Fatalf("CountWorkPosterFailures after restart = (%d, %v), want 2", cnt, err)
+	}
+	page, err := m2.ListWorkPosterFailures(ctx, 20, 0)
+	if err != nil || page.Total != 2 || len(page.Items) != 2 {
+		t.Fatalf("ListWorkPosterFailures after restart = (%+v, %v)", page, err)
+	}
+	for _, it := range page.Items {
+		if strings.Contains(it.Error, "poster-secret-1") {
+			t.Fatalf("leaked api_key in poster failure: %+v", it)
+		}
+	}
+
+	// Place wExt poster directly on disk -> ListWorkPosterFailures lazily prunes it!
+	extKey := fmt.Sprintf("%x", sha256.Sum256([]byte(urlExt)))
+	if err := os.MkdirAll(m2.workPosterDirectory(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m2.workPosterDirectory(), extKey+".png"), []byte(goodPNG), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(m2.workPosterDirectory(), later, later)
+	pageAfterExt, err := m2.ListWorkPosterFailures(ctx, 20, 0)
+	if err != nil || pageAfterExt.Total != 1 || len(pageAfterExt.Items) != 1 || pageAfterExt.Items[0].WorkID != wRetry.ID {
+		t.Fatalf("expected wExt lazily pruned after disk cache, got (%+v, %v)", pageAfterExt, err)
+	}
+
+	// Single retry while still failing updates error cleanly.
+	if err := m2.RetryWorkPoster(ctx, wRetry.ID); err == nil {
+		t.Fatal("expected RetryWorkPoster to fail while upstream still 503")
+	}
+	if cnt, err := m2.CountWorkPosterFailures(ctx); err != nil || cnt != 1 {
+		t.Fatalf("count after failed retry = (%d, %v), want 1", cnt, err)
+	}
+
+	// Flip upstream to 200 PNG -> RetryWorkPoster caches poster and deletes failure row!
+	retryReady.Store(true)
+	if err := m2.RetryWorkPoster(ctx, wRetry.ID); err != nil {
+		t.Fatalf("RetryWorkPoster succeeded path err = %v", err)
+	}
+	if _, _, err := m2.CachedWorkPoster(urlRetry); err != nil {
+		t.Fatalf("expected wRetry poster cached on disk, err=%v", err)
+	}
+	if cnt, err := m2.CountWorkPosterFailures(ctx); err != nil || cnt != 0 {
+		t.Fatalf("count after successful retry = (%d, %v), want 0", cnt, err)
+	}
+	if err := m2.RetryWorkPoster(ctx, 999999); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing work RetryWorkPoster err = %v, want ErrNoRows", err)
+	}
+}
+
+func TestWorkPosterConcurrentURLChangeDoesNotOverwriteOrClear(t *testing.T) {
+	store := batch8Store(t)
+	ctx := context.Background()
+	imgDir := filepath.Join(t.TempDir(), "artist-images")
+	goodPNG := makeAvatarPNG(t, 200, 200)
+
+	oldURL := "http://93.184.216.34/posters/old-v1.png"
+	newURL := "http://93.184.216.34/posters/new-v2.png"
+	w, err := store.CreateWork(ctx, storage.WorkInput{Title: "Race Poster Work", Type: "anime", PosterURL: oldURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mode atomic.Int32 // 1 = oldURL fails after concurrent URL change; 2 = oldURL succeeds after concurrent URL change
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/posters/old-v1.png" {
+			// Concurrently update works.poster_url to newURL and record newURL's failure while oldURL download is in flight.
+			if _, err := store.UpdateWork(ctx, w.ID, storage.WorkInput{Title: w.Title, Type: "anime", PosterURL: newURL}); err != nil {
+				t.Errorf("concurrent UpdateWork: %v", err)
+			}
+			if _, err := store.UpsertWorkPosterFailureGuarded(ctx, w.ID, w.Title, newURL, "newURL 403 error"); err != nil {
+				t.Errorf("seed newURL failure: %v", err)
+			}
+			if mode.Load() == 1 {
+				return cannedResponse(http.StatusServiceUnavailable, http.Header{}, "oldURL 503"), nil
+			}
+			return cannedResponse(http.StatusOK, http.Header{"Content-Type": {"image/png"}}, goodPNG), nil
+		}
+		return cannedResponse(http.StatusNotFound, http.Header{}, "not found"), nil
+	})
+
+	baseCtx, cancel := context.WithCancel(context.Background())
+	m := New(baseCtx, store, nil, imgDir)
+	m.client = &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	m.SetPosterBackfillEnabled(false)
+	t.Cleanup(func() {
+		cancel()
+		m.Wait()
+	})
+
+	// Case 1: oldURL fails after works.poster_url changed -> MUST NOT overwrite newURL's error!
+	mode.Store(1)
+	if err := m.CacheWorkPoster(ctx, w.ID); err == nil {
+		t.Fatal("expected oldURL download to fail")
+	}
+	page, err := store.ListWorkPosterFailures(ctx, 10, 0)
+	if err != nil || page.Total != 1 || page.Items[0].Error != "newURL 403 error" {
+		t.Fatalf("stale oldURL failure overwrote newURL failure: (%+v, %v)", page, err)
+	}
+
+	// Case 2: reset back to oldURL, then oldURL SUCCEEDS while works.poster_url changed to newURL -> MUST NOT delete newURL's failure!
+	if _, err := store.UpdateWork(ctx, w.ID, storage.WorkInput{Title: w.Title, Type: "anime", PosterURL: oldURL}); err != nil {
+		t.Fatal(err)
+	}
+	mode.Store(2)
+	if err := m.CacheWorkPoster(ctx, w.ID); err != nil {
+		t.Fatalf("expected oldURL download to succeed, got %v", err)
+	}
+	page, err = store.ListWorkPosterFailures(ctx, 10, 0)
+	if err != nil || page.Total != 1 || page.Items[0].Error != "newURL 403 error" {
+		t.Fatalf("stale oldURL success cleared newURL failure: (%+v, %v)", page, err)
+	}
+
+	// Case 3: oldURL is now cached on disk, while works.poster_url is newURL -> PruneCachedWorkPosterFailures MUST NOT clear newURL's failure!
+	pruned, err := m.PruneCachedWorkPosterFailures(ctx)
+	if err != nil || pruned != 0 {
+		t.Fatalf("PruneCachedWorkPosterFailures = (%d, %v), want 0", pruned, err)
+	}
+	page, err = store.ListWorkPosterFailures(ctx, 10, 0)
+	if err != nil || page.Total != 1 || page.Items[0].Error != "newURL 403 error" {
+		t.Fatalf("newURL failure should still remain after prune: (%+v, %v)", page, err)
+	}
 }

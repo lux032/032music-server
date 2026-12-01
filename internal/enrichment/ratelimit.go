@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lux032/032music-server/internal/sourcegate"
+	"github.com/lux032/032music-server/internal/storage"
 	"github.com/lux032/032music-server/internal/tagging"
 	"github.com/lux032/032music-server/internal/websearch"
 )
@@ -182,7 +183,7 @@ func (m *Manager) doSourceJSON(client *http.Client, req *http.Request, source st
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		return err
+		return RedactSourceError(err)
 	}
 	defer response.Body.Close()
 	m.logSourceResponse(source, "json", response)
@@ -399,16 +400,31 @@ func (m *Manager) clockNow() time.Time {
 	return time.Now()
 }
 
-// RedactSourceError 剥离 *url.Error 包裹的请求 URL 后再返回底层错误：
-// Last.fm 等来源的请求 URL 含有 api_key 等敏感查询参数，网络层错误直接
-// 记日志或回显页面会泄漏。身份匹配/简介/头像路径的错误日志与提示必须
-// 经过本函数。
+type sanitizedSourceError struct {
+	msg string
+	err error
+}
+
+func (e sanitizedSourceError) Error() string { return e.msg }
+func (e sanitizedSourceError) Unwrap() error { return e.err }
+
+// RedactSourceError 剥离 *url.Error 包裹的请求 URL 并调用共享脱敏 helper
+// 清除残余凭据后再返回错误：Last.fm、Fanart.tv 等来源的请求 URL 含有 api_key
+// 等敏感查询参数，网络层或透传错误直接记日志或落库会泄漏。
 func RedactSourceError(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
-		return urlErr.Err
+	if err == nil {
+		return nil
 	}
-	return err
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		err = urlErr.Err
+	}
+	raw := err.Error()
+	sanitized := storage.SanitizeError(raw)
+	if sanitized == raw {
+		return err
+	}
+	return sanitizedSourceError{msg: sanitized, err: err}
 }
 
 func MBIntervalFromEnv(logger *slog.Logger) time.Duration { return mbIntervalFromEnv(logger) }

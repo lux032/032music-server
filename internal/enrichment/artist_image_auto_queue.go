@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +15,28 @@ import (
 const (
 	artistImageAutoQueueMaxAttempts = 3
 	artistImageAutoQueuePace        = 250 * time.Millisecond
+	artistImageAutoQueueClearedMsg  = "已无需补图，记录已清除"
 )
+
+// ArtistImageAutoQueueRetryResult reports the state-guarded outcome of retrying
+// a single failed artist image auto-queue row.
+type ArtistImageAutoQueueRetryResult struct {
+	ArtistID              int64  `json:"artistId"`
+	Matched               bool   `json:"matched"`
+	Retried               bool   `json:"retried"`
+	ClearedNoLongerNeeded bool   `json:"clearedNoLongerNeeded"`
+	Status                string `json:"status"`
+	Message               string `json:"message,omitempty"`
+}
+
+// ArtistImageAutoQueueBulkRetryResult reports aggregated counts from retrying
+// an explicit batch of failed artist image auto-queue rows.
+type ArtistImageAutoQueueBulkRetryResult struct {
+	Retried               int    `json:"retried"`
+	ClearedNoLongerNeeded int    `json:"clearedNoLongerNeeded"`
+	Skipped               int    `json:"skipped"`
+	Message               string `json:"message,omitempty"`
+}
 
 // ArtistImageAutoQueueStatus exposes live status of the persistent async
 // post-confirmation avatar quality-gating & backfill worker to the admin UI.
@@ -37,6 +59,7 @@ type ArtistImageAutoQueueStatus struct {
 type artistImageAutoQueueState struct {
 	mu            sync.Mutex
 	workerRunning bool
+	wakeRequested bool
 	workerGen     uint64
 	retryTimer    *time.Timer
 	currentArtist string
@@ -48,8 +71,9 @@ type artistImageAutoQueueState struct {
 	candidate     int
 	skipped       int
 	errored       int
-	retryBackoff  func(attempt int) time.Duration
-	testItemHook  func(artistID int64)
+	retryBackoff      func(attempt int) time.Duration
+	testItemHook      func(artistID int64)
+	testBulkRetryHook func(artistID int64)
 }
 
 func newArtistImageAutoQueueState() *artistImageAutoQueueState {
@@ -115,17 +139,117 @@ func (m *Manager) WakeAutoImageQueue() {
 		q.retryTimer = nil
 	}
 	if q.workerRunning {
+		q.wakeRequested = true
 		q.mu.Unlock()
 		return
 	}
 	q.workerGen++
 	gen := q.workerGen
 	q.workerRunning = true
+	q.wakeRequested = false
 	q.mu.Unlock()
 
 	m.goBackground("artist-image-auto-queue", func() {
 		m.runArtistImageAutoQueue(gen)
 	})
+}
+
+// RetryFailedArtistImageAutoQueueItem retries a single failed image auto-queue
+// item using an atomic SQL state-guarded retry-only transaction. If the artist
+// is merged/deleted, lacks confirmed MusicBrainz identity, has a custom avatar,
+// or already has a valid on-disk cached avatar with verdict='keep', the failed
+// row is deleted atomically and ClearedNoLongerNeeded=true is returned. Unaudited
+// cached avatars or missing disk files remain eligible for retry.
+func (m *Manager) RetryFailedArtistImageAutoQueueItem(ctx context.Context, artistID int64) (ArtistImageAutoQueueRetryResult, error) {
+	return m.retryFailedArtistImageAutoQueueItem(ctx, artistID, true)
+}
+
+func (m *Manager) retryFailedArtistImageAutoQueueItem(ctx context.Context, artistID int64, wake bool) (ArtistImageAutoQueueRetryResult, error) {
+	out := ArtistImageAutoQueueRetryResult{ArtistID: artistID}
+	if artistID <= 0 {
+		return out, nil
+	}
+
+	// Only treat a cached avatar as already satisfied when the cache file
+	// actually exists on disk AND (verified atomically inside the storage tx)
+	// artist_image_reviews holds verdict='keep' for that exact content hash.
+	// Unaudited cached avatars and missing disk files must remain retryable.
+	verifiedDiskHash := ""
+	if eff, effErr := m.store.ArtistEffectiveImageCache(ctx, artistID); effErr == nil && eff.CachePath != "" && eff.ContentHash != "" {
+		if _, statErr := os.Stat(eff.CachePath); statErr == nil {
+			verifiedDiskHash = eff.ContentHash
+		}
+	}
+
+	txRes, err := m.store.RetryFailedArtistImageAutoQueueItem(ctx, artistID, verifiedDiskHash)
+	if err != nil {
+		return out, err
+	}
+	out.Matched = txRes.Matched
+	out.Retried = txRes.Retried
+	out.ClearedNoLongerNeeded = txRes.ClearedNoLongerNeeded
+	out.Status = txRes.Status
+	if out.ClearedNoLongerNeeded {
+		out.Message = artistImageAutoQueueClearedMsg
+	}
+	if out.Retried && wake {
+		m.WakeAutoImageQueue()
+	}
+	return out, nil
+}
+
+// RetryFailedArtistImageAutoQueueItems retries the explicitly specified failed
+// image auto-queue items (1..100 deduplicated positive IDs), clearing any that
+// are no longer eligible and waking the worker via defer whenever at least one
+// item transitioned to pending (even if a later item errors or ctx cancels).
+func (m *Manager) RetryFailedArtistImageAutoQueueItems(ctx context.Context, artistIDs []int64) (ArtistImageAutoQueueBulkRetryResult, error) {
+	var out ArtistImageAutoQueueBulkRetryResult
+	ids, err := storage.NormalizeAutoQueueBatchIDs(artistIDs)
+	if err != nil {
+		return out, err
+	}
+	defer func() {
+		if out.Retried > 0 {
+			m.WakeAutoImageQueue()
+		}
+	}()
+	q := m.ensureAutoImageQueue()
+	q.mu.Lock()
+	bulkHook := q.testBulkRetryHook
+	q.mu.Unlock()
+	for _, id := range ids {
+		res, itemErr := m.retryFailedArtistImageAutoQueueItem(ctx, id, false)
+		if itemErr != nil {
+			return out, itemErr
+		}
+		switch {
+		case res.Retried:
+			out.Retried++
+		case res.ClearedNoLongerNeeded:
+			out.ClearedNoLongerNeeded++
+		default:
+			out.Skipped++
+		}
+		if bulkHook != nil {
+			bulkHook(id)
+		}
+	}
+	if out.Retried == 0 && out.ClearedNoLongerNeeded > 0 {
+		out.Message = artistImageAutoQueueClearedMsg
+	}
+	return out, nil
+}
+
+// DismissFailedArtistImageAutoQueueItem removes a single failed image
+// auto-queue row with a status='failed' state guard.
+func (m *Manager) DismissFailedArtistImageAutoQueueItem(ctx context.Context, artistID int64) (storage.AutoQueueActionResult, error) {
+	return m.store.DismissFailedArtistImageAutoQueueItem(ctx, artistID)
+}
+
+// ClearFailedArtistImageAutoQueueItems removes the explicitly specified failed
+// image auto-queue rows (1..100 IDs) with a status='failed' guard.
+func (m *Manager) ClearFailedArtistImageAutoQueueItems(ctx context.Context, artistIDs []int64) (int64, error) {
+	return m.store.ClearFailedArtistImageAutoQueueItems(ctx, artistIDs)
 }
 
 // ArtistImageAutoQueueStatus returns current persistent backlog counts and
@@ -170,10 +294,19 @@ func (m *Manager) runArtistImageAutoQueue(gen uint64) {
 		if m.baseCtx.Err() != nil {
 			return
 		}
+		q.mu.Lock()
+		q.wakeRequested = false
+		q.mu.Unlock()
+
 		item, err := m.store.ClaimNextArtistImageAutoQueueItem(m.baseCtx)
 		if errors.Is(err, sql.ErrNoRows) {
 			stats, statsErr := m.store.ArtistImageAutoQueueStats(m.baseCtx)
 			q.mu.Lock()
+			if q.wakeRequested {
+				q.wakeRequested = false
+				q.mu.Unlock()
+				continue
+			}
 			q.currentArtist = ""
 			q.workerRunning = false
 			if statsErr == nil && stats.NextRetryAt != "" && m.baseCtx.Err() == nil {

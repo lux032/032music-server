@@ -12,28 +12,57 @@ import (
 )
 
 type artistRunView struct {
-	ID               int64  `json:"id"`
-	Status           string `json:"status"`
-	ScanMode         string `json:"scanMode"`
-	Total            int    `json:"total"`
-	Processed        int    `json:"processed"`
-	Matched          int    `json:"matched"`
-	Review           int    `json:"review"`
-	NoResult         int    `json:"noResult"`
-	Skipped          int    `json:"skipped"`
-	Failed           int    `json:"failed"`
-	Current          string `json:"current"`
-	ErrorMessage     string `json:"errorMessage"`
-	PauseReason      string `json:"pauseReason"`
-	WaitSource       string `json:"waitSource"`
-	WaitingUntil     string `json:"waitingUntil"`
-	WaitTotalMS      int64  `json:"waitTotalMs"`
-	BudgetBaselineMS int64  `json:"budgetBaselineMs"`
-	Resumable        bool   `json:"resumable"`
+	ID                  int64  `json:"id"`
+	Status              string `json:"status"`
+	ScanMode            string `json:"scanMode"`
+	Total               int    `json:"total"`
+	Processed           int    `json:"processed"`
+	Matched             int    `json:"matched"`
+	Review              int    `json:"review"`
+	NoResult            int    `json:"noResult"`
+	Skipped             int    `json:"skipped"`
+	Failed              int    `json:"failed"`
+	RecordedFailedCount int    `json:"recordedFailedCount"`
+	DetailAvailable     bool   `json:"detailAvailable"`
+	Current             string `json:"current"`
+	ErrorMessage        string `json:"errorMessage"`
+	PauseReason         string `json:"pauseReason"`
+	WaitSource          string `json:"waitSource"`
+	WaitingUntil        string `json:"waitingUntil"`
+	WaitTotalMS         int64  `json:"waitTotalMs"`
+	BudgetBaselineMS    int64  `json:"budgetBaselineMs"`
+	CreatedAt           string `json:"createdAt"`
+	FinishedAt          string `json:"finishedAt"`
+	Duration            string `json:"duration"`
+	Resumable           bool   `json:"resumable"`
 }
 
 func artistRunDTO(r storage.DurableArtistRun) artistRunView {
-	return artistRunView{r.ID, r.Status, string(storage.ParseArtistScanMode(r.ScanMode)), r.Total, r.Processed, r.Matched, r.Review, r.NoResult, r.Skipped, r.Failed, r.Current, r.ErrorMessage, r.PauseReason, r.WaitSource, r.WaitingUntil, r.WaitTotalMS, r.BudgetBaselineMS, r.DurableVersion == 1 && r.Status == "paused"}
+	return artistRunView{
+		ID:                  r.ID,
+		Status:              r.Status,
+		ScanMode:            string(storage.ParseArtistScanMode(r.ScanMode)),
+		Total:               r.Total,
+		Processed:           r.Processed,
+		Matched:             r.Matched,
+		Review:              r.Review,
+		NoResult:            r.NoResult,
+		Skipped:             r.Skipped,
+		Failed:              r.Failed,
+		RecordedFailedCount: r.RecordedFailedCount,
+		DetailAvailable:     r.DetailAvailable,
+		Current:             r.Current,
+		ErrorMessage:        storage.SanitizeAndTruncateError(r.ErrorMessage, storage.DefaultDiagnosticErrorMaxRunes),
+		PauseReason:         r.PauseReason,
+		WaitSource:          r.WaitSource,
+		WaitingUntil:        r.WaitingUntil,
+		WaitTotalMS:         r.WaitTotalMS,
+		BudgetBaselineMS:    r.BudgetBaselineMS,
+		CreatedAt:           r.CreatedAt,
+		FinishedAt:          r.FinishedAt,
+		Duration:            formatRunDuration(r.CreatedAt, r.FinishedAt),
+		Resumable:           r.DurableVersion == 1 && r.Status == "paused",
+	}
 }
 func writeArtistJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")

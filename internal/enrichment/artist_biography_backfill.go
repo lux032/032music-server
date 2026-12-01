@@ -122,8 +122,13 @@ func (m *Manager) launchArtistBiographyBackfillLocked(runID int64) {
 }
 
 func (m *Manager) artistBiographyBackfillFailure(runID int64, err error) {
-	m.logger.Error("artist biography backfill persistence/execution failed", "runId", runID, "error", err)
-	if e := m.store.TransitionArtistBiographyBackfillRun(context.Background(), runID, "pause", "storage_or_runtime_error"); e != nil && !errors.Is(e, storage.ErrArtistBiographyBackfillState) {
+	sanitized := RedactSourceError(err)
+	errMsg := ""
+	if sanitized != nil {
+		errMsg = storage.SanitizeAndTruncateError(sanitized.Error(), storage.DefaultDiagnosticErrorMaxRunes)
+	}
+	m.logger.Error("artist biography backfill persistence/execution failed", "runId", runID, "error", sanitized)
+	if e := m.store.TransitionArtistBiographyBackfillRunWithError(context.Background(), runID, "pause", "storage_or_runtime_error", errMsg); e != nil && !errors.Is(e, storage.ErrArtistBiographyBackfillState) {
 		m.logger.Error("pause artist biography backfill failed", "runId", runID, "error", e)
 	}
 }

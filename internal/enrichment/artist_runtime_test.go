@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/lux032/032music-server/internal/metadata"
 	"github.com/lux032/032music-server/internal/storage"
 )
 
@@ -659,4 +661,60 @@ func TestArtistRuntimeRestartScanAutoResume(t *testing.T) {
 			t.Fatal(state)
 		}
 	})
+}
+
+func TestArtistRuntimePersistsItemErrorAndStorageErrorMessage(t *testing.T) {
+	ctx := context.Background()
+	m := transportManager(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return cannedResponse(http.StatusInternalServerError, http.Header{}, `{"error":"upstream failed"}`), nil
+	}))
+	m.sleep = func(context.Context, time.Duration) error { return nil }
+	if err := m.store.SaveMetadataSourceSetting(ctx, storage.MetadataSourceSetting{
+		Source: "musicbrainz", Enabled: true, AutoMatch: true, CacheDays: 30,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.store.EnsureLibrary(ctx, "ErrLib", "/err-music"); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := m.store.LibraryByRoot(ctx, "/err-music")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.store.ImportTrack(ctx, storage.ImportInput{
+		LibraryID: lib.ID, RelativePath: "e/1.flac", FileSize: 10, ModifiedAtNS: 1,
+		Metadata: metadata.AudioMetadata{Title: "Song", Album: "Alb", Artists: []string{"FailArtist"}, AlbumArtists: []string{"FailArtist"}, DiscNumber: 1, TrackNumber: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runID, err := m.StartAll(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+
+	finished, err := m.store.DurableArtistRun(ctx, runID)
+	if err != nil || finished.Status != "completed" || finished.Failed != 1 || finished.RecordedFailedCount != 1 || !finished.DetailAvailable {
+		t.Fatalf("finished = (%+v, %v)", finished, err)
+	}
+	page, err := m.store.ListArtistMatchRunFailedItems(ctx, runID, 20, 0)
+	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].Error == "" {
+		t.Fatalf("failed items page = (%+v, %v), want 1 item with non-empty error", page, err)
+	}
+
+	// Verify artistRuntimeFailure populates sanitized error_message on storage_or_runtime_error pause.
+	artists, err := m.store.ArtistsForMatching(ctx)
+	if err != nil || len(artists) == 0 {
+		t.Fatalf("artists = (%+v, %v)", artists, err)
+	}
+	run2, err := m.store.CreateDurableArtistRun(ctx, []storage.ArtistRunItemInput{{Artist: artists[0]}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.artistRuntimeFailure(run2, errors.New(`sqlite readonly database https://example.com/x?api_key=runtime-secret-1`))
+	paused, err := m.store.DurableArtistRun(ctx, run2)
+	if err != nil || paused.Status != "paused" || paused.PauseReason != "storage_or_runtime_error" || paused.ErrorMessage == "" || strings.Contains(paused.ErrorMessage, "runtime-secret-1") || !strings.Contains(paused.ErrorMessage, "[REDACTED]") {
+		t.Fatalf("paused run after artistRuntimeFailure = (%+v, %v)", paused, err)
+	}
 }

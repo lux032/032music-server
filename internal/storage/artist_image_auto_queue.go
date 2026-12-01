@@ -9,6 +9,48 @@ import (
 	"time"
 )
 
+// ArtistImageAutoQueueMaxAttempts is the maximum retry attempts before an
+// artist image auto-queue row enters terminal status='failed'.
+const ArtistImageAutoQueueMaxAttempts = 3
+
+// ArtistImageAutoQueueFailedItem is one active (non-stale) failed entry in
+// artist_image_auto_queue enriched with performer classification and
+// double-boundary sanitized error text.
+type ArtistImageAutoQueueFailedItem struct {
+	ArtistID      int64  `json:"artistId"`
+	ArtistName    string `json:"artistName"`
+	IsPerformer   bool   `json:"isPerformer"`
+	TriggerSource string `json:"triggerSource"`
+	Status        string `json:"status"`
+	Attempts      int    `json:"attempts"`
+	MaxAttempts   int    `json:"maxAttempts"`
+	LastError     string `json:"lastError"`
+	NextRetryAt   string `json:"nextRetryAt,omitempty"`
+	CreatedAt     string `json:"createdAt"`
+	UpdatedAt     string `json:"updatedAt"`
+}
+
+// ArtistImageAutoQueueFailurePage is a paginated snapshot of active failed
+// image auto-queue rows plus a reason summary aggregated across all matching
+// failed items.
+type ArtistImageAutoQueueFailurePage struct {
+	Items         []ArtistImageAutoQueueFailedItem `json:"items"`
+	Total         int                              `json:"total"`
+	Limit         int                              `json:"limit"`
+	Offset        int                              `json:"offset"`
+	ReasonSummary []DiagnosticReasonCount          `json:"reasonSummary"`
+}
+
+// ArtistImageAutoQueueRetryTxResult reports the atomic outcome of a
+// retry-only state-guarded transition on artist_image_auto_queue.
+type ArtistImageAutoQueueRetryTxResult struct {
+	ArtistID              int64
+	Matched               bool
+	Retried               bool
+	ClearedNoLongerNeeded bool
+	Status                string
+}
+
 // ArtistImageAutoQueueItem represents a newly MusicBrainz-confirmed artist
 // queued for background AI-gated avatar acquisition or unaudited-avatar audit.
 type ArtistImageAutoQueueItem struct {
@@ -174,12 +216,9 @@ func (s *Store) CompleteArtistImageAutoQueueItem(ctx context.Context, artistID i
 // the row transitions to failed.
 func (s *Store) RetryArtistImageAutoQueueItem(ctx context.Context, artistID int64, backoff time.Duration, maxAttempts int, errText string) (bool, error) {
 	if maxAttempts < 1 {
-		maxAttempts = 3
+		maxAttempts = ArtistImageAutoQueueMaxAttempts
 	}
-	errText = strings.TrimSpace(errText)
-	if runes := []rune(errText); len(runes) > 400 {
-		errText = strings.TrimSpace(string(runes[:400]))
-	}
+	errText = SanitizeAndTruncateError(errText, DefaultDiagnosticErrorMaxRunes)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -223,15 +262,395 @@ func (s *Store) RecoverArtistImageAutoQueue(ctx context.Context) (int64, error) 
 	return res.RowsAffected()
 }
 
-// ArtistImageAutoQueueStats reports current pending/running/failed counts and
-// the earliest scheduled retry timestamp among future pending rows.
+// artistImageAutoQueueActiveFailedPredicate mirrors processAutoQueuedArtistImage:
+// a failed image auto-queue row stays active unless the artist is missing/merged,
+// lacks a confirmed MusicBrainz profile, has a custom avatar, or already has a
+// cached avatar that either passed VLM audit (verdict='keep' matching content_hash)
+// or was fetched after this queue row's failure timestamp. Unaudited legacy cached
+// avatars that failed VLM audit remain visible and retryable.
+const artistImageAutoQueueActiveFailedPredicate = `(
+	a.id IS NOT NULL
+	AND a.merged_into_artist_id IS NULL
+	AND EXISTS(
+		SELECT 1 FROM artist_external_profiles p
+		WHERE p.source='musicbrainz'
+		  AND (p.artist_id=a.id OR p.artist_id IN (SELECT ma.id FROM artists ma WHERE ma.merged_into_artist_id=a.id))
+	)
+	AND NOT EXISTS(SELECT 1 FROM artist_custom_images ci WHERE ci.artist_id=a.id)
+	AND NOT EXISTS(SELECT 1 FROM artist_custom_images ci JOIN artists ma ON ma.id=ci.artist_id WHERE ma.merged_into_artist_id=a.id)
+	AND NOT EXISTS(
+		SELECT 1 FROM artist_image_cache c
+		WHERE (c.artist_id=a.id OR c.artist_id IN (SELECT ma.id FROM artists ma WHERE ma.merged_into_artist_id=a.id))
+		  AND COALESCE(c.cache_path,'')<>''
+		  AND (
+			c.fetched_at > q.updated_at
+			OR EXISTS(
+				SELECT 1 FROM artist_image_reviews r
+				WHERE r.artist_id=a.id AND r.verdict='keep' AND r.image_hash<>'' AND r.image_hash=c.content_hash
+			)
+		  )
+	)
+)`
+
+// ArtistImageAutoQueueStats reports current pending/running and non-stale
+// failed counts plus the earliest scheduled retry timestamp among future
+// pending rows. Stale failed rows (merged/deleted artists, custom avatars,
+// keep-reviewed or post-failure cached avatars, or artists without confirmed
+// MusicBrainz identity) are excluded and lazily removed.
 func (s *Store) ArtistImageAutoQueueStats(ctx context.Context) (ArtistImageAutoQueueStats, error) {
 	var stats ArtistImageAutoQueueStats
+	var staleFailed int
 	err := s.db.QueryRowContext(ctx, `SELECT
-		COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status='running' THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END), 0),
-		COALESCE(MIN(CASE WHEN status='pending' AND next_retry_at IS NOT NULL AND next_retry_at>strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN next_retry_at END), '')
-	FROM artist_image_auto_queue`).Scan(&stats.Pending, &stats.Running, &stats.Failed, &stats.NextRetryAt)
-	return stats, err
+		COALESCE(SUM(CASE WHEN q.status='pending' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN q.status='running' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN q.status='failed' AND `+artistImageAutoQueueActiveFailedPredicate+` THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN q.status='failed' AND NOT `+artistImageAutoQueueActiveFailedPredicate+` THEN 1 ELSE 0 END), 0),
+		COALESCE(MIN(CASE WHEN q.status='pending' AND q.next_retry_at IS NOT NULL AND q.next_retry_at>strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN q.next_retry_at END), '')
+	FROM artist_image_auto_queue q
+	LEFT JOIN artists a ON a.id=q.artist_id`).Scan(&stats.Pending, &stats.Running, &stats.Failed, &staleFailed, &stats.NextRetryAt)
+	if err != nil {
+		return stats, err
+	}
+	if staleFailed > 0 {
+		_, _ = s.PruneStaleFailedArtistImageAutoQueue(ctx)
+	}
+	return stats, nil
+}
+
+// PruneStaleFailedArtistImageAutoQueue atomically deletes status='failed' rows
+// that are no longer active inside a single guarded DELETE statement
+// (eliminating TOCTOU between read and delete).
+func (s *Store) PruneStaleFailedArtistImageAutoQueue(ctx context.Context) (int64, error) {
+	const query = `DELETE FROM artist_image_auto_queue
+		WHERE status='failed'
+		  AND NOT EXISTS(
+			SELECT 1 FROM artists a
+			WHERE a.id=artist_image_auto_queue.artist_id
+			  AND a.merged_into_artist_id IS NULL
+			  AND EXISTS(
+				SELECT 1 FROM artist_external_profiles p
+				WHERE p.source='musicbrainz'
+				  AND (p.artist_id=a.id OR p.artist_id IN (SELECT ma.id FROM artists ma WHERE ma.merged_into_artist_id=a.id))
+			  )
+			  AND NOT EXISTS(SELECT 1 FROM artist_custom_images ci WHERE ci.artist_id=a.id)
+			  AND NOT EXISTS(SELECT 1 FROM artist_custom_images ci JOIN artists ma ON ma.id=ci.artist_id WHERE ma.merged_into_artist_id=a.id)
+			  AND NOT EXISTS(
+				SELECT 1 FROM artist_image_cache c
+				WHERE (c.artist_id=a.id OR c.artist_id IN (SELECT ma.id FROM artists ma WHERE ma.merged_into_artist_id=a.id))
+				  AND COALESCE(c.cache_path,'')<>''
+				  AND (
+					c.fetched_at > artist_image_auto_queue.updated_at
+					OR EXISTS(
+						SELECT 1 FROM artist_image_reviews r
+						WHERE r.artist_id=a.id AND r.verdict='keep' AND r.image_hash<>'' AND r.image_hash=c.content_hash
+					)
+				  )
+			  )
+		  )`
+	var deleted int64
+	err := withBusyRetry(ctx, func() error {
+		res, execErr := s.db.ExecContext(ctx, query)
+		if execErr != nil {
+			return execErr
+		}
+		deleted, execErr = res.RowsAffected()
+		return execErr
+	})
+	return deleted, err
+}
+
+// RetryFailedArtistImageAutoQueueItem atomically retries a single failed
+// artist_image_auto_queue row inside one write transaction without ever
+// inserting a missing/dismissed row or clobbering pending/running rows.
+// When verifiedDiskHash is non-empty (caller verified the cached file exists on
+// disk), an artist whose artist_image_reviews has verdict='keep' for that hash
+// is treated as no longer needing backfill and its failed row is deleted.
+// Unaudited cached avatars or missing disk files remain eligible for retry.
+func (s *Store) RetryFailedArtistImageAutoQueueItem(ctx context.Context, artistID int64, verifiedDiskHash string) (ArtistImageAutoQueueRetryTxResult, error) {
+	out := ArtistImageAutoQueueRetryTxResult{ArtistID: artistID}
+	if artistID <= 0 {
+		return out, nil
+	}
+	verifiedDiskHash = strings.TrimSpace(verifiedDiskHash)
+	err := withBusyRetry(ctx, func() error {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err = tx.ExecContext(ctx, `UPDATE artist_image_auto_queue SET artist_id=artist_id WHERE 0`); err != nil {
+			return err
+		}
+
+		var curStatus string
+		if err = tx.QueryRowContext(ctx, `SELECT status FROM artist_image_auto_queue WHERE artist_id=?`, artistID).Scan(&curStatus); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				out = ArtistImageAutoQueueRetryTxResult{ArtistID: artistID, Matched: false, Status: ""}
+				return tx.Commit()
+			}
+			return err
+		}
+		if curStatus != "failed" {
+			out = ArtistImageAutoQueueRetryTxResult{ArtistID: artistID, Matched: false, Status: curStatus}
+			return tx.Commit()
+		}
+
+		// Verify the exact same eligibility rules as EnqueueArtistImageAutoQueue
+		// on artistID itself (never silently following a merge chain onto another
+		// artist row).
+		var eligible bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+			SELECT 1 FROM artists a
+			WHERE a.id=? AND a.merged_into_artist_id IS NULL
+			  AND EXISTS(
+				SELECT 1 FROM artist_external_profiles p
+				WHERE p.source='musicbrainz'
+				  AND (p.artist_id=a.id OR p.artist_id IN (SELECT ma.id FROM artists ma WHERE ma.merged_into_artist_id=a.id))
+			  )
+			  AND NOT EXISTS(SELECT 1 FROM artist_custom_images ci WHERE ci.artist_id=a.id)
+			  AND NOT EXISTS(SELECT 1 FROM artist_custom_images ci JOIN artists ma ON ma.id=ci.artist_id WHERE ma.merged_into_artist_id=a.id)
+		)`, artistID).Scan(&eligible); err != nil {
+			return err
+		}
+
+		// If the caller verified a valid cached file on disk AND that exact hash
+		// already passed VLM review with verdict='keep', no further work is needed.
+		if eligible && verifiedDiskHash != "" {
+			var alreadyKept bool
+			if err = tx.QueryRowContext(ctx, `SELECT EXISTS(
+				SELECT 1 FROM artist_image_reviews r
+				WHERE r.artist_id=? AND r.verdict='keep' AND r.image_hash<>'' AND r.image_hash=?
+			)`, artistID, verifiedDiskHash).Scan(&alreadyKept); err != nil {
+				return err
+			}
+			if alreadyKept {
+				eligible = false
+			}
+		}
+
+		if !eligible {
+			res, delErr := tx.ExecContext(ctx, `DELETE FROM artist_image_auto_queue WHERE artist_id=? AND status='failed'`, artistID)
+			if delErr != nil {
+				return delErr
+			}
+			n, affErr := res.RowsAffected()
+			if affErr != nil {
+				return affErr
+			}
+			if err = tx.Commit(); err != nil {
+				return err
+			}
+			if n > 0 {
+				out = ArtistImageAutoQueueRetryTxResult{
+					ArtistID:              artistID,
+					Matched:               true,
+					ClearedNoLongerNeeded: true,
+					Status:                "",
+				}
+			} else {
+				out = ArtistImageAutoQueueRetryTxResult{ArtistID: artistID, Matched: false, Status: ""}
+			}
+			return nil
+		}
+
+		res, updErr := tx.ExecContext(ctx, `UPDATE artist_image_auto_queue
+			SET trigger_source='manual_retry',
+			    status='pending',
+			    attempts=0,
+			    next_retry_at=NULL,
+			    last_error='',
+			    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+			WHERE artist_id=? AND status='failed'`, artistID)
+		if updErr != nil {
+			return updErr
+		}
+		n, affErr := res.RowsAffected()
+		if affErr != nil {
+			return affErr
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		if n > 0 {
+			out = ArtistImageAutoQueueRetryTxResult{
+				ArtistID: artistID,
+				Matched:  true,
+				Retried:  true,
+				Status:   "pending",
+			}
+		} else {
+			out = ArtistImageAutoQueueRetryTxResult{ArtistID: artistID, Matched: false, Status: curStatus}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// ListFailedArtistImageAutoQueueItems returns a paginated list of active failed
+// image auto-queue rows, lazily pruning stale failed rows first and aggregating
+// diagnostic reason counts over all matching failed items.
+func (s *Store) ListFailedArtistImageAutoQueueItems(ctx context.Context, limit, offset int) (ArtistImageAutoQueueFailurePage, error) {
+	limit, offset = clampDiagnosticPage(limit, offset, 20)
+	_, _ = s.PruneStaleFailedArtistImageAutoQueue(ctx)
+
+	errRows, err := s.db.QueryContext(ctx, `SELECT q.last_error
+		FROM artist_image_auto_queue q
+		JOIN artists a ON a.id=q.artist_id
+		WHERE q.status='failed' AND `+artistImageAutoQueueActiveFailedPredicate)
+	if err != nil {
+		return ArtistImageAutoQueueFailurePage{}, err
+	}
+	var allErrors []string
+	for errRows.Next() {
+		var raw string
+		if scanErr := errRows.Scan(&raw); scanErr != nil {
+			errRows.Close()
+			return ArtistImageAutoQueueFailurePage{}, scanErr
+		}
+		allErrors = append(allErrors, SanitizeAndTruncateError(raw, DefaultDiagnosticErrorMaxRunes))
+	}
+	if err := errRows.Err(); err != nil {
+		errRows.Close()
+		return ArtistImageAutoQueueFailurePage{}, err
+	}
+	errRows.Close()
+
+	page := ArtistImageAutoQueueFailurePage{
+		Items:         []ArtistImageAutoQueueFailedItem{},
+		Total:         len(allErrors),
+		Limit:         limit,
+		Offset:        offset,
+		ReasonSummary: SummarizeDiagnosticReasons(allErrors),
+	}
+	if page.Total == 0 || offset >= page.Total {
+		return page, nil
+	}
+
+	rows, err := s.db.QueryContext(ctx, `SELECT q.artist_id,
+			COALESCE(a.user_display_name, a.display_name),
+			CASE WHEN `+artistBiographyPerformerPredicate+` THEN 1 ELSE 0 END,
+			q.trigger_source,
+			q.status,
+			q.attempts,
+			q.last_error,
+			COALESCE(q.next_retry_at, ''),
+			q.created_at,
+			q.updated_at
+		FROM artist_image_auto_queue q
+		JOIN artists a ON a.id=q.artist_id
+		WHERE q.status='failed' AND `+artistImageAutoQueueActiveFailedPredicate+`
+		ORDER BY q.updated_at DESC, q.artist_id DESC
+		LIMIT ? OFFSET ?`, limit, offset)
+	if err != nil {
+		return ArtistImageAutoQueueFailurePage{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item ArtistImageAutoQueueFailedItem
+		var isPerf int
+		if scanErr := rows.Scan(
+			&item.ArtistID, &item.ArtistName, &isPerf, &item.TriggerSource, &item.Status,
+			&item.Attempts, &item.LastError, &item.NextRetryAt, &item.CreatedAt, &item.UpdatedAt,
+		); scanErr != nil {
+			return ArtistImageAutoQueueFailurePage{}, scanErr
+		}
+		item.IsPerformer = isPerf != 0
+		item.MaxAttempts = ArtistImageAutoQueueMaxAttempts
+		item.LastError = SanitizeAndTruncateError(item.LastError, DefaultDiagnosticErrorMaxRunes)
+		page.Items = append(page.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return ArtistImageAutoQueueFailurePage{}, err
+	}
+	return page, nil
+}
+
+// ArtistImageAutoQueueItemStatus reports the current queue status for artistID.
+func (s *Store) ArtistImageAutoQueueItemStatus(ctx context.Context, artistID int64) (status string, exists bool, err error) {
+	if artistID <= 0 {
+		return "", false, nil
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT status FROM artist_image_auto_queue WHERE artist_id=?`, artistID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return status, true, nil
+}
+
+// ClearFailedArtistImageAutoQueueItem removes a terminal failed queue entry for
+// artistID when recovered by another workflow.
+func (s *Store) ClearFailedArtistImageAutoQueueItem(ctx context.Context, artistID int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM artist_image_auto_queue WHERE artist_id=? AND status='failed'`, artistID)
+	return err
+}
+
+// DismissFailedArtistImageAutoQueueItem deletes a single failed image
+// auto-queue row using a strict status='failed' state guard. If the row is not
+// currently failed, it returns Matched=false along with the current row status.
+func (s *Store) DismissFailedArtistImageAutoQueueItem(ctx context.Context, artistID int64) (AutoQueueActionResult, error) {
+	out := AutoQueueActionResult{ArtistID: artistID}
+	if artistID <= 0 {
+		return out, nil
+	}
+	err := withBusyRetry(ctx, func() error {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		res, err := tx.ExecContext(ctx, `DELETE FROM artist_image_auto_queue WHERE artist_id=? AND status='failed'`, artistID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			out.Matched = true
+			out.Status = ""
+			return nil
+		}
+		var curStatus string
+		if scanErr := tx.QueryRowContext(ctx, `SELECT status FROM artist_image_auto_queue WHERE artist_id=?`, artistID).Scan(&curStatus); scanErr != nil && !errors.Is(scanErr, sql.ErrNoRows) {
+			return scanErr
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		out.Matched = false
+		out.Status = curStatus
+		return nil
+	})
+	return out, err
+}
+
+// ClearFailedArtistImageAutoQueueItems deletes the explicitly specified failed
+// image auto-queue rows (1..100 deduplicated positive IDs) with an AND
+// status='failed' guard so newly arrived or running rows are untouched.
+func (s *Store) ClearFailedArtistImageAutoQueueItems(ctx context.Context, artistIDs []int64) (int64, error) {
+	ids, err := NormalizeAutoQueueBatchIDs(artistIDs)
+	if err != nil {
+		return 0, err
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	var affected int64
+	err = withBusyRetry(ctx, func() error {
+		res, execErr := s.db.ExecContext(ctx, `DELETE FROM artist_image_auto_queue WHERE status='failed' AND artist_id IN (`+sqlPlaceholders(len(ids))+`)`, args...)
+		if execErr != nil {
+			return execErr
+		}
+		affected, execErr = res.RowsAffected()
+		return execErr
+	})
+	return affected, err
 }

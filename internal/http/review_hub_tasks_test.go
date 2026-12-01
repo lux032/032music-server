@@ -166,6 +166,25 @@ func TestReviewHubActiveTasksEndpointAuthAndAggregation(t *testing.T) {
 	if idleWithOldBioFail.HasAny() || len(idleWithOldBioFail.AutoQueues) != 0 {
 		t.Fatalf("historical bio failure alone must not open idle panel: %+v", idleWithOldBioFail)
 	}
+
+	// 6. Non-persistent singleton queues (artistAlias / avatarSearch) must NEVER fabricate recentFinished entries.
+	if _, err := db.ExecContext(ctx, `INSERT INTO artist_alias_jobs(artist_id,owner_id,mbid,origin,status,detail) VALUES(?,?, 'mbid-task-2', 'manual', 'failed', 'upstream 503')`, artID, artID); err != nil {
+		t.Fatal(err)
+	}
+	reqTracked := httptest.NewRequest(http.MethodGet, "/admin/review/tasks/active.json?tracked=artistAlias:1,avatarSearch:1", nil)
+	reqTracked.AddCookie(cookie)
+	recTracked := httptest.NewRecorder()
+	handler.ServeHTTP(recTracked, reqTracked)
+	if recTracked.Code != http.StatusOK {
+		t.Fatalf("GET active.json?tracked=artistAlias:1,avatarSearch:1 = %d: %s", recTracked.Code, recTracked.Body.String())
+	}
+	var trackedPayload reviewHubActiveTasks
+	if err := json.Unmarshal(recTracked.Body.Bytes(), &trackedPayload); err != nil {
+		t.Fatalf("unmarshal tracked active.json: %v", err)
+	}
+	if len(trackedPayload.RecentFinished) != 0 {
+		t.Fatalf("non-persistent tracked kinds must not fabricate recentFinished: %+v", trackedPayload.RecentFinished)
+	}
 }
 
 func TestReviewHubReturnToForEnrichmentAndAliasControls(t *testing.T) {

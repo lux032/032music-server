@@ -65,11 +65,10 @@
 
     <div class="admin-split">
       <div class="admin-stack">
-      <article class="card scan-console">
+      <article class="card scan-console" id="scan-console">
         <div class="card-head">
           <div>
-            <p class="card-kicker kicker">曲库扫描引擎</p>
-            <h2 id="scan-title" data-scan-status="{{.Scan.Status}}">扫描状态：{{scanStatusLabel .Scan.Status}}</h2>
+            <h2 id="scan-title" data-scan-status="{{.Scan.Status}}" data-scan-job-id="{{.Scan.ID}}" data-scan-failed-files="{{if gt .Scan.RecordedErrorCount .Scan.FailedFiles}}{{.Scan.RecordedErrorCount}}{{else}}{{.Scan.FailedFiles}}{{end}}" data-scan-detail-available="{{if .Scan.DetailAvailable}}1{{else}}0{{end}}" data-scan-diag-key="{{.ScanDiagKey}}">扫描状态：{{scanStatusLabel .Scan.Status}}</h2>
             <small id="scan-last-updated" class="muted">最后更新：--:--:--</small>
           </div>
           <div class="scan-actions">
@@ -86,9 +85,61 @@
           </div>
         </div>
         <p id="scan-path" class="scan-current">{{.Scan.CurrentRelativePath}}</p>
-        <div class="progress"><span id="scan-progress"{{if or (eq .Scan.Status "completed") (eq .Scan.Status "never") (not .Scan.Status)}} class="ok" style="width:100%"{{else}} style="width:{{scanProgress .Scan}}%"{{end}}></span></div>
-        <p id="scan-detail" class="result-count">发现 {{.Scan.DiscoveredFiles}} · 已处理 {{.Scan.ProcessedFiles}} · 跳过 {{.Scan.SkippedFiles}} · 失败 {{.Scan.FailedFiles}}</p>
+        {{$scanFailCount := .Scan.FailedFiles}}{{if gt .Scan.RecordedErrorCount $scanFailCount}}{{$scanFailCount = .Scan.RecordedErrorCount}}{{end}}
+        <div class="progress"><span id="scan-progress"{{if eq .Scan.Status "failed"}} class="is-failed" style="width:0%"{{else if and (ne .Scan.Status "running") (gt $scanFailCount 0)}} class="is-warn" style="width:{{if eq .Scan.DiscoveredFiles 0}}100{{else}}{{scanProgress .Scan}}{{end}}%"{{else if or (eq .Scan.Status "completed") (eq .Scan.Status "never") (not .Scan.Status)}} class="ok" style="width:100%"{{else}} style="width:{{scanProgress .Scan}}%"{{end}}></span></div>
+        <div id="scan-fatal-box" class="job-danger-box" role="alert" tabindex="-1"{{if not (and (eq .Scan.Status "failed") .Scan.ErrorMessage)}} hidden{{end}}>
+          <div class="job-danger-main">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+            <div class="job-danger-copy">
+              <strong id="scan-fatal-text">{{.Scan.ErrorMessage}}</strong>
+              <span id="scan-fatal-hint" class="job-danger-hint">{{if .ScanIsMountProtected}}检查存储挂载后重试：请确认音乐目录已正确挂载且包含音频文件，再重新执行扫描。{{else}}请检查音乐目录访问权限或存储健康状态后重试。{{end}}</span>
+            </div>
+          </div>
+        </div>
+        <div class="scan-counts-bar">
+          <p id="scan-detail" class="result-count">{{if and .ScanIsMountProtected (ne .Scan.Status "running")}}发现 0 · 已处理 0 · 跳过 0 · 失败 0 · 丢失 0{{else}}发现 {{.Scan.DiscoveredFiles}} · 已处理 {{.Scan.ProcessedFiles}} · 跳过 {{.Scan.SkippedFiles}} · 失败 {{.Scan.FailedFiles}} · 丢失 {{.Scan.MissingFiles}}{{end}}</p>
+          <button type="button" id="scan-errors-trigger" class="diag-link-btn" data-diag-key="{{.ScanDiagKey}}"{{if not (and (ne .Scan.Status "running") (gt $scanFailCount 0) .Scan.DetailAvailable .ScanDiagKey)}} hidden{{end}}>{{$scanFailCount}} 个文件读取失败 · 查看</button>
+          <span id="scan-errors-legacy" class="legacy-no-detail"{{if not (and (ne .Scan.Status "running") (gt $scanFailCount 0) (not .Scan.DetailAvailable))}} hidden{{end}}>失败 {{$scanFailCount}}（未记录文件明细）</span>
+        </div>
         <p id="scan-rule-skipped" class="scan-rule-notice"{{if eq .Scan.RuleSkippedFiles 0}} hidden{{end}}>其中 <strong id="scan-rule-skipped-count">{{.Scan.RuleSkippedFiles}}</strong> 个文件被已删除专辑规则跳过 · <a href="/admin/library/rules">查看或恢复规则 →</a></p>
+
+        {{if .RecentScanJobs}}
+        <details class="scan-history-details">
+          <summary><span>最近扫描记录（{{len .RecentScanJobs}}）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-chevron-down"></use></svg></summary>
+          <div class="scan-history-list">
+            {{range .RecentScanJobs}}
+            {{$jobFail := .FailedFiles}}{{if gt .RecordedErrorCount $jobFail}}{{$jobFail = .RecordedErrorCount}}{{end}}
+            <div class="run-row">
+              <div class="run-row-head">
+                <span class="run-row-title">#{{.ID}} · {{.ScanTypeLabel}}</span>
+                <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt $jobFail 0)}}warning{{else}}{{.Status}}{{end}}">{{.StatusLabel}}{{if and (eq .Status "completed") (gt $jobFail 0)}} · 含失败{{end}}</span>
+              </div>
+              {{if or .StartedAt .CreatedAt .FinishedAt .Duration}}
+              <span class="run-row-time">{{if .StartedAt}}{{formatAdminTime .StartedAt}}{{else if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}} · 耗时 {{.Duration}}{{end}}</span>
+              {{end}}
+              {{if and (eq .Status "failed") .ErrorMessage}}
+              <div class="job-danger-box">
+                <div class="job-danger-main">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                  <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+                </div>
+              </div>
+              {{end}}
+              <div class="run-counts-row">
+                <span>发现 {{.DiscoveredFiles}} · 已处理 {{.ProcessedFiles}} · 跳过 {{.SkippedFiles}} · 丢失 {{.MissingFiles}}{{if eq $jobFail 0}} · 失败 0{{end}}</span>
+                {{if gt $jobFail 0}}
+                  {{if and .DetailAvailable (gt .ID 0)}}
+                  <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="scan:{{.ID}}">{{if .IsReleaseGroupRebuild}}{{$jobFail}} 个文件读取失败{{else}}失败 {{$jobFail}}{{end}}</button>
+                  {{else}}
+                  <span class="legacy-no-detail">{{if .IsReleaseGroupRebuild}}{{$jobFail}} 个文件读取失败{{else}}失败 {{$jobFail}}{{end}}（早于诊断升级，未记录明细）</span>
+                  {{end}}
+                {{end}}
+              </div>
+            </div>
+            {{end}}
+          </div>
+        </details>
+        {{end}}
 
         {{with .LibraryWatch}}{{if .Available}}
         <div class="library-watch" id="library-watch">
@@ -204,14 +255,28 @@
         <section class="card console-card" aria-label="MusicBrainz 身份">
           <div class="card-head">
             <div>
-              <p class="card-kicker kicker">发现新音乐前置身份</p>
               <h2>MusicBrainz Release Group</h2>
             </div>
             <span class="status-badge{{if eq .Identity.Status "ready"}} success{{else if eq .Identity.Status "rebuilding"}} warning{{end}}">{{if eq .Identity.Status "ready"}}身份已就绪{{else}}身份未就绪{{if eq .Identity.Status "rebuilding"}} · 正在重建{{end}}{{end}}</span>
           </div>
           <p class="result-count">已重读标签：{{.Identity.Processed}} / {{.Identity.Discovered}}</p>
-          {{if .Identity.Error}}<p class="form-error" role="alert">{{.Identity.Error}}</p>{{end}}
-          {{if .IdentityFailures}}<details class="identity-failures console-disclosure"><summary>查看读取失败的文件（{{len .IdentityFailures}}）</summary><ul>{{range .IdentityFailures}}<li><code>{{.Path}}</code> · {{.Code}} · {{.Message}}</li>{{end}}</ul></details>{{end}}
+          {{if .Identity.Error}}
+          <div class="job-danger-box" role="alert">
+            <div class="job-danger-main">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+              <div class="job-danger-copy"><span>{{.Identity.Error}}</span></div>
+            </div>
+          </div>
+          {{end}}
+          {{if and (ne .Identity.Status "rebuilding") (gt .Identity.FailedFilesTotal 0)}}
+          <div class="job-warn-box">
+            <div class="job-warn-lead">
+              <span class="sem-dot is-warning" aria-hidden="true"></span>
+              <span>身份重建共有 {{.Identity.FailedFilesTotal}} 个文件未能读取标签；修复文件后执行增量扫描即可纳入。</span>
+            </div>
+            <button type="button" class="diag-link-btn" data-diag-key="rg">{{.Identity.FailedFilesTotal}} 个文件读取失败 · 查看</button>
+          </div>
+          {{end}}
           <p class="muted">手动重读全部音频标签后才能就绪；不使用旧标签缓存回填。刷新本页查看进度。</p>
           <form method="post" action="/admin/identity/rebuild">
             <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">

@@ -67,10 +67,11 @@ type enrichmentPageData struct {
 	TrackCount         int
 	WorkCount          int
 	// 批次 8 C1：作品海报缓存状态；PosterTotal<0 表示统计不可用（无管理器）。
-	PosterCached          int
-	PosterTotal           int
-	PosterBackfillRunning bool
-	PosterLast            *enrichment.PosterBackfillResult
+	PosterCached           int
+	PosterTotal            int
+	WorkPosterFailureCount int
+	PosterBackfillRunning  bool
+	PosterLast             *enrichment.PosterBackfillResult
 }
 
 // workReviewCtx 是候选卡片子模板需要的页面级上下文（CSRF、当前分组与过滤）。
@@ -213,6 +214,7 @@ type workReviewPageData struct {
 	AIReviewEnabled bool
 	ActiveAIRun     *storage.AIReviewRun
 	LastAIRun       *storage.AIReviewRun
+	AIRunHistory    []aiReviewRunView
 	AIFilter        string
 	AIApplied       []storage.AIReviewAppliedItem
 	AlbumAIMap      map[int64]*aiDecisionView
@@ -520,35 +522,33 @@ func (a *App) handleAdminEnrichment(w http.ResponseWriter, r *http.Request) {
 	}
 	data.HistoryPage, data.HistoryLimit = runsPageNumber(r), 10
 	offset := (data.HistoryPage - 1) * data.HistoryLimit
-	data.Runs, _ = a.store.ListEnrichmentRuns(r.Context(), data.HistoryLimit, offset)
-	data.HistoryTotal, _ = a.store.CountEnrichmentRuns(r.Context())
-	for _, row := range data.Runs {
-		run, err := a.store.DurableEnrichmentRun(r.Context(), row.ID)
-		if err != nil {
-			continue
+	if durableRuns, total, err := a.store.ListDurableEnrichmentRuns(r.Context(), data.HistoryLimit, offset); err == nil {
+		data.HistoryTotal = total
+		for _, run := range durableRuns {
+			data.Runs = append(data.Runs, run.EnrichmentRun)
+			if data.ActiveRun != nil && run.ID == data.ActiveRun.ID {
+				continue
+			}
+			view := enrichmentRunDTO(run)
+			// “最近任务”只在第一页从页内取；其余页走独立最新查询（见下）。
+			if data.HistoryPage == 1 && data.LastRun == nil && run.Status != "running" && run.Status != "paused" && run.Status != "queued" {
+				cp := view
+				data.LastRun = &cp
+			}
+			data.History = append(data.History, view)
 		}
-		view := enrichmentRunDTO(run)
-		if data.ActiveRun != nil && run.ID == data.ActiveRun.ID {
-			continue
-		}
-		// “最近任务”只在第一页从页内取；其余页走独立最新查询（见下）。
-		if data.HistoryPage == 1 && data.LastRun == nil && row.Status != "running" && row.Status != "paused" && row.Status != "queued" {
-			copy := view
-			data.LastRun = &copy
-		}
-		data.History = append(data.History, view)
+	} else {
+		a.logger.Error("enrichment run history", "error", err)
 	}
 	// 第一页没有终态任务，或在其他历史页：单独取最近一次终态任务。
 	if data.LastRun == nil {
-		if latest, err := a.store.ListEnrichmentRuns(r.Context(), 5, 0); err == nil {
-			for _, row := range latest {
-				if row.Status == "running" || row.Status == "paused" || row.Status == "queued" {
+		if latest, _, err := a.store.ListDurableEnrichmentRuns(r.Context(), 5, 0); err == nil {
+			for _, run := range latest {
+				if run.Status == "running" || run.Status == "paused" || run.Status == "queued" {
 					continue
 				}
-				if run, err := a.store.DurableEnrichmentRun(r.Context(), row.ID); err == nil {
-					view := enrichmentRunDTO(run)
-					data.LastRun = &view
-				}
+				view := enrichmentRunDTO(run)
+				data.LastRun = &view
 				break
 			}
 		}
@@ -564,8 +564,13 @@ func (a *App) handleAdminEnrichment(w http.ResponseWriter, r *http.Request) {
 		if cached, total, err := a.enrichment.WorkPosterCacheStats(r.Context()); err == nil {
 			data.PosterCached, data.PosterTotal = cached, total
 		}
+		if failCount, err := a.enrichment.CountWorkPosterFailures(r.Context()); err == nil {
+			data.WorkPosterFailureCount = failCount
+		}
 		data.PosterBackfillRunning = a.enrichment.PosterBackfillRunning()
 		data.PosterLast = a.enrichment.LastPosterBackfill()
+	} else if failCount, err := a.store.CountWorkPosterFailures(r.Context()); err == nil {
+		data.WorkPosterFailureCount = failCount
 	}
 	// D44：艺术家关系候选的审核保留在 /admin/enrichment，不迁到作品关联审核页。
 	var reviewErr error
@@ -623,6 +628,16 @@ func (a *App) handleAdminWorkReview(w http.ResponseWriter, r *http.Request) {
 	}
 	workAIScopes := []string{"works_all", "albums", "tracks", "works", "series"}
 	data.AIConfigured, data.AIReviewEnabled, data.ActiveAIRun, data.LastAIRun = a.aiReviewMeta(r.Context(), workAIScopes)
+	if aiRuns, aiErr := a.store.ListAIReviewRuns(r.Context(), workAIScopes, 10); aiErr == nil {
+		for _, run := range aiRuns {
+			if data.ActiveAIRun != nil && run.ID == data.ActiveAIRun.ID {
+				continue
+			}
+			data.AIRunHistory = append(data.AIRunHistory, aiReviewRunViewFrom(run))
+		}
+	} else {
+		a.logger.Error("work review ai history", "error", aiErr)
+	}
 	if applied, err := a.store.RecentAIAppliedDecisions(r.Context(), []string{storage.AITargetAlbumSubject, storage.AITargetTrackSubject, storage.AITargetWorkMatch, storage.AITargetSeriesSuggestion}, 30); err == nil {
 		data.AIApplied = applied
 	}

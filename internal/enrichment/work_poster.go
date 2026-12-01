@@ -3,6 +3,7 @@ package enrichment
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/lux032/032music-server/internal/netfetch"
 	"github.com/lux032/032music-server/internal/sourcegate"
+	"github.com/lux032/032music-server/internal/storage"
 )
 
 var posterExtensions = map[string]string{"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
@@ -204,29 +206,104 @@ func (m *Manager) CachedWorkPoster(remoteURL string) (string, string, error) {
 
 // CacheWorkPoster downloads the work's current poster into the local cache if
 // it is not cached yet. Called after a match is confirmed or the poster URL is
-// edited, so page views never have to hit Bangumi.
+// edited, so page views never have to hit Bangumi. Failures are persisted in
+// the current-state work_poster_failures table and cleared on cache success.
 func (m *Manager) CacheWorkPoster(ctx context.Context, workID int64) error {
 	work, err := m.store.WorkByID(ctx, workID)
 	if err != nil {
 		return err
 	}
+	dbCtx := context.Background()
+	if ctx != nil {
+		dbCtx = context.WithoutCancel(ctx)
+	}
 	remoteURL := strings.TrimSpace(work.PosterURL)
 	if remoteURL == "" {
+		_, _ = m.store.DeleteWorkPosterFailureGuarded(dbCtx, work.ID, "")
 		return nil
 	}
 	if _, _, err = m.CachedWorkPoster(remoteURL); err == nil {
+		_, _ = m.store.DeleteWorkPosterFailureGuarded(dbCtx, work.ID, remoteURL)
 		return nil
 	}
 	data, mimeType, extension, err := m.downloadPublicImage(ctx, remoteURL, "work poster")
 	if err != nil {
+		if m.baseCtx.Err() == nil && !errors.Is(ctx.Err(), context.Canceled) {
+			_, _ = m.store.UpsertWorkPosterFailureGuarded(dbCtx, work.ID, work.Title, remoteURL, RedactSourceError(err).Error())
+		}
 		return err
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(remoteURL)))
 	_, err = writeCacheFile(m.workPosterDirectory(), key+extension, data)
-	if err == nil {
-		m.recordCachedWorkPoster(key, extension, mimeType)
+	if err != nil {
+		if m.baseCtx.Err() == nil && !errors.Is(ctx.Err(), context.Canceled) {
+			_, _ = m.store.UpsertWorkPosterFailureGuarded(dbCtx, work.ID, work.Title, remoteURL, RedactSourceError(err).Error())
+		}
+		return err
 	}
-	return err
+	m.recordCachedWorkPoster(key, extension, mimeType)
+	m.clearPosterFailure(remoteURL)
+	_, _ = m.store.DeleteWorkPosterFailureGuarded(dbCtx, work.ID, remoteURL)
+	return nil
+}
+
+// RetryWorkPoster attempts to immediately download and cache a single work's
+// poster (bypassing the in-memory failure TTL). On success it clears the
+// work_poster_failures row; on error it updates the failure row with the latest
+// sanitized error.
+func (m *Manager) RetryWorkPoster(ctx context.Context, workID int64) error {
+	work, err := m.store.WorkByID(ctx, workID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			_, _ = m.store.DeleteWorkPosterFailureGuarded(context.WithoutCancel(ctx), workID, "")
+		}
+		return err
+	}
+	m.clearPosterFailure(strings.TrimSpace(work.PosterURL))
+	if err := m.CacheWorkPoster(ctx, workID); err != nil {
+		return RedactSourceError(err)
+	}
+	return nil
+}
+
+// PruneCachedWorkPosterFailures removes rows from work_poster_failures whose
+// work now has its poster cached on disk (or no longer has a poster_url),
+// guarded against concurrent edits to works.poster_url.
+func (m *Manager) PruneCachedWorkPosterFailures(ctx context.Context) (int64, error) {
+	items, err := m.store.WorkPosterFailureURLs(ctx)
+	if err != nil || len(items) == 0 {
+		return 0, err
+	}
+	var pruned int64
+	for _, item := range items {
+		urlStr := strings.TrimSpace(item.URL)
+		if urlStr == "" {
+			if deleted, delErr := m.store.DeleteWorkPosterFailureGuarded(ctx, item.WorkID, ""); delErr == nil && deleted {
+				pruned++
+			}
+			continue
+		}
+		if _, _, cacheErr := m.CachedWorkPoster(urlStr); cacheErr == nil {
+			if deleted, delErr := m.store.DeleteWorkPosterFailureGuarded(ctx, item.WorkID, urlStr); delErr == nil && deleted {
+				pruned++
+			}
+		}
+	}
+	return pruned, nil
+}
+
+// CountWorkPosterFailures returns the current active work poster failure count
+// after lazily reconciling any posters already cached on disk.
+func (m *Manager) CountWorkPosterFailures(ctx context.Context) (int, error) {
+	_, _ = m.PruneCachedWorkPosterFailures(ctx)
+	return m.store.CountWorkPosterFailures(ctx)
+}
+
+// ListWorkPosterFailures returns paginated current-state work poster failures
+// after lazily reconciling any posters already cached on disk.
+func (m *Manager) ListWorkPosterFailures(ctx context.Context, limit, offset int) (storage.WorkPosterFailurePage, error) {
+	_, _ = m.PruneCachedWorkPosterFailures(ctx)
+	return m.store.ListWorkPosterFailures(ctx, limit, offset)
 }
 
 // QueueWorkPoster caches a work poster in the background.
@@ -401,6 +478,7 @@ func (m *Manager) launchWorkPosterBackfill() {
 			m.posterMu.Unlock()
 		}()
 		for {
+			_, _ = m.PruneCachedWorkPosterFailures(m.baseCtx)
 			posters, err := m.store.WorkPosterURLs(m.baseCtx)
 			if err != nil {
 				m.logger.Warn("list work posters", "error", err)

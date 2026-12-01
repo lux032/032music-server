@@ -737,3 +737,57 @@ func TestEnrichmentRuntimeStartAutoSkipsPausedRun(t *testing.T) {
 		t.Fatalf("still=%+v", still)
 	}
 }
+
+func TestEnrichmentRuntimePersistsItemErrorsAndAbortRealCause(t *testing.T) {
+	m, s, _, _ := phase4TestManager(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream gateway timeout", http.StatusServiceUnavailable)
+	}))
+	ctx := context.Background()
+	library := mustLibrary(t, s)
+	for i, name := range []string{"E1", "E2", "E3", "E4", "E5", "E6"} {
+		if err := s.ImportTrack(ctx, storage.ImportInput{
+			LibraryID: library, RelativePath: name + "/01.flac", FileSize: 1, ModifiedAtNS: 1,
+			Metadata: metadata.AudioMetadata{Title: name, Album: "AnimeErr", Artists: []string{"Singer"}, AlbumArtists: []string{"Singer"}, DiscNumber: 1, TrackNumber: i + 1, TrackType: "tv_size"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := m.StartRun(ctx, RunRequest{Scope: "tracks", Force: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+
+	done, err := s.DurableEnrichmentRun(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != "failed" || done.Failed != 5 || done.RecordedFailedCount != 5 || !done.DetailAvailable {
+		t.Fatalf("done = %+v", done)
+	}
+	// 5-consecutive-failure abort must preserve both the Chinese abort prefix AND the real error cause (503).
+	if !strings.Contains(done.ErrorMessage, "连续五次来源失败") || !strings.Contains(done.ErrorMessage, "503") {
+		t.Fatalf("abort error_message lost real cause: %q", done.ErrorMessage)
+	}
+
+	page, err := s.ListEnrichmentRunFailedItems(ctx, run.ID, 20, 0)
+	if err != nil || page.Total != 5 || len(page.Items) != 5 {
+		t.Fatalf("failed items page = (%+v, %v)", page, err)
+	}
+	for _, it := range page.Items {
+		if it.EntityKind != "track" || it.Error == "" || !strings.Contains(it.Error, "503") || it.UpdatedAt == "" {
+			t.Fatalf("item missing persisted error/updatedAt: %+v", it)
+		}
+	}
+
+	// Verify phaseRuntimeFailure writes sanitized error_message on storage_or_runtime_error pause.
+	run2, err := s.CreateDurableEnrichmentRun(ctx, "tracks", 0, false, []string{"tracks"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.phaseRuntimeFailure(run2.ID, run2.Epoch, errors.New(`database is locked access_token=enr-rt-secret`))
+	paused, err := s.DurableEnrichmentRun(ctx, run2.ID)
+	if err != nil || paused.Status != "paused" || paused.PauseReason != "storage_or_runtime_error" || strings.Contains(paused.ErrorMessage, "enr-rt-secret") || !strings.Contains(paused.ErrorMessage, "[REDACTED]") {
+		t.Fatalf("paused run after phaseRuntimeFailure = (%+v, %v)", paused, err)
+	}
+}

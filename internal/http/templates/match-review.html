@@ -77,14 +77,60 @@
       </div>
     </header>
     {{if .Notice}}<div class="toast">{{.Notice}}</div>{{end}}
-    <div class="avatar-auto-queue-banner" data-auto-image-queue-banner hidden role="status" aria-live="polite">
-      <span class="match-pulse-dot" aria-hidden="true"></span>
-      <span data-auto-image-queue-text>新确认艺人头像自动质检补全中…</span>
-    </div>
-    <div class="avatar-auto-queue-banner" data-auto-bio-queue-banner hidden role="status" aria-live="polite">
-      <span class="match-pulse-dot" aria-hidden="true"></span>
-      <span data-auto-bio-queue-text>新确认艺人简介自动补全中…</span>
-    </div>
+    {{$aq := .AutoQueue}}
+    <section class="issue-strip" data-auto-queue-strip aria-label="自动补全状态提醒" role="status" aria-live="polite"{{if and (eq $aq.TotalActive 0) (eq $aq.TotalFailed 0)}} hidden{{end}}>
+      {{if and (eq $aq.TotalFailed 1) (eq $aq.TotalActive 0) $aq.SingleFailure}}
+      {{$sf := $aq.SingleFailure}}
+      <div class="issue-strip-lead">
+        <span class="sem-dot{{if or (eq $sf.ReasonKind "auth_401") (eq $sf.ReasonKind "storage_error")}} is-danger{{else}} is-warning{{end}}" aria-hidden="true"></span>
+        <div class="issue-strip-text">
+          <strong>{{$sf.QueueLabel}}</strong><span class="issue-strip-sep">·</span>{{if $sf.URL}}<a class="issue-strip-entity-link" href="{{$sf.URL}}">{{$sf.Title}}</a>{{else}}<strong>{{$sf.Title}}</strong>{{end}}<span class="issue-strip-sep">·</span><span class="issue-strip-sub">{{$sf.Error}}{{if gt $sf.Attempts 0}}（已试 {{$sf.Attempts}}{{if gt $sf.MaxAttempts 0}}/{{$sf.MaxAttempts}}{{end}} 次）{{end}}</span>
+        </div>
+      </div>
+      <div class="issue-strip-actions">
+        <div class="issue-strip-desktop-actions">
+          {{if $sf.RetryURL}}<button type="button" class="strip-btn" data-strip-retry="{{$sf.RetryURL}}">重试</button>{{end}}
+          {{if $sf.DiagKey}}<button type="button" class="strip-btn is-ghost" data-diag-key="{{$sf.DiagKey}}">详情</button>{{end}}
+          {{if $sf.DismissURL}}
+          <div class="strip-more-wrap issue-strip-single-extra">
+            <button type="button" id="issue-strip-more-btn" class="strip-btn is-ghost" data-strip-more-toggle="1" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作">⋯</button>
+            <div class="diag-popover-menu" role="menu" data-popover-trigger-id="issue-strip-more-btn" hidden>
+              <button type="button" class="diag-popover-item" role="menuitem" data-strip-dismiss="{{$sf.DismissURL}}"><strong>忽略</strong><span>不再提醒，直到下次失败</span></button>
+            </div>
+          </div>
+          {{end}}
+        </div>
+        {{if $sf.DiagKey}}<button type="button" class="strip-btn issue-strip-mobile-action" data-diag-key="{{$sf.DiagKey}}">处理</button>{{end}}
+      </div>
+      {{else if and (gt $aq.TotalActive 0) (gt $aq.TotalFailed 0)}}
+      <div class="issue-strip-lead">
+        <span class="sem-dot is-running" aria-hidden="true"></span>
+        <div class="issue-strip-text">
+          <strong>自动补全进行中</strong><span class="issue-strip-sep">·</span><span class="issue-strip-sub">排队 {{$aq.TotalActive}}{{if $aq.Bio.CurrentArtist}} · 当前：{{$aq.Bio.CurrentArtist}}{{else if $aq.Image.CurrentArtist}} · 当前：{{$aq.Image.CurrentArtist}}{{end}}</span><span class="issue-strip-sep">·</span><span class="issue-strip-warn-inline">失败 {{$aq.TotalFailed}}</span>
+        </div>
+      </div>
+      <div class="issue-strip-actions">
+        <button type="button" class="strip-btn" data-diag-key="{{if gt $aq.Bio.Failed 0}}auto:bio{{else}}auto:image{{end}}"{{if and (gt $aq.Bio.Failed 0) (gt $aq.Image.Failed 0)}} data-diag-combined="1"{{end}}>查看</button>
+      </div>
+      {{else if gt $aq.TotalFailed 0}}
+      <div class="issue-strip-lead">
+        <span class="sem-dot is-warning" aria-hidden="true"></span>
+        <div class="issue-strip-text">
+          <strong>{{$aq.TotalFailed}} 项自动补全失败</strong><span class="issue-strip-sep">·</span><span class="issue-strip-sub">{{if gt $aq.Bio.Failed 0}}补简介 {{$aq.Bio.Failed}}{{end}}{{if and (gt $aq.Bio.Failed 0) (gt $aq.Image.Failed 0)}} · {{end}}{{if gt $aq.Image.Failed 0}}补图 {{$aq.Image.Failed}}{{end}}</span>
+        </div>
+      </div>
+      <div class="issue-strip-actions">
+        <button type="button" class="strip-btn" data-diag-key="{{if gt $aq.Bio.Failed 0}}auto:bio{{else}}auto:image{{end}}"{{if and (gt $aq.Bio.Failed 0) (gt $aq.Image.Failed 0)}} data-diag-combined="1"{{end}}>查看并处理</button>
+      </div>
+      {{else if gt $aq.TotalActive 0}}
+      <div class="issue-strip-lead">
+        <span class="sem-dot is-running" aria-hidden="true"></span>
+        <div class="issue-strip-text">
+          <strong>新确认艺人自动补全进行中</strong><span class="issue-strip-sep">·</span><span class="issue-strip-sub">排队 {{$aq.TotalActive}}{{if $aq.Bio.CurrentArtist}} · 当前：{{$aq.Bio.CurrentArtist}}{{else if $aq.Image.CurrentArtist}} · 当前：{{$aq.Image.CurrentArtist}}{{end}}</span>
+        </div>
+      </div>
+      {{end}}
+    </section>
 
     {{if .HasAnyActiveRun}}
     <section class="match-active-strip" aria-label="当前任务">
@@ -821,23 +867,69 @@
           </div>
           {{end}}
           {{with .LastArtistRun}}
-          <p class="muted run-last match-last-run">最近任务：#{{.ID}} · {{artistScanModeLabel .ScanMode}} · {{runStatusLabel .Status}} · 处理 {{.Processed}} / {{.Total}} · 匹配 {{.Matched}} · 失败 {{.Failed}}{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</p>
+          <div class="run-row">
+            <div class="run-row-head">
+              <span class="run-row-title">最近任务：#{{.ID}} · {{artistScanModeLabel .ScanMode}} <span class="run-latest-tag">最近</span></span>
+              <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+            </div>
+            {{if or .CreatedAt .FinishedAt .Duration}}
+            <span class="run-row-time">{{if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}} · 耗时 {{.Duration}}{{end}}</span>
+            {{end}}
+            {{if .ErrorMessage}}
+            <div class="job-danger-box">
+              <div class="job-danger-main">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+              </div>
+            </div>
+            {{end}}
+            <div class="run-counts-row">
+              <span>处理 {{.Processed}} / {{.Total}} · 匹配 {{.Matched}} · 审核 {{.Review}} · 无结果 {{.NoResult}} · 跳过 {{.Skipped}}{{if eq .Failed 0}} · 失败 0{{end}}</span>
+              {{if gt .Failed 0}}
+                {{if .DetailAvailable}}
+                <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:artist:{{.ID}}">失败 {{.Failed}}</button>
+                {{else}}
+                <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+                {{end}}
+              {{end}}
+            </div>
+          </div>
           {{end}}
-          <details class="run-history disclosure match-details">
-            <summary>任务记录（共 {{$.ArtistRunsTotal}} 条）</summary>
-            <div class="match-history-list">
+          {{$earlierArtist := 0}}{{range .ArtistRunHistory}}{{if or (not $.LastArtistRun) (ne .ID $.LastArtistRun.ID)}}{{$earlierArtist = add $earlierArtist 1}}{{end}}{{end}}
+          {{if or (gt $earlierArtist 0) (gt $.ArtistRunsPage 1)}}
+          <details class="run-history disclosure match-details history-disclosure">
+            <summary><span>更早记录 · 任务记录（共 {{$.ArtistRunsTotal}} 条）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-chevron-down"></use></svg></summary>
+            <div class="history-list">
               {{range .ArtistRunHistory}}
-              <article class="match-history-item">
-                <header>
-                  <strong>匹配任务 #{{.ID}} · {{artistScanModeLabel .ScanMode}}</strong>
-                  <span class="run-status status-{{.Status}}">{{runStatusLabel .Status}}</span>
-                </header>
-                <div class="progress"><span style="width:{{percentDone .Processed .Total}}%"></span></div>
-                <p>处理 {{.Processed}} / {{.Total}} · 匹配 {{.Matched}} · 审核 {{.Review}} · 无结果 {{.NoResult}} · 跳过 {{.Skipped}} · 失败 {{.Failed}}</p>
-                {{if .ErrorMessage}}<small class="run-error">{{.ErrorMessage}}</small>{{end}}
-              </article>
-              {{else}}
-              <div class="zero-state"><strong>还没有匹配任务</strong><span>启动一次艺术家匹配扫描。</span></div>
+                {{if or (not $.LastArtistRun) (ne .ID $.LastArtistRun.ID)}}
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">匹配任务 #{{.ID}} · {{artistScanModeLabel .ScanMode}}</span>
+                    <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+                  </div>
+                  {{if or .CreatedAt .FinishedAt .Duration}}
+                  <span class="run-row-time">{{if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}} · 耗时 {{.Duration}}{{end}}</span>
+                  {{end}}
+                  {{if .ErrorMessage}}
+                  <div class="job-danger-box">
+                    <div class="job-danger-main">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                      <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+                    </div>
+                  </div>
+                  {{end}}
+                  <div class="run-counts-row">
+                    <span>处理 {{.Processed}} / {{.Total}} · 匹配 {{.Matched}} · 审核 {{.Review}} · 无结果 {{.NoResult}} · 跳过 {{.Skipped}}{{if eq .Failed 0}} · 失败 0{{end}}</span>
+                    {{if gt .Failed 0}}
+                      {{if .DetailAvailable}}
+                      <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:artist:{{.ID}}">失败 {{.Failed}}</button>
+                      {{else}}
+                      <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+                      {{end}}
+                    {{end}}
+                  </div>
+                </div>
+                {{end}}
               {{end}}
             </div>
             {{if gt $.ArtistRunsTotal $.ArtistRunsLimit}}
@@ -848,6 +940,9 @@
             </nav>
             {{end}}
           </details>
+          {{else if not .LastArtistRun}}
+          <div class="zero-state"><strong>还没有匹配任务</strong><span>启动一次艺术家匹配扫描。</span></div>
+          {{end}}
         </article>
 
         <!-- Card 2: AI 艺术家预审与复合署名分析 -->
@@ -881,7 +976,77 @@
           </form>
           {{end}}
           {{with .LastAIRun}}
-          <p class="muted run-last match-last-run">最近一次 AI 预审：#{{.ID}}（{{aiReviewScopeLabel .Scope}}）· {{runStatusLabel .Status}} · 处理 {{.Processed}}/{{.Total}} · 自动绑定 {{.AutoApplied}} · 建议 {{.Recommended}} · 不确定 {{.Uncertain}}{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</p>
+          {{$aiDur := formatDurationRange .CreatedAt .FinishedAt}}
+          <div class="run-row">
+            <div class="run-row-head">
+              <span class="run-row-title">最近一次 AI 预审：#{{.ID}}（{{aiReviewScopeLabel .Scope}}）<span class="run-latest-tag">最近</span></span>
+              <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+            </div>
+            {{if or .CreatedAt .FinishedAt $aiDur}}
+            <span class="run-row-time">{{if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if $aiDur}} · 耗时 {{$aiDur}}{{end}}</span>
+            {{end}}
+            {{if .ErrorMessage}}
+            <div class="job-danger-box">
+              <div class="job-danger-main">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+              </div>
+              <div class="job-danger-actions">
+                <a class="secondary-button compact-button" href="/admin/settings/ai">前往 AI 设置</a>
+              </div>
+            </div>
+            {{end}}
+            <div class="run-counts-row">
+              <span>处理 {{.Processed}} / {{.Total}} · 自动绑定 {{.AutoApplied}} · 建议 {{.Recommended}} · 不确定 {{.Uncertain}} · 跳过 {{.Skipped}}{{if eq .Failed 0}} · 失败 0{{end}}</span>
+              {{if gt .Failed 0}}
+                {{if .DetailAvailable}}
+                <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:ai:{{.ID}}">失败 {{.Failed}}</button>
+                {{else}}
+                <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+                {{end}}
+              {{end}}
+            </div>
+          </div>
+          {{end}}
+          {{$earlierAI := 0}}
+          {{range .AIRunHistory}}{{if and (or (not $.LastAIRun) (ne .ID $.LastAIRun.ID)) (or (not $.ActiveAIRun) (ne .ID $.ActiveAIRun.ID))}}{{$earlierAI = add $earlierAI 1}}{{end}}{{end}}
+          {{if gt $earlierAI 0}}
+          <details class="history-disclosure match-details">
+            <summary><span>更早记录（{{$earlierAI}} 条）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-chevron-down"></use></svg></summary>
+            <div class="history-list">
+              {{range .AIRunHistory}}
+                {{if and (or (not $.LastAIRun) (ne .ID $.LastAIRun.ID)) (or (not $.ActiveAIRun) (ne .ID $.ActiveAIRun.ID))}}
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#{{.ID}} · {{aiReviewScopeLabel .Scope}}</span>
+                    <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+                  </div>
+                  {{if or .CreatedAt .FinishedAt .Duration}}
+                  <span class="run-row-time">{{if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}} · 耗时 {{.Duration}}{{end}}</span>
+                  {{end}}
+                  {{if .ErrorMessage}}
+                  <div class="job-danger-box">
+                    <div class="job-danger-main">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                      <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+                    </div>
+                  </div>
+                  {{end}}
+                  <div class="run-counts-row">
+                    <span>处理 {{.Processed}} / {{.Total}} · 自动绑定 {{.AutoApplied}} · 建议 {{.Recommended}} · 不确定 {{.Uncertain}} · 跳过 {{.Skipped}}{{if eq .Failed 0}} · 失败 0{{end}}</span>
+                    {{if gt .Failed 0}}
+                      {{if .DetailAvailable}}
+                      <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:ai:{{.ID}}">失败 {{.Failed}}</button>
+                      {{else}}
+                      <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+                      {{end}}
+                    {{end}}
+                  </div>
+                </div>
+                {{end}}
+              {{end}}
+            </div>
+          </details>
           {{end}}
           {{if .AIApplied}}
           <details class="run-history disclosure match-details">
@@ -936,7 +1101,73 @@
           </form>
           {{end}}
           {{with .ImageBackfill.Last}}
-          <p class="muted run-last match-last-run">最近补全：#{{.ID}}{{if .Mode}}（{{artistImageModeLabel .Mode}}）{{end}} · {{runStatusLabel .Status}} · 处理 {{.Processed}} / {{.Total}} · 已缓存 {{.Cached}}{{if gt .Kept 0}} · 已保留 {{.Kept}}{{end}}{{if gt .Replaced 0}} · 已替换 {{.Replaced}}{{end}}{{if gt .Cleared 0}} · 已清理 {{.Cleared}}{{end}} · 无地址 {{.NoURL}} · 失败 {{.Failed}}{{if gt .Candidate 0}} · 送审 {{.Candidate}}{{end}}{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</p>
+          <div class="run-row">
+            <div class="run-row-head">
+              <span class="run-row-title">最近补全：#{{.ID}}{{if .Mode}}（{{artistImageModeLabel .Mode}}）{{end}} <span class="run-latest-tag">最近</span></span>
+              <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+            </div>
+            {{if or .CreatedAt .FinishedAt .Duration}}
+            <span class="run-row-time">{{if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}} · 耗时 {{.Duration}}{{end}}</span>
+            {{end}}
+            {{if .ErrorMessage}}
+            <div class="job-danger-box">
+              <div class="job-danger-main">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+              </div>
+            </div>
+            {{end}}
+            <div class="run-counts-row">
+              <span>处理 {{.Processed}} / {{.Total}} · 已缓存 {{.Cached}}{{if gt .Kept 0}} · 已保留 {{.Kept}}{{end}}{{if gt .Replaced 0}} · 已替换 {{.Replaced}}{{end}}{{if gt .Cleared 0}} · 已清理 {{.Cleared}}{{end}} · 无地址 {{.NoURL}} · 跳过 {{.Skipped}}{{if eq .Failed 0}} · 失败 0{{end}}{{if gt .Candidate 0}} · 送审 {{.Candidate}}{{end}}</span>
+              {{if gt .Failed 0}}
+                {{if .DetailAvailable}}
+                <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:image:{{.ID}}">失败 {{.Failed}}</button>
+                {{else}}
+                <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+                {{end}}
+              {{end}}
+            </div>
+          </div>
+          {{end}}
+          {{$earlierImg := 0}}
+          {{range .ImageBackfill.History}}{{if and (or (not $.ImageBackfill.Last) (ne .ID $.ImageBackfill.Last.ID)) (or (not $.ImageBackfill.Active) (ne .ID $.ImageBackfill.Active.ID))}}{{$earlierImg = add $earlierImg 1}}{{end}}{{end}}
+          {{if gt $earlierImg 0}}
+          <details class="history-disclosure match-details">
+            <summary><span>更早记录（{{$earlierImg}} 条）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-chevron-down"></use></svg></summary>
+            <div class="history-list">
+              {{range .ImageBackfill.History}}
+                {{if and (or (not $.ImageBackfill.Last) (ne .ID $.ImageBackfill.Last.ID)) (or (not $.ImageBackfill.Active) (ne .ID $.ImageBackfill.Active.ID))}}
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#{{.ID}}{{if .Mode}} · {{artistImageModeLabel .Mode}}{{end}}</span>
+                    <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+                  </div>
+                  {{if or .CreatedAt .FinishedAt .Duration}}
+                  <span class="run-row-time">{{if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}} · 耗时 {{.Duration}}{{end}}</span>
+                  {{end}}
+                  {{if .ErrorMessage}}
+                  <div class="job-danger-box">
+                    <div class="job-danger-main">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                      <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+                    </div>
+                  </div>
+                  {{end}}
+                  <div class="run-counts-row">
+                    <span>处理 {{.Processed}} / {{.Total}} · 已缓存 {{.Cached}}{{if gt .Kept 0}} · 已保留 {{.Kept}}{{end}}{{if gt .Replaced 0}} · 已替换 {{.Replaced}}{{end}}{{if gt .Cleared 0}} · 已清理 {{.Cleared}}{{end}} · 无地址 {{.NoURL}} · 跳过 {{.Skipped}}{{if eq .Failed 0}} · 失败 0{{end}}{{if gt .Candidate 0}} · 送审 {{.Candidate}}{{end}}</span>
+                    {{if gt .Failed 0}}
+                      {{if .DetailAvailable}}
+                      <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:image:{{.ID}}">失败 {{.Failed}}</button>
+                      {{else}}
+                      <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+                      {{end}}
+                    {{end}}
+                  </div>
+                </div>
+                {{end}}
+              {{end}}
+            </div>
+          </details>
           {{end}}
           {{if .ImageBackfill.RecentAuditActions}}
           <details class="run-history disclosure match-details">
@@ -1001,7 +1232,73 @@
           </form>
           {{end}}
           {{with .BioBackfill.Last}}
-          <p class="muted run-last match-last-run">最近补全：#{{.ID}}{{if .Scope}} · {{artistBioScopeLabel .Scope}}{{end}} · {{runStatusLabel .Status}} · 处理 {{.Processed}} / {{.Total}} · 已补全 {{.Filled}} · 无简介 {{.Missing}} · 跳过 {{.Skipped}} · 失败 {{.Failed}}{{if .ErrorMessage}} · {{.ErrorMessage}}{{end}}</p>
+          <div class="run-row">
+            <div class="run-row-head">
+              <span class="run-row-title">最近补全：#{{.ID}}{{if .Scope}} · {{artistBioScopeLabel .Scope}}{{end}} <span class="run-latest-tag">最近</span></span>
+              <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+            </div>
+            {{if or .CreatedAt .FinishedAt .Duration}}
+            <span class="run-row-time">{{if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}} · 耗时 {{.Duration}}{{end}}</span>
+            {{end}}
+            {{if .ErrorMessage}}
+            <div class="job-danger-box">
+              <div class="job-danger-main">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+              </div>
+            </div>
+            {{end}}
+            <div class="run-counts-row">
+              <span>处理 {{.Processed}} / {{.Total}} · 已补全 {{.Filled}} · 无简介 {{.Missing}} · 跳过 {{.Skipped}}{{if eq .Failed 0}} · 失败 0{{end}}</span>
+              {{if gt .Failed 0}}
+                {{if .DetailAvailable}}
+                <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:bio:{{.ID}}">失败 {{.Failed}}</button>
+                {{else}}
+                <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+                {{end}}
+              {{end}}
+            </div>
+          </div>
+          {{end}}
+          {{$earlierBio := 0}}
+          {{range .BioBackfill.History}}{{if and (or (not $.BioBackfill.Last) (ne .ID $.BioBackfill.Last.ID)) (or (not $.BioBackfill.Active) (ne .ID $.BioBackfill.Active.ID))}}{{$earlierBio = add $earlierBio 1}}{{end}}{{end}}
+          {{if gt $earlierBio 0}}
+          <details class="history-disclosure match-details">
+            <summary><span>更早记录（{{$earlierBio}} 条）</span><svg class="icon icon-sm chev-ic" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-chevron-down"></use></svg></summary>
+            <div class="history-list">
+              {{range .BioBackfill.History}}
+                {{if and (or (not $.BioBackfill.Last) (ne .ID $.BioBackfill.Last.ID)) (or (not $.BioBackfill.Active) (ne .ID $.BioBackfill.Active.ID))}}
+                <div class="run-row">
+                  <div class="run-row-head">
+                    <span class="run-row-title">#{{.ID}}{{if .Scope}} · {{artistBioScopeLabel .Scope}}{{end}}</span>
+                    <span class="run-status status-{{if eq .Status "failed"}}failed{{else if and (eq .Status "completed") (gt .Failed 0)}}warning{{else}}{{.Status}}{{end}}">{{runStatusLabel .Status}}</span>
+                  </div>
+                  {{if or .CreatedAt .FinishedAt .Duration}}
+                  <span class="run-row-time">{{if .CreatedAt}}{{formatAdminTime .CreatedAt}}{{end}}{{if .FinishedAt}} – {{formatAdminTime .FinishedAt}}{{end}}{{if .Duration}} · 耗时 {{.Duration}}{{end}}</span>
+                  {{end}}
+                  {{if .ErrorMessage}}
+                  <div class="job-danger-box">
+                    <div class="job-danger-main">
+                      <svg class="icon icon-sm" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-alert-circle"></use></svg>
+                      <div class="job-danger-copy"><span>{{.ErrorMessage}}</span></div>
+                    </div>
+                  </div>
+                  {{end}}
+                  <div class="run-counts-row">
+                    <span>处理 {{.Processed}} / {{.Total}} · 已补全 {{.Filled}} · 无简介 {{.Missing}} · 跳过 {{.Skipped}}{{if eq .Failed 0}} · 失败 0{{end}}</span>
+                    {{if gt .Failed 0}}
+                      {{if .DetailAvailable}}
+                      <button type="button" class="diag-link-btn{{if eq .Status "failed"}} is-danger{{end}}" data-diag-key="run:bio:{{.ID}}">失败 {{.Failed}}</button>
+                      {{else}}
+                      <span class="legacy-no-detail">失败 {{.Failed}}（早于诊断升级，未记录明细）</span>
+                      {{end}}
+                    {{end}}
+                  </div>
+                </div>
+                {{end}}
+              {{end}}
+            </div>
+          </details>
           {{end}}
         </article>
       </div>

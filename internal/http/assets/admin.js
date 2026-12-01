@@ -115,20 +115,79 @@
     const detail = document.getElementById('sidebar-scan-detail');
     const scan = value.scan || {};
     const stats = value.statistics || {};
-    const running = scan.status === 'running';
-    const failed = scan.status === 'failed';
-    status.dataset.scanState = running ? 'running' : failed ? 'failed' : 'idle';
+    const jobId = Number(value.latestJobId ?? scan.id ?? 0);
+    const jobStatus = String(value.latestJobStatus ?? scan.status ?? '');
+    const errMsg = String(value.latestJobErrorMessage ?? scan.errorMessage ?? '').trim();
+    const failedFiles = Math.max(
+      Number(value.failedFiles ?? scan.failedFiles ?? 0),
+      Number(value.recordedErrorCount ?? scan.recordedErrorCount ?? 0)
+    );
+    const detailAvailable = value.detailAvailable !== undefined ? !!value.detailAvailable : !!scan.detailAvailable;
+    const isMountProtected = !!value.isMountProtected;
+    const diagKey = String(value.diagKey ?? (jobId > 0 && (jobStatus === 'failed' || failedFiles > 0) ? `scan:${jobId}` : ''));
+
+    const running = jobStatus === 'running';
+    const failed = jobStatus === 'failed';
+    const warn = !running && !failed && failedFiles > 0;
+
+    status.dataset.scanState = running ? 'running' : failed ? 'failed' : warn ? 'warn' : 'idle';
+    if (warn && detailAvailable && diagKey) {
+      status.dataset.sidebarDiagKey = diagKey;
+      status.setAttribute('href', `/admin?diag=${encodeURIComponent(diagKey)}`);
+    } else if (failed) {
+      status.dataset.sidebarDiagKey = (detailAvailable && diagKey) ? diagKey : '';
+      status.setAttribute('href', '/admin#scan-console');
+    } else {
+      delete status.dataset.sidebarDiagKey;
+      status.setAttribute('href', '/admin#scan-title');
+    }
+    if (failed) status.dataset.sidebarScanFatal = '1';
+    else delete status.dataset.sidebarScanFatal;
+
     const total = scan.discoveredFiles || 0;
     const done = (scan.processedFiles || 0) + (scan.skippedFiles || 0) + (scan.failedFiles || 0);
-    const label = running ? '正在扫描音乐库' : failed ? '扫描失败' :
-      stats.tracks ? '音乐库已就绪' : '曲库暂无歌曲';
-    const summary = running ? `${done.toLocaleString()} / ${total.toLocaleString()} · ${formatEta(scan)}`.replace(/ · $/, '') :
-      failed ? scan.errorMessage || '请查看控制台日志' :
-        `${(stats.tracks || 0).toLocaleString()} 首歌曲 · ${(stats.albums || 0).toLocaleString()} 张专辑`;
-    if (title.textContent !== label) title.textContent = label;
-    if (detail.textContent !== summary) detail.textContent = summary;
+    const label = running
+      ? '正在扫描音乐库'
+      : failed
+        ? (isMountProtected ? '扫描中止 · 挂载保护' : '曲库扫描失败')
+        : warn
+          ? `扫描完成 · ${failedFiles} 个文件失败`
+          : (stats.tracks ? '音乐库已就绪' : '曲库暂无歌曲');
+    const summary = running
+      ? `${done.toLocaleString()} / ${total.toLocaleString()} · ${formatEta(scan)}`.replace(/ · $/, '')
+      : failed
+        ? (errMsg || '前往控制台查看扫描错误与恢复建议')
+        : warn
+          ? (detailAvailable ? '点击查看失败文件明细' : '前往控制台查看扫描记录')
+          : `${(stats.tracks || 0).toLocaleString()} 首歌曲 · ${(stats.albums || 0).toLocaleString()} 张专辑`;
+    if (title && title.textContent !== label) title.textContent = label;
+    if (detail && detail.textContent !== summary) detail.textContent = summary;
     status.title = summary;
   }
+
+  document.addEventListener('click', (e) => {
+    if (!(e.target instanceof Element)) return;
+    const sidebarScan = e.target.closest('#sidebar-scan');
+    if (!sidebarScan) return;
+    const state = sidebarScan.dataset.scanState || '';
+    const diagKey = sidebarScan.dataset.sidebarDiagKey || '';
+    if (state === 'warn' && diagKey && window.__032Diag && window.__032Diag.isValidKey(diagKey)) {
+      e.preventDefault();
+      window.__032Diag.open(diagKey, { trigger: sidebarScan });
+      return;
+    }
+    if (state === 'failed') {
+      const scanCard = document.getElementById('scan-console');
+      if (scanCard) {
+        e.preventDefault();
+        scanCard.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+        scanCard.classList.add('scan-card-highlight');
+        setTimeout(() => scanCard.classList.remove('scan-card-highlight'), 1800);
+        const fatalBox = document.getElementById('scan-fatal-box');
+        if (fatalBox && !fatalBox.hidden) fatalBox.focus({ preventScroll: true });
+      }
+    }
+  });
 
   const refresh = async () => {
     const dashboardTitle = document.querySelector('#scan-title');
@@ -148,16 +207,32 @@
       Object.entries(ids).forEach(([key, element]) => { if (element) element.textContent = value.statistics[key]; });
       const emptyHint = document.querySelector('#empty-library-hint');
       if (emptyHint && value.statistics.audioFiles > 0) emptyHint.hidden = true;
-      const scan = value.scan;
-      lastScanStatus = scan.status || '';
+      const scan = value.scan || {};
+      const jobId = Number(value.latestJobId || scan.id || 0);
+      const jobStatus = String(value.latestJobStatus || scan.status || '');
+      const errMsg = String(value.latestJobErrorMessage || scan.errorMessage || '').trim();
+      const failedFiles = Math.max(
+        Number(value.failedFiles || scan.failedFiles || 0),
+        Number(value.recordedErrorCount || scan.recordedErrorCount || 0)
+      );
+      const detailAvailable = value.detailAvailable !== undefined ? !!value.detailAvailable : !!scan.detailAvailable;
+      const isMountProtected = !!value.isMountProtected;
+      const diagKey = String(value.diagKey || (jobId > 0 && (jobStatus === 'failed' || failedFiles > 0) ? `scan:${jobId}` : ''));
+
+      lastScanStatus = jobStatus;
       if (dashboardTitle) {
-        const statusText = statusMap[scan.status] || scan.status || 'never';
+        const statusText = statusMap[jobStatus] || jobStatus || 'never';
+        dashboardTitle.dataset.scanStatus = jobStatus;
         dashboardTitle.textContent = `扫描状态：${statusText}`;
         if (lastUpdated) lastUpdated.textContent = `最后更新：${formatClock(new Date())}`;
         const path = document.querySelector('#scan-path');
         if (path) path.textContent = scan.currentRelativePath || '';
         const detail = document.querySelector('#scan-detail');
-        if (detail) detail.textContent = `发现 ${scan.discoveredFiles || 0} · 已处理 ${scan.processedFiles || 0} · 跳过 ${scan.skippedFiles || 0} · 失败 ${scan.failedFiles || 0} · 丢失 ${scan.missingFiles || 0}`;
+        if (detail) {
+          detail.textContent = (isMountProtected && String(scan.status || '') !== 'running')
+            ? '发现 0 · 已处理 0 · 跳过 0 · 失败 0 · 丢失 0'
+            : `发现 ${scan.discoveredFiles || 0} · 已处理 ${scan.processedFiles || 0} · 跳过 ${scan.skippedFiles || 0} · 失败 ${scan.failedFiles || 0} · 丢失 ${scan.missingFiles || 0}`;
+        }
         const ruleSkipped = scan.ruleSkippedFiles || 0;
         const ruleSkippedNotice = document.querySelector('#scan-rule-skipped');
         if (ruleSkippedNotice) {
@@ -165,15 +240,64 @@
           const ruleSkippedCount = document.querySelector('#scan-rule-skipped-count');
           if (ruleSkippedCount) ruleSkippedCount.textContent = String(ruleSkipped);
         }
+        const fatalBox = document.getElementById('scan-fatal-box');
+        if (fatalBox) {
+          const showFatal = jobStatus === 'failed' && !!errMsg;
+          fatalBox.hidden = !showFatal;
+          if (showFatal) {
+            const fatalText = document.getElementById('scan-fatal-text');
+            if (fatalText) fatalText.textContent = errMsg;
+            const fatalHint = document.getElementById('scan-fatal-hint');
+            if (fatalHint) {
+              fatalHint.textContent = isMountProtected
+                ? '检查存储挂载后重试：请确认音乐目录已正确挂载且包含音频文件，再重新执行扫描。'
+                : '请检查音乐目录访问权限或存储健康状态后重试。';
+            }
+          }
+        }
+        const errorsTrigger = document.getElementById('scan-errors-trigger');
+        const errorsLegacy = document.getElementById('scan-errors-legacy');
+        const showFileFailures = jobStatus !== 'running' && failedFiles > 0;
+        if (errorsTrigger) {
+          if (showFileFailures && detailAvailable && diagKey) {
+            errorsTrigger.hidden = false;
+            errorsTrigger.setAttribute('data-diag-key', diagKey);
+            errorsTrigger.textContent = `${failedFiles} 个文件读取失败 · 查看`;
+          } else {
+            errorsTrigger.hidden = true;
+          }
+        }
+        if (errorsLegacy) {
+          if (showFileFailures && !detailAvailable) {
+            errorsLegacy.hidden = false;
+            errorsLegacy.textContent = `失败 ${failedFiles}（未记录文件明细）`;
+          } else {
+            errorsLegacy.hidden = true;
+          }
+        }
         const progress = document.querySelector('#scan-progress');
         if (progress) {
-          const percent = scan.discoveredFiles ? Math.min(100, ((scan.processedFiles + scan.skippedFiles + scan.failedFiles) / scan.discoveredFiles) * 100) : 0;
-          const healthy = !scan.status || ['completed', 'never', 'success'].includes(scan.status);
+          const isFailed = jobStatus === 'failed';
+          const isWarn = !isFailed && jobStatus !== 'running' && failedFiles > 0;
+          const healthy = !isFailed && !isWarn && (!jobStatus || ['completed', 'never', 'success'].includes(jobStatus));
           progress.classList.toggle('ok', healthy);
-          progress.style.width = `${healthy && !scan.discoveredFiles ? 100 : percent}%`;
+          progress.classList.toggle('is-warn', isWarn);
+          progress.classList.toggle('is-failed', isFailed);
+          if (isFailed) {
+            progress.style.width = '0%';
+          } else if (healthy && !scan.discoveredFiles) {
+            progress.style.width = '100%';
+          } else {
+            const percent = scan.discoveredFiles ? Math.min(100, ((scan.processedFiles + scan.skippedFiles + scan.failedFiles) / scan.discoveredFiles) * 100) : 0;
+            progress.style.width = `${isWarn && !scan.discoveredFiles ? 100 : percent}%`;
+          }
         }
       }
       updateSidebarScanStatus(value);
+      const notifyScanKey = diagKey || (jobId > 0 ? `scan:${jobId}` : '');
+      if (notifyScanKey && failedFiles > 0) {
+        window.__032Diag?.notifyScanFailureCount(notifyScanKey, failedFiles);
+      }
     } catch (_) {
       if (lastUpdated) lastUpdated.textContent = '状态更新中断，重试连接中…';
     }
@@ -192,8 +316,20 @@
     if (sidebarCard && sidebarCard.dataset.scanState === 'loading' && status && status !== 'running' && status !== 'failed') {
       const tracks = Number(document.getElementById('tracks-count')?.textContent || '');
       const albums = Number(document.getElementById('albums-count')?.textContent || '');
+      const failedFiles = Number(dashboardTitle.dataset.scanFailedFiles || '0');
+      const jobId = Number(dashboardTitle.dataset.scanJobId || '0');
+      const detailAvailable = dashboardTitle.dataset.scanDetailAvailable === '1';
+      const diagKey = dashboardTitle.dataset.scanDiagKey || '';
       if (Number.isFinite(tracks) && Number.isFinite(albums)) {
-        updateSidebarScanStatus({ scan: { status }, statistics: { tracks, albums } });
+        updateSidebarScanStatus({
+          scan: { id: jobId, status, failedFiles, detailAvailable },
+          latestJobId: jobId,
+          latestJobStatus: status,
+          failedFiles,
+          detailAvailable,
+          diagKey,
+          statistics: { tracks, albums }
+        });
       }
     }
   }
@@ -311,22 +447,14 @@
     clearTimeout(artistTasksTimer);
     artistTasksRequest?.abort();
     const overview = document.querySelector('[data-artist-task-overview]');
-    const autoBanner = document.querySelector('[data-auto-image-queue-banner]');
-    const autoBioBanner = document.querySelector('[data-auto-bio-queue-banner]');
-    if ((!overview && !autoBanner && !autoBioBanner) || document.hidden) return;
+    const issueStrip = document.querySelector('[data-auto-queue-strip]');
+    if ((!overview && !issueStrip) || document.hidden) return;
     const request = new AbortController();
     artistTasksRequest = request;
     const refresh = async () => {
-      const autoPromise = (overview || autoBanner)
-        ? fetch('/admin/matches/images/auto-queue.json', { credentials: 'same-origin', signal: request.signal })
-            .then(r => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null);
-      const autoBioPromise = (overview || autoBioBanner)
-        ? fetch('/admin/matches/biographies/auto-queue.json', { credentials: 'same-origin', signal: request.signal })
-            .then(r => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null);
+      const combinedPromise = fetch('/admin/matches/auto-queues/status.json', { credentials: 'same-origin', signal: request.signal })
+        .then(r => (r.ok ? r.json() : null))
+        .catch(() => null);
       const runsPromise = overview
         ? Promise.allSettled(artistTaskSources.map(async ([url, label]) => {
             const response = await fetch(url, { credentials: 'same-origin', signal: request.signal });
@@ -339,54 +467,52 @@
             return item;
           }))
         : Promise.resolve([]);
-      const [runs, autoData, autoBioData] = await Promise.all([runsPromise, autoPromise, autoBioPromise]);
+      const [runs, combined] = await Promise.all([runsPromise, combinedPromise]);
       if (request.signal.aborted) return;
-      const aq = autoData?.autoQueue;
-      const aqActive = aq ? (Number(aq.pending || 0) + Number(aq.running || 0)) : 0;
-      const aqSummary = aqActive > 0
-        ? `新确认艺人自动补图 · 排队 ${aqActive}${aq.currentArtist ? ` · 当前：${aq.currentArtist}` : ''}${aq.processed > 0 ? ` · 本次已处理 ${aq.processed}` : ''}`
-        : '';
-      const bq = autoBioData?.autoQueue;
-      const bqActive = bq ? (Number(bq.pending || 0) + Number(bq.running || 0)) : 0;
-      const bqFailed = bq ? Number(bq.failed || 0) : 0;
-      const bqSummary = bqActive > 0
-        ? `新确认艺人自动补简介 · 排队 ${bqActive}${bq.currentArtist ? ` · 当前：${bq.currentArtist}` : ''}${bq.processed > 0 ? ` · 本次已处理 ${bq.processed}` : ''}${bqFailed > 0 ? ` · 失败 ${bqFailed}` : ''}`
-        : (bqFailed > 0 ? `新确认艺人自动补简介 · ${bqFailed} 项重试失败（可在「人物简介补全」重跑或详情页手动刷新）` : '');
-      if (autoBanner) {
-        autoBanner.hidden = aqActive === 0;
-        const txt = autoBanner.querySelector('[data-auto-image-queue-text]');
-        if (txt && aqSummary) txt.textContent = aqSummary;
+
+      const bio = combined?.bio || {};
+      const img = combined?.image || {};
+      const imgActive = Number(img.pending || 0) + Number(img.running || 0);
+      const imgFailed = Number(img.failed || 0);
+      const bioActive = Number(bio.pending || 0) + Number(bio.running || 0);
+      const bioFailed = Number(bio.failed || 0);
+      const totalActive = Number(combined?.totalActive ?? (imgActive + bioActive));
+
+      if (combined) {
+        if (issueStrip && window.__032Diag) {
+          window.__032Diag.renderAutoQueueStrip(issueStrip, combined);
+        }
+        window.__032Diag?.notifyAutoQueueStatus(combined);
       }
-      if (autoBioBanner) {
-        autoBioBanner.hidden = bqActive === 0 && bqFailed === 0;
-        const dot = autoBioBanner.querySelector('.match-pulse-dot');
-        if (dot) dot.hidden = bqActive === 0;
-        const txt = autoBioBanner.querySelector('[data-auto-bio-queue-text]');
-        if (txt && bqSummary) txt.textContent = bqSummary;
-      }
+
       if (overview) {
         const items = runs.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
-        if (aqActive > 0) {
+        if (imgActive > 0 || imgFailed > 0) {
           const aqItem = document.createElement('li');
           aqItem.className = 'chip';
-          aqItem.textContent = aqSummary;
+          aqItem.textContent = imgActive > 0
+            ? `新确认艺人自动补图 · 排队 ${imgActive}${img.currentArtist ? ` · 当前：${img.currentArtist}` : ''}${imgFailed > 0 ? ` · 失败 ${imgFailed}` : ''}`
+            : `新确认艺人自动补图 · 失败 ${imgFailed}`;
           items.push(aqItem);
         }
-        if (bqActive > 0 || bqFailed > 0) {
+        if (bioActive > 0 || bioFailed > 0) {
           const bqItem = document.createElement('li');
           bqItem.className = 'chip';
-          bqItem.textContent = bqActive > 0 ? bqSummary : `新确认艺人自动补简介 · 失败 ${bqFailed}`;
+          bqItem.textContent = bioActive > 0
+            ? `新确认艺人自动补简介 · 排队 ${bioActive}${bio.currentArtist ? ` · 当前：${bio.currentArtist}` : ''}${bioFailed > 0 ? ` · 失败 ${bioFailed}` : ''}`
+            : `新确认艺人自动补简介 · 失败 ${bioFailed}`;
           items.push(bqItem);
         }
-        overview.querySelector('[data-artist-task-list]').replaceChildren(...items);
+        overview.querySelector('[data-artist-task-list]')?.replaceChildren(...items);
         overview.hidden = items.length === 0;
       }
-      artistTasksTimer = setTimeout(refresh, (aqActive > 0 || bqActive > 0) ? 5000 : 15000);
+      artistTasksTimer = setTimeout(refresh, totalActive > 0 ? 5000 : 15000);
     };
     refresh();
   }
   document.addEventListener('032:pjax-applied', watchArtistTasks);
   document.addEventListener('visibilitychange', watchArtistTasks);
+  document.addEventListener('032:auto-queue-changed', watchArtistTasks);
   watchArtistTasks();
 
   const RUN_PAUSE_REASONS = { manual: '手动暂停', server_restart: '服务重启中断', shutdown: '服务关闭', rate_limit_count: '同一对象连续限流', rate_limit_wait_budget: '限流等待超出 30 分钟预算', rate_limit_exhausted: '自动重试已用尽', storage_or_runtime_error: '存储或运行错误' };
@@ -919,15 +1045,68 @@
     });
   }
 
-  function markHubTaskCardDone(card) {
-    card.classList.remove('is-paused');
+  const MAX_TRACKED_REVIEW_TASKS = 20;
+  const trackedReviewTasks = new Set();
+
+  function trackReviewTaskInstance(inst) {
+    if (typeof inst !== 'string' || !inst.includes(':')) return;
+    const [rawKey, rawId] = inst.split(':');
+    const id = Number(rawId);
+    if (!rawKey || !Number.isInteger(id) || id <= 0) return;
+    if (trackedReviewTasks.has(inst)) return;
+    if (trackedReviewTasks.size >= MAX_TRACKED_REVIEW_TASKS) {
+      const oldest = trackedReviewTasks.values().next().value;
+      if (oldest) trackedReviewTasks.delete(oldest);
+    }
+    trackedReviewTasks.add(inst);
+  }
+
+  function seedTrackedReviewTasksFromDOM(panel) {
+    if (!panel) return;
+    for (const card of Array.from(panel.querySelectorAll('[data-hub-task-key]'))) {
+      if (card.classList.contains('is-done')) continue;
+      const inst = card.dataset.hubTaskInstance || `${card.dataset.hubTaskKey || ''}:${card.dataset.hubTaskId || '0'}`;
+      card.dataset.hubTaskInstance = inst;
+      trackReviewTaskInstance(inst);
+    }
+  }
+
+  function markHubTaskCardDone(card, finished) {
+    card.classList.remove('is-paused', 'is-warn-finish', 'is-failed-finish');
     card.classList.add('is-done');
-    card.dataset.hubTaskStatus = 'done';
+    const finStatus = String(finished?.status || '');
+    const finFailed = Number(finished?.failed || 0);
+    const finErr = String(finished?.errorMessage || '').trim();
+    const finDiagKey = String(finished?.diagKey || '');
+    const finDetailAvailable = !!finished?.detailAvailable;
+    const isFailed = finStatus === 'failed';
+    const hasItemFailures = !isFailed && finFailed > 0;
+
+    card.dataset.hubTaskStatus = finStatus || 'done';
+    if (isFailed) card.classList.add('is-failed-finish');
+    else if (hasItemFailures) card.classList.add('is-warn-finish');
+
     const statusEl = card.querySelector('[data-task-field="status"]');
     if (statusEl) {
-      statusEl.textContent = '已结束';
-      statusEl.className = 'run-status match-status-idle';
+      if (isFailed) {
+        statusEl.textContent = finished?.statusLabel || '已失败';
+        statusEl.className = 'run-status status-failed';
+      } else if (hasItemFailures) {
+        statusEl.textContent = `已完成 · ${finFailed} 项失败`;
+        statusEl.className = 'run-status status-warning';
+      } else {
+        statusEl.textContent = finished?.statusLabel || '已结束';
+        statusEl.className = 'run-status match-status-idle';
+      }
     }
+
+    const bar = card.querySelector('[data-task-field="progressBar"]');
+    if (bar) {
+      bar.classList.toggle('is-failed', isFailed);
+      bar.classList.toggle('is-warn', hasItemFailures);
+      if (!isFailed) bar.style.width = '100%';
+    }
+
     card.querySelectorAll('[data-task-action]').forEach((el) => { el.hidden = true; });
     const waitEl = card.querySelector('[data-task-field="wait"]');
     if (waitEl) {
@@ -938,20 +1117,57 @@
     }
     const pauseEl = card.querySelector('[data-task-field="pauseReason"]');
     if (pauseEl) { pauseEl.textContent = ''; pauseEl.hidden = true; }
-    if (!card.querySelector('.review-hub-task-done-row')) {
-      const doneRow = document.createElement('div');
-      doneRow.className = 'review-hub-task-done-row';
-      doneRow.setAttribute('data-hub-task-done', '');
-      const msg = document.createElement('p');
-      msg.textContent = '任务已结束，可刷新统计查看最新待审数量。';
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'secondary-button compact-button';
-      btn.textContent = '刷新统计';
-      btn.addEventListener('click', refreshCurrentPage);
-      doneRow.append(msg, btn);
-      card.append(doneRow);
+
+    const errEl = card.querySelector('[data-task-field="error"]');
+    if (isFailed && finErr) {
+      if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+      if (!card.querySelector('.job-danger-box')) {
+        const box = document.createElement('div');
+        box.className = 'job-danger-box';
+        const main = document.createElement('div');
+        main.className = 'job-danger-main';
+        const copy = document.createElement('div');
+        copy.className = 'job-danger-copy';
+        copy.textContent = finErr;
+        main.append(copy);
+        box.append(main);
+        card.append(box);
+      }
+    } else if (errEl && finErr) {
+      errEl.textContent = finErr;
+      errEl.hidden = false;
     }
+
+    card.querySelector('.review-hub-task-done-row')?.remove();
+    const doneRow = document.createElement('div');
+    doneRow.className = 'review-hub-task-done-row';
+    doneRow.setAttribute('data-hub-task-done', '');
+    const msg = document.createElement('p');
+    if (isFailed) {
+      msg.textContent = '任务异常中止，可查看失败诊断或刷新统计。';
+    } else if (hasItemFailures) {
+      msg.textContent = `任务已完成，共有 ${finFailed} 项失败${finDetailAvailable ? '，可当页查看失败明细。' : '（未记录明细）。'}`;
+    } else {
+      msg.textContent = '任务已结束，可刷新统计查看最新待审数量。';
+    }
+    const actionWrap = document.createElement('div');
+    actionWrap.className = 'review-hub-task-done-actions';
+    if (finDiagKey && (finDetailAvailable || (isFailed && finErr)) && (!window.__032Diag || window.__032Diag.isValidKey(finDiagKey))) {
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = isFailed ? 'diag-link-btn is-danger' : 'diag-link-btn';
+      viewBtn.setAttribute('data-diag-key', finDiagKey);
+      viewBtn.textContent = '查看';
+      actionWrap.append(viewBtn);
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'secondary-button compact-button';
+    btn.textContent = '刷新统计';
+    btn.addEventListener('click', refreshCurrentPage);
+    actionWrap.append(btn);
+    doneRow.append(msg, actionWrap);
+    card.append(doneRow);
   }
 
   function reviewHubTasksDelay(panel) {
@@ -966,6 +1182,7 @@
   function applyReviewHubTasksSnapshot(panel, payload) {
     const tasks = Array.isArray(payload?.tasks) ? payload.tasks : [];
     const autoQueues = Array.isArray(payload?.autoQueues) ? payload.autoQueues : [];
+    const recentFinished = Array.isArray(payload?.recentFinished) ? payload.recentFinished : [];
     const runningCount = Number(payload?.runningCount || 0);
     const pausedCount = Number(payload?.pausedCount || 0);
     const activeAutoCount = typeof payload?.activeAutoQueueCount === 'number'
@@ -974,6 +1191,13 @@
     panel.dataset.runningCount = String(runningCount);
     panel.dataset.pausedCount = String(pausedCount);
     panel.dataset.autoCount = String(activeAutoCount);
+
+    const finishedByInstance = new Map();
+    for (const fin of recentFinished) {
+      if (!fin) continue;
+      if (fin.key && fin.id) finishedByInstance.set(`${String(fin.key)}:${String(fin.id)}`, fin);
+      if (fin.kind && fin.id) finishedByInstance.set(`${String(fin.kind)}:${String(fin.id)}`, fin);
+    }
 
     const list = panel.querySelector('[data-review-hub-tasks-list]');
     const summaryEl = panel.querySelector('[data-review-hub-tasks-summary]');
@@ -989,11 +1213,14 @@
         card.dataset.hubTaskInstance = inst;
         existingByInstance.set(inst, card);
         if (!activeInstances.has(inst) && !card.classList.contains('is-done')) {
-          markHubTaskCardDone(card);
+          const fin = finishedByInstance.get(inst) || null;
+          trackedReviewTasks.delete(inst);
+          markHubTaskCardDone(card, fin);
         }
       }
       for (const task of tasks) {
         const inst = `${String(task.key || '')}:${String(task.id || 0)}`;
+        trackReviewTaskInstance(inst);
         const existing = existingByInstance.get(inst);
         if (existing && !existing.classList.contains('is-done')) {
           updateHubTaskCardInPlace(existing, task);
@@ -1067,8 +1294,16 @@
       }
       if (badges.length === 0 && visibleCards > 0) {
         const b = document.createElement('span');
-        b.className = 'review-hub-sig is-ok';
-        b.textContent = '任务已结束';
+        if (list?.querySelector('.is-failed-finish')) {
+          b.className = 'review-hub-sig is-danger';
+          b.textContent = '任务已失败';
+        } else if (list?.querySelector('.is-warn-finish')) {
+          b.className = 'review-hub-sig is-warn';
+          b.textContent = '已完成 · 含失败';
+        } else {
+          b.className = 'review-hub-sig is-ok';
+          b.textContent = '任务已结束';
+        }
         badges.push(b);
       }
       summaryEl.replaceChildren(...badges);
@@ -1105,7 +1340,12 @@
     reviewHubTasksController?.abort();
     const panel = document.querySelector('[data-review-hub-tasks]');
     if (!panel || document.hidden) return;
-    const url = panel.dataset.activeUrl || '/admin/review/tasks/active.json';
+    const baseUrl = panel.dataset.activeUrl || '/admin/review/tasks/active.json';
+    let url = baseUrl;
+    if (trackedReviewTasks.size > 0) {
+      const sep = baseUrl.includes('?') ? '&' : '?';
+      url = `${baseUrl}${sep}tracked=${encodeURIComponent(Array.from(trackedReviewTasks).slice(0, MAX_TRACKED_REVIEW_TASKS).join(','))}`;
+    }
     const controller = new AbortController();
     reviewHubTasksController = controller;
     try {
@@ -1124,11 +1364,13 @@
 
   function initReviewHubTasks() {
     reviewHubTasksController?.abort();
+    trackedReviewTasks.clear();
     const panel = document.querySelector('[data-review-hub-tasks]');
     if (!panel) {
       if (reviewHubTasksTimer) { clearTimeout(reviewHubTasksTimer); reviewHubTasksTimer = null; }
       return;
     }
+    seedTrackedReviewTasksFromDOM(panel);
     panel.querySelectorAll('[data-run-field="wait"]').forEach(runWaitLine);
     ensureRunCountdown();
     scheduleReviewHubPoll(reviewHubTasksDelay(panel));
@@ -1331,6 +1573,7 @@ document.addEventListener('click', (event) => {
   schedule();
 })();
 
+
 // ---------------------------------------------------- AI tagging status poller
 // Same pattern as the acoustic analysis poller: 5 s on the AI tagging page,
 // 15 s for the dashboard card; labels come from buildAITaggingView.
@@ -1392,6 +1635,7 @@ document.addEventListener('click', (event) => {
   document.addEventListener('032:pjax-applied', () => { schedule(); });
   schedule();
 })();
+
 
 // -------------------------------------------------- Last.fm & ListenBrainz love sync poller
 // The backfill is a long, explicitly started run, so the settings card refreshes
@@ -2659,4 +2903,1724 @@ document.addEventListener('submit', async (event) => {
   });
   document.addEventListener('032:pjax-applied', () => { schedule(); });
   schedule();
+})();
+
+// =========================================================================
+// Shared Admin Failure Diagnostics: L1 .issue-strip + L2 .diag-rail + L3 raw
+// Strict textContent rendering (zero innerHTML), AbortController + requestSeq
+// concurrency guard, #now-playing mutual exclusion, capture-phase Esc, PJAX
+// cleanup & strict ?diag= whitelist deep-link support.
+// =========================================================================
+(function () {
+  'use strict';
+  if (window.__032_diag_initialized) return;
+  window.__032_diag_initialized = true;
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const DIAG_KEY_RE = /^(auto:(bio|image)|run:(artist|ai|image|bio|enrichment):\d+|scan:\d+|rg|poster)$/;
+
+  let railEl = null;
+  let titleEl = null;
+  let updateEl = null;
+  let toolbarEl = null;
+  let confirmEl = null;
+  let causesEl = null;
+  let jobAlertEl = null;
+  let listEl = null;
+  let emptyEl = null;
+  let footEl = null;
+  let liveEl = null;
+
+  let fetchController = null;
+  let requestSeq = 0;
+
+  const state = {
+    open: false,
+    panelGen: 0,
+    currentKey: '',
+    spec: null,
+    triggerEl: null,
+    activeTriggerBtn: null,
+    allowQueueTabs: false,
+    total: 0,
+    baselineTotal: null,
+    loadedCount: 0,
+    serverOffset: 0,
+    renderedIds: new Set(),
+    detailAvailable: true,
+    runFailedCount: 0,
+    runErrorMessage: '',
+    autoQueueCounts: { bio: 0, image: 0 },
+  };
+
+  function diagItemKey(item) {
+    if (item && item.id !== undefined && item.id !== null && String(item.id) !== '' && String(item.id) !== '0') {
+      return `id:${item.id}`;
+    }
+    return `${item?.entityKind || 'item'}:${item?.entityId || 0}:${item?.title || ''}:${item?.updatedAt || ''}`;
+  }
+
+  function invalidateClearConfirm() {
+    if (confirmEl) {
+      confirmEl.hidden = true;
+      confirmEl.replaceChildren();
+    }
+  }
+
+  function iconSpriteHref() {
+    return document.querySelector('meta[name="icon-sprite"]')?.getAttribute('content') || '/admin/assets/icons.svg';
+  }
+
+  function makeIcon(id, extraClass) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', extraClass ? `icon ${extraClass}` : 'icon');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS(SVG_NS, 'use');
+    use.setAttribute('href', `${iconSpriteHref()}#${id}`);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  function csrfToken() {
+    return document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+  }
+
+  function safeAdminHref(raw) {
+    if (typeof raw !== 'string' || !raw || /[\u0000-\u001F\u007F\\]/.test(raw)) return '';
+    try {
+      const parsed = new URL(raw, window.location.origin);
+      if (parsed.origin !== window.location.origin) return '';
+      if (parsed.pathname !== '/admin' && !parsed.pathname.startsWith('/admin/')) return '';
+      return parsed.pathname + parsed.search + parsed.hash;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function isValidKey(key) {
+    return typeof key === 'string' && DIAG_KEY_RE.test(key);
+  }
+
+  function announce(text) {
+    if (liveEl && text) {
+      liveEl.textContent = '';
+      requestAnimationFrame(() => {
+        if (liveEl) liveEl.textContent = text;
+      });
+    }
+  }
+
+  function showDiagToast(message) {
+    if (!message) return;
+    let toast = document.querySelector('.client-toast[data-diag-toast]');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.className = 'client-toast';
+      toast.setAttribute('data-diag-toast', '1');
+      toast.setAttribute('role', 'status');
+      document.body.appendChild(toast);
+    }
+    toast.textContent = message;
+    toast.hidden = false;
+    clearTimeout(toast.__timer);
+    toast.__timer = setTimeout(() => { toast.hidden = true; }, 3200);
+  }
+
+  function formatShortTime(raw) {
+    if (!raw) return '';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return String(raw);
+    const pad = (n) => String(n).padStart(2, '0');
+    const now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    if (sameDay) return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function resolveDiagSpec(key) {
+    if (!isValidKey(key)) return null;
+    if (key === 'auto:bio') {
+      return {
+        key,
+        title: '自动补简介失败',
+        url: '/admin/matches/biographies/auto-queue/items.json?status=failed',
+        limit: 20,
+        queueKind: 'bio',
+        retryAllUrl: '/admin/matches/biographies/auto-queue/retry-failed',
+        clearAllUrl: '/admin/matches/biographies/auto-queue/clear-failed',
+      };
+    }
+    if (key === 'auto:image') {
+      return {
+        key,
+        title: '自动补图失败',
+        url: '/admin/matches/images/auto-queue/items.json?status=failed',
+        limit: 20,
+        queueKind: 'image',
+        retryAllUrl: '/admin/matches/images/auto-queue/retry-failed',
+        clearAllUrl: '/admin/matches/images/auto-queue/clear-failed',
+      };
+    }
+    if (key === 'rg') {
+      return {
+        key,
+        title: 'Release Group 重建失败文件',
+        url: '/admin/scan/rg/errors.json',
+        limit: 50,
+        isFileList: true,
+      };
+    }
+    if (key === 'poster') {
+      return {
+        key,
+        title: '作品海报缺失/失败',
+        url: '/admin/enrichment/posters/failures.json',
+        limit: 20,
+        isPoster: true,
+      };
+    }
+    let m = /^scan:(\d+)$/.exec(key);
+    if (m) {
+      return {
+        key,
+        title: `曲库扫描 #${m[1]} 失败文件`,
+        url: `/admin/scan/jobs/${m[1]}/errors.json`,
+        limit: 50,
+        isFileList: true,
+      };
+    }
+    m = /^run:(artist|ai|image|bio|enrichment):(\d+)$/.exec(key);
+    if (m) {
+      const kind = m[1];
+      const id = m[2];
+      const map = {
+        artist: { title: `身份匹配 #${id} 失败明细`, url: `/admin/matches/runs/${id}/items.json?outcome=failed` },
+        ai: { title: `AI 预审 #${id} 失败明细`, url: `/admin/ai-review/runs/${id}/items.json?outcome=failed` },
+        image: { title: `头像补全 #${id} 失败明细`, url: `/admin/matches/images/runs/${id}/items.json?outcome=failed` },
+        bio: { title: `简介补全 #${id} 失败明细`, url: `/admin/matches/biographies/runs/${id}/items.json?outcome=failed` },
+        enrichment: { title: `元数据增强 #${id} 失败明细`, url: `/admin/enrichment/runs/${id}/items.json?outcome=failed` },
+      };
+      return { key, title: map[kind].title, url: map[kind].url, limit: 20 };
+    }
+    return null;
+  }
+
+  function closeAllPopovers(restoreFocus) {
+    for (const menu of Array.from(document.querySelectorAll('.diag-popover-menu:not([hidden])'))) {
+      menu.hidden = true;
+      const triggerId = menu.getAttribute('data-popover-trigger-id');
+      const btn = (triggerId && document.getElementById(triggerId)) || menu.previousElementSibling;
+      if (btn instanceof HTMLElement) {
+        btn.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) btn.focus();
+      }
+    }
+  }
+
+  function ensureRailMounted() {
+    if (railEl && railEl.isConnected) return railEl;
+    railEl = document.createElement('aside');
+    railEl.id = 'diag-rail';
+    railEl.className = 'diag-rail';
+    railEl.setAttribute('role', 'complementary');
+    railEl.setAttribute('aria-labelledby', 'diag-rail-title');
+    railEl.setAttribute('aria-hidden', 'true');
+    railEl.hidden = true;
+
+    const handle = document.createElement('span');
+    handle.className = 'diag-sheet-handle';
+    handle.setAttribute('aria-hidden', 'true');
+
+    const head = document.createElement('header');
+    head.className = 'diag-rail-head';
+
+    const top = document.createElement('div');
+    top.className = 'diag-rail-top';
+
+    titleEl = document.createElement('h2');
+    titleEl.id = 'diag-rail-title';
+    titleEl.className = 'diag-rail-title';
+    titleEl.tabIndex = -1;
+    titleEl.textContent = '失败诊断';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.id = 'diag-rail-close';
+    closeBtn.className = 'diag-rail-close';
+    closeBtn.setAttribute('aria-label', '关闭诊断面板');
+    closeBtn.title = '关闭（Esc）';
+    closeBtn.appendChild(makeIcon('icon-close'));
+    closeBtn.addEventListener('click', () => closeDiagRail({ restoreFocus: true }));
+
+    top.append(titleEl, closeBtn);
+
+    updateEl = document.createElement('div');
+    updateEl.id = 'diag-rail-update';
+    updateEl.className = 'diag-update-notice';
+    updateEl.hidden = true;
+
+    toolbarEl = document.createElement('div');
+    toolbarEl.id = 'diag-rail-toolbar';
+    toolbarEl.className = 'diag-rail-toolbar';
+    toolbarEl.hidden = true;
+
+    confirmEl = document.createElement('div');
+    confirmEl.id = 'diag-rail-confirm';
+    confirmEl.className = 'diag-confirm-bar';
+    confirmEl.hidden = true;
+
+    causesEl = document.createElement('p');
+    causesEl.id = 'diag-rail-causes';
+    causesEl.className = 'diag-causes';
+    causesEl.hidden = true;
+
+    jobAlertEl = document.createElement('div');
+    jobAlertEl.id = 'diag-rail-job-alert';
+    jobAlertEl.className = 'diag-rail-job-alert';
+    jobAlertEl.hidden = true;
+
+    head.append(top, updateEl, toolbarEl, confirmEl, causesEl);
+
+    const body = document.createElement('div');
+    body.id = 'diag-rail-body';
+    body.className = 'diag-rail-body';
+
+    listEl = document.createElement('ul');
+    listEl.id = 'diag-rail-list';
+    listEl.className = 'diag-rail-list';
+
+    emptyEl = document.createElement('div');
+    emptyEl.id = 'diag-rail-empty';
+    emptyEl.className = 'diag-rail-empty';
+    emptyEl.hidden = true;
+
+    body.append(jobAlertEl, listEl, emptyEl);
+
+    footEl = document.createElement('footer');
+    footEl.id = 'diag-rail-foot';
+    footEl.className = 'diag-rail-foot';
+    footEl.hidden = true;
+
+    liveEl = document.createElement('div');
+    liveEl.id = 'diag-rail-live';
+    liveEl.className = 'sr-only';
+    liveEl.setAttribute('role', 'status');
+    liveEl.setAttribute('aria-live', 'polite');
+
+    railEl.append(handle, head, body, footEl, liveEl);
+    document.body.appendChild(railEl);
+    return railEl;
+  }
+
+  function updateRailHeaderTitle() {
+    if (!titleEl || !state.spec) return;
+    const count = state.total;
+    titleEl.textContent = count > 0 ? `${state.spec.title}（${count}）` : state.spec.title;
+  }
+
+  function collectActiveAutoQueueArtistIds() {
+    if (!listEl) return [];
+    const seen = new Set();
+    const ids = [];
+    for (const row of Array.from(listEl.querySelectorAll('li.diag-item'))) {
+      if (row.dataset.diagRowDone === '1' || row.dataset.diagRowBusy === '1' || row.dataset.diagStatus === 'resolved') continue;
+      const id = Number(row.dataset.diagEntityId || 0);
+      if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+      if (ids.length >= 100) break;
+    }
+    return ids;
+  }
+
+  function syncToolbarState() {
+    if (!toolbarEl || !state.spec?.queueKind) return;
+    const ids = collectActiveAutoQueueArtistIds();
+    const retryAllBtn = toolbarEl.querySelector('[data-diag-retry-all]');
+    const moreBtn = toolbarEl.querySelector('[data-diag-more-toggle]');
+    if (retryAllBtn instanceof HTMLButtonElement) retryAllBtn.disabled = ids.length === 0;
+    if (moreBtn instanceof HTMLButtonElement) moreBtn.disabled = ids.length === 0;
+  }
+
+  function renderToolbar(spec) {
+    if (!toolbarEl || !confirmEl) return;
+    confirmEl.hidden = true;
+    confirmEl.replaceChildren();
+    toolbarEl.replaceChildren();
+
+    if (!spec || !spec.queueKind) {
+      toolbarEl.hidden = true;
+      return;
+    }
+
+    const showSwitcher = state.allowQueueTabs || (state.autoQueueCounts.bio > 0 && state.autoQueueCounts.image > 0);
+    if (showSwitcher) {
+      const filters = document.createElement('div');
+      filters.className = 'diag-filters';
+      filters.setAttribute('role', 'tablist');
+      filters.setAttribute('aria-label', '切换自动补全队列');
+      for (const tab of [
+        { key: 'auto:bio', label: '补简介', count: state.autoQueueCounts.bio },
+        { key: 'auto:image', label: '补图', count: state.autoQueueCounts.image },
+      ]) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'diag-chip' + (spec.key === tab.key ? ' is-active' : '');
+        chip.setAttribute('role', 'tab');
+        chip.setAttribute('aria-selected', String(spec.key === tab.key));
+        chip.textContent = tab.count > 0 ? `${tab.label} (${tab.count})` : tab.label;
+        chip.addEventListener('click', () => {
+          if (state.currentKey === tab.key) return;
+          openDiagRail(tab.key, { trigger: state.triggerEl, allowQueueTabs: true, preserveTrigger: true });
+        });
+        filters.appendChild(chip);
+      }
+      toolbarEl.appendChild(filters);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'diag-head-actions';
+
+    const retryAll = document.createElement('button');
+    retryAll.type = 'button';
+    retryAll.className = 'diag-ghost-btn';
+    retryAll.setAttribute('data-diag-retry-all', '1');
+    retryAll.textContent = '全部重试';
+    retryAll.addEventListener('click', () => handleBatchAutoQueueAction('retry', retryAll));
+
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.id = 'diag-rail-more-btn';
+    moreBtn.className = 'diag-ghost-btn';
+    moreBtn.setAttribute('data-diag-more-toggle', '1');
+    moreBtn.setAttribute('aria-haspopup', 'menu');
+    moreBtn.setAttribute('aria-expanded', 'false');
+    moreBtn.setAttribute('aria-label', '更多批量操作');
+    moreBtn.textContent = '⋯';
+
+    const menu = document.createElement('div');
+    menu.className = 'diag-popover-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('data-popover-trigger-id', 'diag-rail-more-btn');
+    menu.hidden = true;
+
+    const clearItem = document.createElement('button');
+    clearItem.type = 'button';
+    clearItem.className = 'diag-popover-item';
+    clearItem.setAttribute('role', 'menuitem');
+    const strong = document.createElement('strong');
+    strong.textContent = '全部忽略';
+    const sub = document.createElement('span');
+    sub.textContent = '不再提醒，直到下次失败';
+    clearItem.append(strong, sub);
+    clearItem.addEventListener('click', () => {
+      menu.hidden = true;
+      moreBtn.setAttribute('aria-expanded', 'false');
+      openClearAllConfirm();
+    });
+    menu.appendChild(clearItem);
+
+    moreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = menu.hidden;
+      closeAllPopovers(false);
+      menu.hidden = !willOpen;
+      moreBtn.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) clearItem.focus();
+    });
+
+    actions.append(retryAll, moreBtn, menu);
+    toolbarEl.appendChild(actions);
+    toolbarEl.hidden = false;
+    syncToolbarState();
+  }
+
+  function openClearAllConfirm() {
+    if (!confirmEl || !state.spec?.clearAllUrl) return;
+    const snapshotIds = collectActiveAutoQueueArtistIds().slice();
+    if (snapshotIds.length === 0) return;
+    confirmEl.replaceChildren();
+    const copy = document.createElement('span');
+    copy.textContent = `确认忽略当前已显示的 ${snapshotIds.length} 项失败记录？忽略后不再提醒，直到下次失败。`;
+    const btns = document.createElement('div');
+    btns.className = 'diag-confirm-btns';
+
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'danger-button compact-button';
+    okBtn.textContent = `确认忽略 (${snapshotIds.length})`;
+    okBtn.addEventListener('click', () => handleBatchAutoQueueAction('clear', okBtn, snapshotIds));
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'diag-ghost-btn';
+    cancelBtn.textContent = '取消';
+    cancelBtn.addEventListener('click', () => {
+      invalidateClearConfirm();
+      document.getElementById('diag-rail-more-btn')?.focus();
+    });
+
+    btns.append(okBtn, cancelBtn);
+    confirmEl.append(copy, btns);
+    confirmEl.hidden = false;
+    okBtn.focus();
+  }
+
+  async function handleBatchAutoQueueAction(mode, triggerBtn, explicitIds) {
+    const spec = state.spec;
+    if (!spec || !spec.queueKind) return;
+    if (mode !== 'clear') invalidateClearConfirm();
+    const ids = Array.isArray(explicitIds)
+      ? explicitIds.filter((id) => Number.isInteger(id) && id > 0).slice(0, 100)
+      : collectActiveAutoQueueArtistIds();
+    if (ids.length === 0) return;
+    const url = mode === 'clear' ? spec.clearAllUrl : spec.retryAllUrl;
+    if (!url) return;
+
+    const prevText = triggerBtn.textContent;
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = mode === 'clear' ? '忽略中…' : '重试中…';
+    const expectedKey = spec.key;
+    const submitGen = state.panelGen;
+
+    const idSet = new Set(ids);
+    const lockedRows = [];
+    if (listEl) {
+      for (const row of Array.from(listEl.querySelectorAll('li.diag-item'))) {
+        const eid = Number(row.dataset.diagEntityId || 0);
+        if (!idSet.has(eid) || row.dataset.diagRowDone === '1' || row.dataset.diagRowBusy === '1') continue;
+        row.dataset.diagRowBusy = '1';
+        row.querySelectorAll('button[data-diag-row-action]').forEach((b) => { b.disabled = true; });
+        lockedRows.push(row);
+      }
+    }
+
+    try {
+      const resp = await fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken(),
+        },
+        body: JSON.stringify({ artistIds: ids }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok === false) {
+        throw new Error(data?.error?.message || data?.message || '操作失败，请稍后重试');
+      }
+      if (state.open && state.panelGen === submitGen && state.currentKey === expectedKey && listEl) {
+        const retried = Number(data.retried || 0);
+        const clearedNLN = Number(data.clearedNoLongerNeeded || 0);
+        const cleared = Number(data.cleared || 0);
+        const changed = mode === 'clear' ? cleared : (retried + clearedNLN);
+        const needsReconcile = (mode === 'retry' && (changed < ids.length || clearedNLN > 0))
+          || (mode === 'clear' && changed < ids.length);
+        invalidateClearConfirm();
+        if (needsReconcile) {
+          fetchDiagPage(spec, 0, false);
+        } else {
+          let affected = 0;
+          for (const row of Array.from(listEl.querySelectorAll('li.diag-item'))) {
+            const eid = Number(row.dataset.diagEntityId || 0);
+            if (!idSet.has(eid) || row.dataset.diagRowDone === '1') continue;
+            if (markRowCompleted(row, mode === 'clear' ? '已忽略 ✓' : '已重新排队 ✓')) {
+              affected += 1;
+            }
+          }
+          state.total = Math.max(0, state.total - affected);
+          state.serverOffset = Math.max(0, state.serverOffset - affected);
+          if (state.baselineTotal !== null) state.baselineTotal = Math.max(0, state.baselineTotal - affected);
+          updateRailHeaderTitle();
+          syncToolbarState();
+          renderFooter();
+        }
+      }
+      const msg = data.message || (mode === 'clear' ? `已忽略 ${ids.length} 项失败记录` : `已重新排队 ${ids.length} 项任务`);
+      announce(msg);
+      showDiagToast(msg);
+      document.dispatchEvent(new CustomEvent('032:auto-queue-changed'));
+    } catch (err) {
+      if (state.panelGen === submitGen) {
+        for (const row of lockedRows) {
+          if (!row.isConnected || row.dataset.diagRowDone === '1') continue;
+          delete row.dataset.diagRowBusy;
+          row.querySelectorAll('button[data-diag-row-action]').forEach((b) => { b.disabled = false; });
+        }
+        if (triggerBtn.isConnected) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = prevText;
+        }
+      }
+      const msg = (err && err.message) ? err.message : '操作失败，请稍后重试';
+      announce(msg);
+      showDiagToast(msg);
+    }
+  }
+
+  function pickNextInRailFocus(removedFromRow) {
+    if (removedFromRow && removedFromRow.isConnected) {
+      const sameRow = removedFromRow.querySelector('.diag-entity-link[href], .diag-item-actions a[href], .raw-toggle');
+      if (sameRow instanceof HTMLElement) return sameRow;
+      let sib = removedFromRow.nextElementSibling;
+      while (sib) {
+        const cand = sib.querySelector('button[data-diag-row-action]:not(:disabled), .diag-entity-link[href], .raw-toggle');
+        if (cand instanceof HTMLElement) return cand;
+        sib = sib.nextElementSibling;
+      }
+      sib = removedFromRow.previousElementSibling;
+      while (sib) {
+        const cand = sib.querySelector('button[data-diag-row-action]:not(:disabled), .diag-entity-link[href], .raw-toggle');
+        if (cand instanceof HTMLElement) return cand;
+        sib = sib.previousElementSibling;
+      }
+    }
+    return titleEl;
+  }
+
+  function markRowCompleted(row, badgeText) {
+    if (!row || row.dataset.diagRowDone === '1') return false;
+    delete row.dataset.diagRowBusy;
+    row.dataset.diagRowDone = '1';
+    row.classList.add('is-subdued');
+    const actions = row.querySelector('.diag-item-actions');
+    let nextFocus = null;
+    if (actions) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && actions.contains(active) && active.matches('button[data-diag-row-action]')) {
+        nextFocus = pickNextInRailFocus(row);
+      }
+      actions.querySelectorAll('button[data-diag-row-action]').forEach((b) => b.remove());
+      if (!actions.querySelector('.diag-queued-tag')) {
+        const tag = document.createElement('span');
+        tag.className = 'diag-queued-tag';
+        tag.textContent = badgeText;
+        actions.prepend(tag);
+      }
+    }
+    if (nextFocus instanceof HTMLElement && nextFocus.isConnected) {
+      nextFocus.focus({ preventScroll: true });
+    }
+    return true;
+  }
+
+  function decrementPosterBadgeIfPresent() {
+    const posterBtn = document.querySelector('[data-poster-failure-trigger]');
+    if (posterBtn) {
+      const cur = Math.max(0, Number(posterBtn.dataset.posterFailureCount || 0) - 1);
+      posterBtn.dataset.posterFailureCount = String(cur);
+      if (cur <= 0) {
+        posterBtn.hidden = true;
+        const summary = document.querySelector('[data-poster-failure-summary]');
+        if (summary) summary.hidden = true;
+      } else {
+        posterBtn.textContent = `查看失败作品 (${cur})`;
+        const summary = document.querySelector('[data-poster-failure-summary]');
+        if (summary) summary.textContent = `当前缺失/失败 ${cur} 部`;
+      }
+    }
+    const posterOpsRow = document.querySelector('#review-hub-ops .review-hub-ops-row[data-ops-diag-key="poster"]');
+    if (posterOpsRow && state.currentKey === 'poster' && state.total <= 0) {
+      posterOpsRow.remove();
+      syncReviewHubOpsVisibility();
+    }
+  }
+
+  async function handleSingleRowAction(row, actionKind, url, btn, spec) {
+    const safeUrl = safeAdminHref(url);
+    if (!safeUrl || btn.disabled || row.dataset.diagRowDone === '1' || row.dataset.diagRowBusy === '1') return;
+    invalidateClearConfirm();
+    const expectedKey = spec.key;
+    const submitGen = state.panelGen;
+    row.dataset.diagRowBusy = '1';
+    const rowBtns = Array.from(row.querySelectorAll('button[data-diag-row-action]'));
+    rowBtns.forEach((b) => { b.disabled = true; });
+    const prevText = btn.textContent;
+    btn.textContent = actionKind === 'dismiss' ? '忽略中…' : '重试中…';
+    syncToolbarState();
+
+    try {
+      const resp = await fetch(safeUrl, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken(),
+        },
+        body: '{}',
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok === false) {
+        const errMsg = data?.message || data?.error?.message || '操作失败，请稍后重试';
+        if (state.panelGen === submitGen && row.isConnected && data?.rawError) {
+          const rawCode = row.querySelector('.diag-raw-code');
+          if (rawCode) rawCode.textContent = String(data.rawError);
+        }
+        if (state.panelGen === submitGen && row.isConnected && data?.message) {
+          const reasonEl = row.querySelector('.diag-item-reason');
+          if (reasonEl) reasonEl.textContent = String(data.message);
+        }
+        throw new Error(errMsg);
+      }
+
+      if (state.open && state.panelGen === submitGen && state.currentKey === expectedKey && row.isConnected) {
+        let badge = actionKind === 'dismiss' ? '已忽略 ✓' : '已重新排队 ✓';
+        if (data.clearedNoLongerNeeded) badge = '已无需补图，记录已清除';
+        else if (spec.isPoster) badge = '已重新缓存 ✓';
+        if (markRowCompleted(row, badge)) {
+          state.total = Math.max(0, state.total - 1);
+          state.serverOffset = Math.max(0, state.serverOffset - 1);
+          if (state.baselineTotal !== null) state.baselineTotal = Math.max(0, state.baselineTotal - 1);
+        }
+        invalidateClearConfirm();
+        updateRailHeaderTitle();
+        syncToolbarState();
+        renderFooter();
+      }
+      if (spec.isPoster) decrementPosterBadgeIfPresent();
+      const msg = data.message || (actionKind === 'dismiss' ? '已忽略该失败记录' : '已重新排队');
+      announce(msg);
+      showDiagToast(msg);
+      if (spec.queueKind) {
+        document.dispatchEvent(new CustomEvent('032:auto-queue-changed'));
+      }
+    } catch (err) {
+      if (state.panelGen === submitGen && row.isConnected && row.dataset.diagRowDone !== '1') {
+        delete row.dataset.diagRowBusy;
+        rowBtns.forEach((b) => { b.disabled = false; });
+        btn.textContent = prevText;
+        syncToolbarState();
+      }
+      const msg = (err && err.message) ? err.message : '操作失败，请稍后重试';
+      announce(msg);
+      showDiagToast(msg);
+    }
+  }
+
+  function renderDiagItem(item, spec) {
+    const li = document.createElement('li');
+    const isResolved = item.status === 'resolved';
+    li.className = 'diag-item' + (isResolved ? ' is-subdued' : '');
+    li.dataset.diagEntityId = String(item.entityId || item.id || 0);
+    li.dataset.diagStatus = String(item.status || 'failed');
+
+    const top = document.createElement('div');
+    top.className = 'diag-item-top';
+
+    const entity = document.createElement('div');
+    entity.className = 'diag-item-entity';
+
+    const safeHref = safeAdminHref(item.url);
+    if (spec.isFileList || item.entityKind === 'file' || !safeHref) {
+      const titleSpan = document.createElement('span');
+      titleSpan.className = (spec.isFileList || item.entityKind === 'file') ? 'diag-file-path' : 'diag-entity-link';
+      titleSpan.textContent = item.title || '(未知对象)';
+      entity.appendChild(titleSpan);
+    } else {
+      const link = document.createElement('a');
+      link.className = 'diag-entity-link';
+      link.href = safeHref;
+      link.textContent = item.title || '(未知对象)';
+      entity.appendChild(link);
+    }
+
+    if (item.subtitle) {
+      const subTag = document.createElement('span');
+      subTag.className = 'diag-role-tag';
+      subTag.textContent = item.subtitle;
+      entity.appendChild(subTag);
+    }
+    if (isResolved) {
+      const resTag = document.createElement('span');
+      resTag.className = 'diag-resolved-tag';
+      resTag.textContent = '✓ 现已补全';
+      entity.appendChild(resTag);
+    }
+    top.appendChild(entity);
+
+    const timeText = formatShortTime(item.updatedAt);
+    if (timeText) {
+      const t = document.createElement('span');
+      t.className = 'diag-item-time';
+      t.textContent = timeText;
+      top.appendChild(t);
+    }
+    li.appendChild(top);
+
+    const reason = document.createElement('p');
+    reason.className = 'diag-item-reason';
+    reason.textContent = item.error || '处理失败';
+    li.appendChild(reason);
+
+    if (Number(item.attempts || 0) > 0) {
+      const meta = document.createElement('div');
+      meta.className = 'diag-item-meta';
+      const maxAtt = Number(item.maxAttempts || 0);
+      meta.textContent = maxAtt > 0
+        ? `已重试 ${item.attempts} / ${maxAtt} 次`
+        : `已重试 ${item.attempts} 次`;
+      li.appendChild(meta);
+    }
+
+    const foot = document.createElement('div');
+    foot.className = 'diag-item-foot';
+
+    const actions = document.createElement('div');
+    actions.className = 'diag-item-actions';
+
+    const repairHref = safeAdminHref(item.repairUrl);
+    if (repairHref) {
+      const repairLink = document.createElement('a');
+      repairLink.className = 'diag-ghost-btn';
+      repairLink.href = repairHref;
+      repairLink.textContent = item.repairLabel || '前往配置';
+      actions.appendChild(repairLink);
+    }
+
+    if (!isResolved && item.retryUrl && safeAdminHref(item.retryUrl)) {
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'diag-ghost-btn';
+      retryBtn.setAttribute('data-diag-row-action', 'retry');
+      retryBtn.textContent = '重试';
+      retryBtn.addEventListener('click', () => handleSingleRowAction(li, 'retry', item.retryUrl, retryBtn, spec));
+      actions.appendChild(retryBtn);
+    }
+    if (!isResolved && item.dismissUrl && safeAdminHref(item.dismissUrl)) {
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'diag-ghost-btn';
+      dismissBtn.setAttribute('data-diag-row-action', 'dismiss');
+      dismissBtn.textContent = '忽略';
+      dismissBtn.addEventListener('click', () => handleSingleRowAction(li, 'dismiss', item.dismissUrl, dismissBtn, spec));
+      actions.appendChild(dismissBtn);
+    }
+    foot.appendChild(actions);
+
+    let rawBox = null;
+    if (item.rawError) {
+      const rawToggle = document.createElement('button');
+      rawToggle.type = 'button';
+      rawToggle.className = 'raw-toggle';
+      rawToggle.setAttribute('aria-expanded', 'false');
+      rawToggle.textContent = '原始错误 ▸';
+
+      rawBox = document.createElement('div');
+      rawBox.className = 'diag-raw-box';
+      rawBox.hidden = true;
+
+      const pre = document.createElement('pre');
+      pre.className = 'diag-raw-code';
+      pre.textContent = String(item.rawError);
+
+      const rawFoot = document.createElement('div');
+      rawFoot.className = 'diag-raw-foot';
+      const note = document.createElement('span');
+      note.className = 'diag-raw-note';
+      note.textContent = '脱敏错误原文';
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'diag-ghost-btn';
+      copyBtn.textContent = '复制';
+      copyBtn.addEventListener('click', async () => {
+        const text = String(pre.textContent || '');
+        let copied = false;
+        try {
+          if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text);
+            copied = true;
+          } else {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            copied = !!document.execCommand('copy');
+            ta.remove();
+          }
+          if (!copied) throw new Error('copy_failed');
+          copyBtn.textContent = '已复制';
+          announce('已复制错误原文到剪贴板');
+          setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = '复制'; }, 1600);
+        } catch (_) {
+          announce('复制失败，请手动选中复制');
+          showDiagToast('复制失败，请手动选中复制');
+        }
+      });
+
+      rawFoot.append(note, copyBtn);
+      rawBox.append(pre, rawFoot);
+
+      rawToggle.addEventListener('click', () => {
+        const expanded = rawToggle.getAttribute('aria-expanded') === 'true';
+        rawToggle.setAttribute('aria-expanded', String(!expanded));
+        rawToggle.textContent = expanded ? '原始错误 ▸' : '原始错误 ▾';
+        rawBox.hidden = expanded;
+      });
+      foot.appendChild(rawToggle);
+    }
+
+    if (actions.childElementCount > 0 || rawBox) {
+      li.appendChild(foot);
+    }
+    if (rawBox) li.appendChild(rawBox);
+    return li;
+  }
+
+  function renderFooter() {
+    if (!footEl) return;
+    const doneInDom = listEl ? listEl.querySelectorAll('li.diag-item[data-diag-row-done="1"]').length : 0;
+    if (state.total <= 0 && state.loadedCount <= 0) {
+      const existingMore = footEl.querySelector('[data-diag-load-more]');
+      if (existingMore && document.activeElement === existingMore) {
+        titleEl?.focus({ preventScroll: true });
+      }
+      footEl.replaceChildren();
+      footEl.hidden = true;
+      return;
+    }
+
+    let countSpan = footEl.querySelector('[data-diag-foot-count]');
+    if (!countSpan) {
+      countSpan = document.createElement('span');
+      countSpan.setAttribute('data-diag-foot-count', '1');
+      footEl.prepend(countSpan);
+    }
+    const activeShown = Math.min(state.serverOffset, state.total);
+    countSpan.textContent = doneInDom > 0
+      ? `已显示 ${activeShown} / 共 ${state.total} 项（已处理 ${doneInDom} 项）`
+      : `已显示 ${state.loadedCount} / 共 ${state.total} 项`;
+
+    const hasMore = state.serverOffset < state.total && !!state.spec;
+    let moreBtn = footEl.querySelector('[data-diag-load-more]');
+    if (hasMore) {
+      if (!moreBtn) {
+        moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'diag-ghost-btn';
+        moreBtn.setAttribute('data-diag-load-more', '1');
+        moreBtn.addEventListener('click', () => {
+          if (!state.spec || moreBtn.disabled) return;
+          moreBtn.disabled = true;
+          moreBtn.textContent = '加载中…';
+          fetchDiagPage(state.spec, state.serverOffset, true);
+        });
+        footEl.appendChild(moreBtn);
+      }
+      moreBtn.disabled = false;
+      moreBtn.textContent = '加载更多';
+    } else if (moreBtn) {
+      if (document.activeElement === moreBtn) {
+        const lastFocus = listEl
+          ? Array.from(listEl.querySelectorAll('.diag-entity-link[href], button[data-diag-row-action]:not(:disabled), .raw-toggle')).pop()
+          : null;
+        if (lastFocus instanceof HTMLElement) lastFocus.focus({ preventScroll: true });
+        else titleEl?.focus({ preventScroll: true });
+      }
+      moreBtn.remove();
+    }
+    footEl.hidden = false;
+  }
+
+  async function fetchDiagPage(spec, offset, append) {
+    if (!spec) return;
+    invalidateClearConfirm();
+    fetchController?.abort();
+    const controller = new AbortController();
+    fetchController = controller;
+    const seq = ++requestSeq;
+    const reqGen = state.panelGen;
+
+    if (!append) {
+      state.renderedIds.clear();
+      state.loadedCount = 0;
+      state.serverOffset = 0;
+      if (listEl) listEl.replaceChildren();
+      if (emptyEl) {
+        emptyEl.textContent = '正在加载失败明细…';
+        emptyEl.hidden = false;
+      }
+      if (causesEl) { causesEl.textContent = ''; causesEl.hidden = true; }
+      if (jobAlertEl) { jobAlertEl.replaceChildren(); jobAlertEl.hidden = true; }
+      if (footEl) footEl.hidden = true;
+      if (updateEl) { updateEl.replaceChildren(); updateEl.hidden = true; }
+    }
+
+    const sep = spec.url.includes('?') ? '&' : '?';
+    const url = `${spec.url}${sep}limit=${spec.limit}&offset=${Math.max(0, Number(offset || 0))}`;
+    try {
+      const resp = await fetch(url, { credentials: 'same-origin', signal: controller.signal });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (controller.signal.aborted || seq !== requestSeq || !state.open || state.panelGen !== reqGen || state.currentKey !== spec.key) return;
+
+      const items = Array.isArray(data.items) ? data.items : [];
+      state.total = Number(data.total || 0);
+      state.detailAvailable = data.detailAvailable !== false;
+      state.runFailedCount = Number(data.runFailedCount || 0);
+      state.runErrorMessage = String(data.runErrorMessage || '').trim();
+
+      if (!append) {
+        state.baselineTotal = state.total;
+        state.loadedCount = 0;
+        state.serverOffset = 0;
+        state.renderedIds.clear();
+        if (spec.queueKind) {
+          state.autoQueueCounts[spec.queueKind] = state.total;
+        }
+        updateRailHeaderTitle();
+        renderToolbar(spec);
+
+        const reasons = Array.isArray(data.reasonSummary) ? data.reasonSummary : [];
+        if (causesEl) {
+          if (reasons.length > 0) {
+            causesEl.textContent = '主要原因：' + reasons.map((r) => `${r.label || r.kind} ${r.count}`).join(' · ');
+            causesEl.hidden = false;
+          } else {
+            causesEl.textContent = '';
+            causesEl.hidden = true;
+          }
+        }
+
+        if (jobAlertEl) {
+          jobAlertEl.replaceChildren();
+          if (state.runErrorMessage) {
+            const box = document.createElement('div');
+            box.className = 'job-danger-box';
+            const main = document.createElement('div');
+            main.className = 'job-danger-main';
+            main.appendChild(makeIcon('icon-alert-circle', 'icon-sm'));
+            const copy = document.createElement('div');
+            copy.className = 'job-danger-copy';
+            copy.textContent = state.runErrorMessage;
+            main.appendChild(copy);
+            box.appendChild(main);
+            jobAlertEl.appendChild(box);
+            jobAlertEl.hidden = false;
+          } else {
+            jobAlertEl.hidden = true;
+          }
+        }
+      }
+
+      state.serverOffset += items.length;
+      if (listEl) {
+        const frag = document.createDocumentFragment();
+        for (const item of items) {
+          const k = diagItemKey(item);
+          if (state.renderedIds.has(k)) continue;
+          state.renderedIds.add(k);
+          frag.appendChild(renderDiagItem(item, spec));
+          state.loadedCount += 1;
+        }
+        listEl.appendChild(frag);
+      }
+
+      if (emptyEl) {
+        if (state.loadedCount === 0) {
+          if (!state.detailAvailable && state.runFailedCount > 0) {
+            emptyEl.textContent = `该任务失败 ${state.runFailedCount} 项（早于诊断升级，未记录明细）`;
+          } else if (state.runErrorMessage) {
+            emptyEl.textContent = '本次任务在作业级中止，无逐项失败明细。';
+          } else {
+            emptyEl.textContent = '当前没有未处理的失败记录。';
+          }
+          emptyEl.hidden = false;
+        } else {
+          emptyEl.hidden = true;
+        }
+      }
+
+      syncToolbarState();
+      renderFooter();
+      if (append) {
+        announce(`已加载更多，当前显示 ${Math.min(state.serverOffset, state.total)} / 共 ${state.total} 项`);
+      }
+    } catch (err) {
+      if (controller.signal.aborted || (err && err.name === 'AbortError') || seq !== requestSeq) return;
+      if (!append && emptyEl) {
+        emptyEl.textContent = '加载失败明细出错，请稍后重试。';
+        emptyEl.hidden = false;
+      } else {
+        renderFooter();
+      }
+      announce('加载失败明细出错');
+    }
+  }
+
+  function showUpdateNotice(diff) {
+    if (!updateEl || !state.open || !state.spec || diff <= 0) return;
+    let label = updateEl.querySelector('[data-diag-update-label]');
+    let btn = updateEl.querySelector('.diag-update-btn');
+    if (!label || !btn) {
+      updateEl.replaceChildren();
+      label = document.createElement('span');
+      label.setAttribute('data-diag-update-label', '1');
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'diag-update-btn';
+      btn.textContent = '刷新';
+      btn.addEventListener('click', () => {
+        updateEl.hidden = true;
+        if (state.spec) fetchDiagPage(state.spec, 0, false);
+      });
+      updateEl.append(label, btn);
+    }
+    const nextText = `有 ${diff} 项新失败`;
+    if (label.textContent !== nextText) label.textContent = nextText;
+    updateEl.hidden = false;
+  }
+
+  function isFocusableVisible(el) {
+    return el instanceof HTMLElement
+      && el.isConnected
+      && !el.hasAttribute('disabled')
+      && !el.closest('[hidden]')
+      && el.offsetParent !== null;
+  }
+
+  function resolveCloseFocusFallback(prevTrigger) {
+    if (isFocusableVisible(prevTrigger)) return prevTrigger;
+    const stripTarget = document.querySelector('.issue-strip:not([hidden]) button:not([disabled]), .issue-strip:not([hidden]) a[href]');
+    if (isFocusableVisible(stripTarget)) return stripTarget;
+    const headerTarget = document.querySelector('#app-main header button:not([disabled]), #app-main header a[href]');
+    if (isFocusableVisible(headerTarget)) return headerTarget;
+    const heading = document.querySelector('#app-main h1');
+    if (heading instanceof HTMLElement && heading.isConnected) {
+      if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1;
+      return heading;
+    }
+    return null;
+  }
+
+  function openDiagRail(key, opts) {
+    const spec = resolveDiagSpec(key);
+    if (!spec) return false;
+    const options = opts || {};
+    ensureRailMounted();
+
+    const wasOpen = state.open;
+    state.panelGen += 1;
+    invalidateClearConfirm();
+
+    if (!options.preserveTrigger) {
+      if (state.activeTriggerBtn) state.activeTriggerBtn.classList.remove('is-active');
+      const trig = options.trigger instanceof HTMLElement
+        ? options.trigger
+        : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      state.triggerEl = trig;
+      state.activeTriggerBtn = (trig && trig.classList.contains('diag-link-btn')) ? trig : null;
+      if (state.activeTriggerBtn) state.activeTriggerBtn.classList.add('is-active');
+    }
+
+    state.open = true;
+    state.currentKey = spec.key;
+    state.spec = spec;
+    state.allowQueueTabs = !!options.allowQueueTabs;
+    state.total = 0;
+    state.baselineTotal = null;
+    state.loadedCount = 0;
+    state.serverOffset = 0;
+    state.renderedIds.clear();
+
+    // Mutual exclusion with #now-playing: notify now-playing.js to collapse cleanly.
+    document.dispatchEvent(new CustomEvent('032:diag-opened'));
+    if (window.innerWidth <= 900) {
+      document.body.classList.remove('np-open');
+    } else {
+      document.body.classList.add('np-collapsed');
+    }
+    document.body.classList.add('diag-open');
+
+    railEl.hidden = false;
+    railEl.setAttribute('aria-hidden', 'false');
+    if (wasOpen) {
+      railEl.classList.add('is-open');
+    } else {
+      requestAnimationFrame(() => {
+        if (railEl && state.open) railEl.classList.add('is-open');
+      });
+    }
+
+    updateRailHeaderTitle();
+    renderToolbar(spec);
+    if (!wasOpen) {
+      requestAnimationFrame(() => titleEl?.focus({ preventScroll: true }));
+    }
+    fetchDiagPage(spec, 0, false);
+    return true;
+  }
+
+  function closeDiagRail(opts) {
+    const options = opts || {};
+    fetchController?.abort();
+    fetchController = null;
+    requestSeq += 1;
+    state.panelGen += 1;
+
+    closeAllPopovers(false);
+    invalidateClearConfirm();
+    const prevTrigger = state.triggerEl;
+    const wasOpen = state.open;
+
+    state.open = false;
+    state.currentKey = '';
+    state.spec = null;
+    state.baselineTotal = null;
+    state.loadedCount = 0;
+    state.serverOffset = 0;
+    state.renderedIds.clear();
+    state.allowQueueTabs = false;
+
+    if (state.activeTriggerBtn) {
+      state.activeTriggerBtn.classList.remove('is-active');
+      state.activeTriggerBtn = null;
+    }
+    document.body.classList.remove('diag-open');
+
+    if (railEl) {
+      railEl.classList.remove('is-open');
+      railEl.hidden = true;
+      railEl.setAttribute('aria-hidden', 'true');
+      if (updateEl) { updateEl.hidden = true; updateEl.replaceChildren(); }
+    }
+
+    if (wasOpen && options.restoreFocus) {
+      const target = resolveCloseFocusFallback(prevTrigger);
+      if (target) target.focus();
+    }
+    state.triggerEl = null;
+  }
+
+  // --- L1 Adaptive Issue Strip (.issue-strip) renderer & inline actions ---
+  async function runStripSingleAction(kind, url, triggerBtn) {
+    const safeUrl = safeAdminHref(url);
+    if (!safeUrl || triggerBtn.disabled) return;
+    const prevText = triggerBtn.textContent;
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = kind === 'dismiss' ? '忽略中…' : '重试中…';
+    closeAllPopovers(false);
+    try {
+      const resp = await fetch(safeUrl, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrfToken(),
+        },
+        body: '{}',
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok === false) {
+        throw new Error(data?.error?.message || data?.message || '操作失败，请稍后重试');
+      }
+      const msg = data.message || (kind === 'dismiss' ? '已忽略该失败记录' : '已重新加入队列');
+      showDiagToast(msg);
+      announce(msg);
+      document.dispatchEvent(new CustomEvent('032:auto-queue-changed'));
+    } catch (err) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = prevText;
+      showDiagToast((err && err.message) ? err.message : '操作失败，请稍后重试');
+    }
+  }
+
+  function renderAutoQueueStrip(strip, combined) {
+    if (!strip || !combined) return;
+    const bio = combined.bio || {};
+    const img = combined.image || {};
+    const bioActive = Number(bio.pending || 0) + Number(bio.running || 0);
+    const imgActive = Number(img.pending || 0) + Number(img.running || 0);
+    const bioFailed = Number(bio.failed || 0);
+    const imgFailed = Number(img.failed || 0);
+    const totalActive = Number(combined.totalActive ?? (bioActive + imgActive));
+    const totalFailed = Number(combined.totalFailed ?? (bioFailed + imgFailed));
+    const single = combined.singleFailure || null;
+    const curArtist = bio.currentArtist || img.currentArtist || '';
+    const processed = Number(bio.processed || 0) + Number(img.processed || 0);
+
+    state.autoQueueCounts.bio = bioFailed;
+    state.autoQueueCounts.image = imgFailed;
+
+    const mode = (totalActive === 0 && totalFailed === 0)
+      ? 'empty'
+      : (totalFailed === 1 && totalActive === 0 && single)
+        ? 'single'
+        : (totalActive > 0 && totalFailed > 0)
+          ? 'active_failed'
+          : (totalFailed > 0)
+            ? 'multi_failed'
+            : 'active_only';
+
+    const sig = JSON.stringify([
+      mode, totalActive, totalFailed, bioFailed, imgFailed, curArtist, processed,
+      mode === 'single' && single ? [
+        single.artistId || 0, single.queueKind || '', single.queueLabel || '',
+        single.title || '', single.url || '', single.error || '',
+        single.attempts || 0, single.maxAttempts || 0, single.reasonKind || '',
+        single.diagKey || '', single.retryUrl || '', single.dismissUrl || ''
+      ] : null
+    ]);
+
+    // Skip identical poll snapshots to keep DOM & keyboard focus completely stable.
+    if (strip.dataset.stripSig === sig) return;
+
+    // Preserve any open strip popover from being clobbered during background poll.
+    if (strip.querySelector('.diag-popover-menu:not([hidden])')) return;
+
+    const curMode = strip.dataset.stripMode || (
+      strip.hidden ? 'empty'
+        : strip.querySelector('[data-strip-retry]') ? 'single'
+          : strip.querySelector('.issue-strip-warn-inline') ? 'active_failed'
+            : strip.querySelector('[data-diag-key]') ? 'multi_failed'
+              : 'active_only'
+    );
+
+    // Avoid tearing down an identical SSR single-failure strip on the first background poll.
+    if (!strip.dataset.stripSig && curMode === 'single' && mode === 'single' && single) {
+      const ssrRetry = strip.querySelector('[data-strip-retry]')?.getAttribute('data-strip-retry') || '';
+      const ssrDiag = strip.querySelector('.issue-strip-desktop-actions [data-diag-key]')?.getAttribute('data-diag-key') || '';
+      const ssrSub = strip.querySelector('.issue-strip-sub')?.textContent || '';
+      const expectedAttempts = Number(single.attempts || 0) > 0
+        ? `（已试 ${single.attempts}${single.maxAttempts ? '/' + single.maxAttempts : ''} 次）`
+        : '';
+      if (ssrRetry === (single.retryUrl || '') && ssrDiag === (single.diagKey || '') && ssrSub === `${single.error || '重试失败'}${expectedAttempts}`) {
+        strip.dataset.stripSig = sig;
+        strip.dataset.stripMode = mode;
+        return;
+      }
+    }
+
+    // In-place text/attribute update when staying in multi_failed / active_failed / active_only,
+    // so an actively focused button inside .issue-strip is never destroyed during polling.
+    if (curMode === mode && (mode === 'multi_failed' || mode === 'active_failed' || mode === 'active_only')) {
+      const strongEl = strip.querySelector('.issue-strip-text > strong');
+      const subEl = strip.querySelector('.issue-strip-sub');
+      const warnEl = strip.querySelector('.issue-strip-warn-inline');
+      const btnEl = strip.querySelector('.issue-strip-actions button[data-diag-key]');
+      if (mode === 'multi_failed' && strongEl && btnEl) {
+        strongEl.textContent = `${totalFailed} 项自动补全失败`;
+        const parts = [];
+        if (bioFailed > 0) parts.push(`补简介 ${bioFailed}`);
+        if (imgFailed > 0) parts.push(`补图 ${imgFailed}`);
+        if (subEl) subEl.textContent = parts.join(' · ');
+        btnEl.setAttribute('data-diag-key', bioFailed > 0 ? 'auto:bio' : 'auto:image');
+        if (bioFailed > 0 && imgFailed > 0) btnEl.setAttribute('data-diag-combined', '1');
+        else btnEl.removeAttribute('data-diag-combined');
+        strip.dataset.stripSig = sig;
+        strip.dataset.stripMode = mode;
+        strip.hidden = false;
+        return;
+      }
+      if (mode === 'active_failed' && subEl && warnEl && btnEl) {
+        subEl.textContent = `排队 ${totalActive}${curArtist ? ` · 当前：${curArtist}` : ''}`;
+        warnEl.textContent = `失败 ${totalFailed}`;
+        btnEl.setAttribute('data-diag-key', bioFailed > 0 ? 'auto:bio' : 'auto:image');
+        if (bioFailed > 0 && imgFailed > 0) btnEl.setAttribute('data-diag-combined', '1');
+        else btnEl.removeAttribute('data-diag-combined');
+        strip.dataset.stripSig = sig;
+        strip.dataset.stripMode = mode;
+        strip.hidden = false;
+        return;
+      }
+      if (mode === 'active_only' && subEl) {
+        subEl.textContent = `排队 ${totalActive}${curArtist ? ` · 当前：${curArtist}` : ''}${processed > 0 ? ` · 已处理 ${processed}` : ''}`;
+        strip.dataset.stripSig = sig;
+        strip.dataset.stripMode = mode;
+        strip.hidden = false;
+        return;
+      }
+    }
+
+    const hadFocus = document.activeElement instanceof HTMLElement && strip.contains(document.activeElement);
+    strip.dataset.stripSig = sig;
+    strip.dataset.stripMode = mode;
+
+    strip.replaceChildren();
+    if (mode === 'empty') {
+      strip.hidden = true;
+      if (hadFocus) {
+        const fallback = resolveCloseFocusFallback(null);
+        if (fallback) fallback.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    const lead = document.createElement('div');
+    lead.className = 'issue-strip-lead';
+    const dot = document.createElement('span');
+    dot.setAttribute('aria-hidden', 'true');
+    const textWrap = document.createElement('div');
+    textWrap.className = 'issue-strip-text';
+    const actions = document.createElement('div');
+    actions.className = 'issue-strip-actions';
+
+    if (mode === 'single' && single) {
+      const isDanger = single.reasonKind === 'auth_401' || single.reasonKind === 'storage_error';
+      dot.className = isDanger ? 'sem-dot is-danger' : 'sem-dot is-warning';
+
+      const qLabel = document.createElement('strong');
+      qLabel.textContent = single.queueLabel || '自动补全';
+      const sep1 = document.createElement('span');
+      sep1.className = 'issue-strip-sep';
+      sep1.textContent = '·';
+
+      const entityHref = safeAdminHref(single.url);
+      let entityNode;
+      if (entityHref) {
+        entityNode = document.createElement('a');
+        entityNode.className = 'issue-strip-entity-link';
+        entityNode.href = entityHref;
+        entityNode.textContent = single.title || '艺人';
+      } else {
+        entityNode = document.createElement('strong');
+        entityNode.textContent = single.title || '艺人';
+      }
+
+      const sep2 = document.createElement('span');
+      sep2.className = 'issue-strip-sep';
+      sep2.textContent = '·';
+
+      const causeSpan = document.createElement('span');
+      causeSpan.className = 'issue-strip-sub';
+      const attemptsText = Number(single.attempts || 0) > 0
+        ? `（已试 ${single.attempts}${single.maxAttempts ? '/' + single.maxAttempts : ''} 次）`
+        : '';
+      causeSpan.textContent = `${single.error || '重试失败'}${attemptsText}`;
+
+      textWrap.append(qLabel, sep1, entityNode, sep2, causeSpan);
+
+      const desktopActions = document.createElement('div');
+      desktopActions.className = 'issue-strip-desktop-actions';
+
+      if (single.retryUrl && safeAdminHref(single.retryUrl)) {
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'strip-btn';
+        retryBtn.setAttribute('data-strip-retry', single.retryUrl);
+        retryBtn.textContent = '重试';
+        desktopActions.appendChild(retryBtn);
+      }
+      if (single.diagKey && isValidKey(single.diagKey)) {
+        const detailBtn = document.createElement('button');
+        detailBtn.type = 'button';
+        detailBtn.className = 'strip-btn is-ghost';
+        detailBtn.setAttribute('data-diag-key', single.diagKey);
+        detailBtn.textContent = '详情';
+        desktopActions.appendChild(detailBtn);
+      }
+      if (single.dismissUrl && safeAdminHref(single.dismissUrl)) {
+        const wrap = document.createElement('div');
+        wrap.className = 'strip-more-wrap issue-strip-single-extra';
+        const moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.id = 'issue-strip-more-btn';
+        moreBtn.className = 'strip-btn is-ghost';
+        moreBtn.setAttribute('data-strip-more-toggle', '1');
+        moreBtn.setAttribute('aria-haspopup', 'menu');
+        moreBtn.setAttribute('aria-expanded', 'false');
+        moreBtn.setAttribute('aria-label', '更多操作');
+        moreBtn.textContent = '⋯';
+
+        const menu = document.createElement('div');
+        menu.className = 'diag-popover-menu';
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('data-popover-trigger-id', 'issue-strip-more-btn');
+        menu.hidden = true;
+
+        const disItem = document.createElement('button');
+        disItem.type = 'button';
+        disItem.className = 'diag-popover-item';
+        disItem.setAttribute('role', 'menuitem');
+        disItem.setAttribute('data-strip-dismiss', single.dismissUrl);
+        const s1 = document.createElement('strong');
+        s1.textContent = '忽略';
+        const s2 = document.createElement('span');
+        s2.textContent = '不再提醒，直到下次失败';
+        disItem.append(s1, s2);
+        menu.appendChild(disItem);
+
+        wrap.append(moreBtn, menu);
+        desktopActions.appendChild(wrap);
+      }
+      if (desktopActions.childElementCount > 0) actions.appendChild(desktopActions);
+
+      if (single.diagKey && isValidKey(single.diagKey)) {
+        const mobileBtn = document.createElement('button');
+        mobileBtn.type = 'button';
+        mobileBtn.className = 'strip-btn issue-strip-mobile-action';
+        mobileBtn.setAttribute('data-diag-key', single.diagKey);
+        mobileBtn.textContent = '处理';
+        actions.appendChild(mobileBtn);
+      }
+    } else if (mode === 'active_failed') {
+      dot.className = 'sem-dot is-running';
+      const strong = document.createElement('strong');
+      strong.textContent = '自动补全进行中';
+      const sep1 = document.createElement('span');
+      sep1.className = 'issue-strip-sep';
+      sep1.textContent = '·';
+      const prog = document.createElement('span');
+      prog.className = 'issue-strip-sub';
+      prog.textContent = `排队 ${totalActive}${curArtist ? ` · 当前：${curArtist}` : ''}`;
+      const sep2 = document.createElement('span');
+      sep2.className = 'issue-strip-sep';
+      sep2.textContent = '·';
+      const warn = document.createElement('span');
+      warn.className = 'issue-strip-warn-inline';
+      warn.textContent = `失败 ${totalFailed}`;
+      textWrap.append(strong, sep1, prog, sep2, warn);
+
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = 'strip-btn';
+      viewBtn.setAttribute('data-diag-key', bioFailed > 0 ? 'auto:bio' : 'auto:image');
+      if (bioFailed > 0 && imgFailed > 0) viewBtn.setAttribute('data-diag-combined', '1');
+      viewBtn.textContent = '查看';
+      actions.appendChild(viewBtn);
+    } else if (mode === 'multi_failed') {
+      dot.className = 'sem-dot is-warning';
+      const strong = document.createElement('strong');
+      strong.textContent = `${totalFailed} 项自动补全失败`;
+      textWrap.appendChild(strong);
+      const parts = [];
+      if (bioFailed > 0) parts.push(`补简介 ${bioFailed}`);
+      if (imgFailed > 0) parts.push(`补图 ${imgFailed}`);
+      if (parts.length > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'issue-strip-sep';
+        sep.textContent = '·';
+        const sub = document.createElement('span');
+        sub.className = 'issue-strip-sub';
+        sub.textContent = parts.join(' · ');
+        textWrap.append(sep, sub);
+      }
+      const viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = 'strip-btn';
+      viewBtn.setAttribute('data-diag-key', bioFailed > 0 ? 'auto:bio' : 'auto:image');
+      if (bioFailed > 0 && imgFailed > 0) viewBtn.setAttribute('data-diag-combined', '1');
+      viewBtn.textContent = '查看并处理';
+      actions.appendChild(viewBtn);
+    } else {
+      dot.className = 'sem-dot is-running';
+      const strong = document.createElement('strong');
+      strong.textContent = '新确认艺人自动补全进行中';
+      const sep = document.createElement('span');
+      sep.className = 'issue-strip-sep';
+      sep.textContent = '·';
+      const sub = document.createElement('span');
+      sub.className = 'issue-strip-sub';
+      sub.textContent = `排队 ${totalActive}${curArtist ? ` · 当前：${curArtist}` : ''}${processed > 0 ? ` · 已处理 ${processed}` : ''}`;
+      textWrap.append(strong, sep, sub);
+    }
+
+    lead.append(dot, textWrap);
+    strip.appendChild(lead);
+    if (actions.childElementCount > 0) strip.appendChild(actions);
+    strip.hidden = false;
+    if (hadFocus) {
+      const nextBtn = strip.querySelector('button:not([disabled]), a[href]');
+      if (isFocusableVisible(nextBtn)) nextBtn.focus({ preventScroll: true });
+    }
+  }
+
+  function syncReviewHubOpsVisibility() {
+    const opsSection = document.getElementById('review-hub-ops');
+    if (!opsSection) return;
+    const rows = opsSection.querySelectorAll('.review-hub-ops-row');
+    if (rows.length === 0) {
+      opsSection.hidden = true;
+      return;
+    }
+    const countEl = opsSection.querySelector('[data-ops-count], .review-hub-section-count');
+    if (countEl) countEl.textContent = `${rows.length} 类提醒`;
+  }
+
+  let reviewHubOpsCtrl = null;
+  async function reconcileReviewHubOpsAutoQueues() {
+    const opsSection = document.getElementById('review-hub-ops');
+    if (!opsSection) return;
+    reviewHubOpsCtrl?.abort();
+    const ctrl = new AbortController();
+    reviewHubOpsCtrl = ctrl;
+    try {
+      const resp = await fetch('/admin/matches/auto-queues/status.json', {
+        credentials: 'same-origin',
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) return;
+      const combined = await resp.json();
+      if (ctrl.signal.aborted || !opsSection.isConnected) return;
+      const counts = {
+        'auto:bio': Number(combined?.bio?.failed || 0),
+        'auto:image': Number(combined?.image?.failed || 0),
+      };
+      const labels = {
+        'auto:bio': (n) => `自动补简介失败 ${n} 位`,
+        'auto:image': (n) => `自动补图失败 ${n} 位`,
+      };
+      for (const key of ['auto:bio', 'auto:image']) {
+        const row = opsSection.querySelector(`.review-hub-ops-row[data-ops-diag-key="${key}"]`)
+          || opsSection.querySelector(`button[data-diag-key="${key}"]`)?.closest('.review-hub-ops-row');
+        if (!row) continue;
+        const count = counts[key];
+        if (count <= 0) {
+          row.remove();
+        } else {
+          const titleNode = row.querySelector('.review-hub-ops-title');
+          if (titleNode) titleNode.textContent = labels[key](count);
+        }
+      }
+      syncReviewHubOpsVisibility();
+    } catch (_) {}
+  }
+
+  document.addEventListener('032:auto-queue-changed', reconcileReviewHubOpsAutoQueues);
+
+  function notifyAutoQueueStatus(combined) {
+    if (!combined) return;
+    const bioFailed = Number(combined.bio?.failed || 0);
+    const imgFailed = Number(combined.image?.failed || 0);
+    state.autoQueueCounts.bio = bioFailed;
+    state.autoQueueCounts.image = imgFailed;
+    if (!state.open || state.baselineTotal === null) return;
+    if (state.currentKey === 'auto:bio' && bioFailed > state.baselineTotal) {
+      showUpdateNotice(bioFailed - state.baselineTotal);
+    } else if (state.currentKey === 'auto:image' && imgFailed > state.baselineTotal) {
+      showUpdateNotice(imgFailed - state.baselineTotal);
+    }
+  }
+
+  function notifyScanFailureCount(scanKey, failedFiles) {
+    if (!state.open || state.baselineTotal === null) return;
+    if (state.currentKey === scanKey && failedFiles > state.baselineTotal) {
+      showUpdateNotice(failedFiles - state.baselineTotal);
+    }
+  }
+
+  // Delegated click handlers for .diag-rail triggers & SSR .issue-strip actions
+  document.addEventListener('click', (e) => {
+    if (!(e.target instanceof Element)) return;
+
+    const moreToggle = e.target.closest('[data-strip-more-toggle]');
+    if (moreToggle instanceof HTMLElement) {
+      e.stopPropagation();
+      const menu = moreToggle.nextElementSibling;
+      if (menu && menu.classList.contains('diag-popover-menu')) {
+        const willOpen = menu.hidden;
+        closeAllPopovers(false);
+        menu.hidden = !willOpen;
+        moreToggle.setAttribute('aria-expanded', String(willOpen));
+        if (willOpen) menu.querySelector('button')?.focus();
+      }
+      return;
+    }
+
+    const retryBtn = e.target.closest('[data-strip-retry]');
+    if (retryBtn instanceof HTMLButtonElement) {
+      e.preventDefault();
+      runStripSingleAction('retry', retryBtn.getAttribute('data-strip-retry') || '', retryBtn);
+      return;
+    }
+
+    const dismissBtn = e.target.closest('[data-strip-dismiss]');
+    if (dismissBtn instanceof HTMLButtonElement) {
+      e.preventDefault();
+      runStripSingleAction('dismiss', dismissBtn.getAttribute('data-strip-dismiss') || '', dismissBtn);
+      return;
+    }
+
+    const diagTrigger = e.target.closest('[data-diag-key]');
+    if (diagTrigger instanceof HTMLElement) {
+      const key = diagTrigger.getAttribute('data-diag-key') || '';
+      if (isValidKey(key)) {
+        e.preventDefault();
+        closeAllPopovers(false);
+        openDiagRail(key, {
+          trigger: diagTrigger,
+          allowQueueTabs: diagTrigger.hasAttribute('data-diag-combined'),
+        });
+      }
+      return;
+    }
+
+    if (!e.target.closest('.diag-popover-menu')) {
+      closeAllPopovers(false);
+    }
+  });
+
+  // Mutual exclusion: opening #now-playing closes .diag-rail immediately.
+  document.addEventListener('032:nowplaying-opened', () => {
+    if (state.open) closeDiagRail({ restoreFocus: false });
+  });
+  document.addEventListener('click', (e) => {
+    if (!state.open || !(e.target instanceof Element)) return;
+    if (e.target.closest('#player-btn-queue, #player-btn-lyrics, #np-expand')) {
+      closeDiagRail({ restoreFocus: false });
+    }
+  }, true);
+
+  // Capture-phase Escape handler (wins before shortcuts.js global Esc,
+  // but yields to a visible fullscreen player overlay).
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const fsEl = document.getElementById('player-fullscreen');
+    if (fsEl && !fsEl.hidden) return;
+    if (document.querySelector('.diag-popover-menu:not([hidden])')) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeAllPopovers(true);
+      return;
+    }
+    if (state.open && railEl) {
+      const cs = window.getComputedStyle(railEl);
+      if (cs.visibility === 'hidden' || cs.display === 'none') return;
+    }
+    if (state.open && confirmEl && !confirmEl.hidden) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      invalidateClearConfirm();
+      document.getElementById('diag-rail-more-btn')?.focus();
+      return;
+    }
+    if (state.open) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeDiagRail({ restoreFocus: true });
+    }
+  }, true);
+
+  // PJAX lifecycle: abort and close before swap; check whitelisted ?diag= after swap.
+  document.addEventListener('032:pjax-before-swap', () => {
+    reviewHubOpsCtrl?.abort();
+    reviewHubOpsCtrl = null;
+    closeDiagRail({ restoreFocus: false });
+  });
+
+  function checkDiagQueryParam() {
+    if (state.open) closeDiagRail({ restoreFocus: false });
+    const param = (new URLSearchParams(window.location.search).get('diag') || '').trim();
+    if (param && isValidKey(param)) {
+      openDiagRail(param, { trigger: null });
+    }
+  }
+
+  document.addEventListener('032:pjax-applied', checkDiagQueryParam);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', checkDiagQueryParam, { once: true });
+  } else {
+    checkDiagQueryParam();
+  }
+
+  window.__032Diag = {
+    isValidKey,
+    open: openDiagRail,
+    close: closeDiagRail,
+    renderAutoQueueStrip,
+    notifyAutoQueueStatus,
+    notifyScanFailureCount,
+  };
 })();

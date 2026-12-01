@@ -1099,3 +1099,21 @@ func TestArtistImageBackfillLastFMNetworkErrorLogRedacted(t *testing.T) {
 		}
 	}
 }
+
+func TestArtistImageBackfillFailureWritesSanitizedErrorMessage(t *testing.T) {
+	bt := newBackfillTransport()
+	manager, artistID := imageBackfillManager(t, bt, "ImgFailErrArtist", "")
+	ctx := context.Background()
+	runID, err := manager.store.CreateArtistImageBackfillRun(ctx, []storage.ArtistImageBackfillCandidate{{ID: artistID, Name: "ImgFailErrArtist"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.artistImageBackfillFailure(runID, errors.New(`disk full https://webservice.fanart.tv/v3/music/x?api_key=img-deadcol-secret`))
+	run, err := manager.store.DurableArtistImageBackfillRun(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "paused" || run.PauseReason != "storage_or_runtime_error" || run.ErrorMessage == "" || strings.Contains(run.ErrorMessage, "img-deadcol-secret") || !strings.Contains(run.ErrorMessage, "[REDACTED]") {
+		t.Fatalf("image run after failure = %+v", run)
+	}
+}

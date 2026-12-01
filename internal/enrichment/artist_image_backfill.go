@@ -255,8 +255,13 @@ func (m *Manager) launchArtistImageBackfillLocked(runID int64) {
 }
 
 func (m *Manager) artistImageBackfillFailure(runID int64, err error) {
-	m.logger.Error("artist image backfill persistence/execution failed", "runId", runID, "error", err)
-	if e := m.store.TransitionArtistImageBackfillRun(context.Background(), runID, "pause", "storage_or_runtime_error"); e != nil && !errors.Is(e, storage.ErrArtistImageBackfillState) {
+	sanitized := RedactSourceError(err)
+	errMsg := ""
+	if sanitized != nil {
+		errMsg = storage.SanitizeAndTruncateError(sanitized.Error(), storage.DefaultDiagnosticErrorMaxRunes)
+	}
+	m.logger.Error("artist image backfill persistence/execution failed", "runId", runID, "error", sanitized)
+	if e := m.store.TransitionArtistImageBackfillRunWithError(context.Background(), runID, "pause", "storage_or_runtime_error", errMsg); e != nil && !errors.Is(e, storage.ErrArtistImageBackfillState) {
 		m.logger.Error("pause artist image backfill failed", "runId", runID, "error", e)
 	}
 }
@@ -431,7 +436,7 @@ func (m *Manager) processArtistImageBackfillItem(ctx context.Context, checkpoint
 			}
 			if !errors.Is(queryErr, sql.ErrNoRows) {
 				if runMode == "matched" {
-					return "failed", queryErr.Error(), nil
+					return "failed", RedactSourceError(queryErr).Error(), nil
 				}
 				tier1TransientErr = true
 			}

@@ -15,37 +15,66 @@ import (
 // 轮询约定（data-run-kind="artistBio"）。
 
 type artistBiographyRunView struct {
-	ID           int64  `json:"id"`
-	Status       string `json:"status"`
-	Mode         string `json:"mode"`
-	Scope        string `json:"scope"`
-	Total        int    `json:"total"`
-	Processed    int    `json:"processed"`
-	Filled       int    `json:"filled"`
-	Missing      int    `json:"missing"`
-	Skipped      int    `json:"skipped"`
-	Failed       int    `json:"failed"`
-	Current      string `json:"current"`
-	ErrorMessage string `json:"errorMessage"`
-	PauseReason  string `json:"pauseReason"`
-	WaitSource   string `json:"waitSource"`
-	WaitingUntil string `json:"waitingUntil"`
-	WaitTotalMS  int64  `json:"waitTotalMs"`
-	Resumable    bool   `json:"resumable"`
+	ID                  int64  `json:"id"`
+	Status              string `json:"status"`
+	Mode                string `json:"mode"`
+	Scope               string `json:"scope"`
+	Total               int    `json:"total"`
+	Processed           int    `json:"processed"`
+	Filled              int    `json:"filled"`
+	Missing             int    `json:"missing"`
+	Skipped             int    `json:"skipped"`
+	Failed              int    `json:"failed"`
+	RecordedFailedCount int    `json:"recordedFailedCount"`
+	DetailAvailable     bool   `json:"detailAvailable"`
+	Current             string `json:"current"`
+	ErrorMessage        string `json:"errorMessage"`
+	PauseReason         string `json:"pauseReason"`
+	WaitSource          string `json:"waitSource"`
+	WaitingUntil        string `json:"waitingUntil"`
+	WaitTotalMS         int64  `json:"waitTotalMs"`
+	CreatedAt           string `json:"createdAt"`
+	FinishedAt          string `json:"finishedAt"`
+	Duration            string `json:"duration"`
+	Resumable           bool   `json:"resumable"`
 }
 
 func artistBiographyRunDTO(r storage.ArtistBiographyBackfillRun) artistBiographyRunView {
-	return artistBiographyRunView{ID: r.ID, Status: r.Status, Mode: r.Mode, Scope: storage.NormalizeArtistBiographyBackfillScope(r.Scope), Total: r.Total, Processed: r.Processed, Filled: r.Filled, Missing: r.Missing, Skipped: r.Skipped, Failed: r.Failed, Current: r.Current, ErrorMessage: r.ErrorMessage, PauseReason: r.PauseReason, WaitSource: r.WaitSource, WaitingUntil: r.WaitingUntil, WaitTotalMS: r.WaitTotalMS, Resumable: r.Status == "paused"}
+	return artistBiographyRunView{
+		ID:                  r.ID,
+		Status:              r.Status,
+		Mode:                r.Mode,
+		Scope:               storage.NormalizeArtistBiographyBackfillScope(r.Scope),
+		Total:               r.Total,
+		Processed:           r.Processed,
+		Filled:              r.Filled,
+		Missing:             r.Missing,
+		Skipped:             r.Skipped,
+		Failed:              r.Failed,
+		RecordedFailedCount: r.RecordedFailedCount,
+		DetailAvailable:     r.DetailAvailable,
+		Current:             r.Current,
+		ErrorMessage:        storage.SanitizeAndTruncateError(r.ErrorMessage, storage.DefaultDiagnosticErrorMaxRunes),
+		PauseReason:         r.PauseReason,
+		WaitSource:          r.WaitSource,
+		WaitingUntil:        r.WaitingUntil,
+		WaitTotalMS:         r.WaitTotalMS,
+		CreatedAt:           r.CreatedAt,
+		FinishedAt:          r.FinishedAt,
+		Duration:            formatRunDuration(r.CreatedAt, r.FinishedAt),
+		Resumable:           r.Status == "paused",
+	}
 }
 
 // artistBiographyBackfillView 是 /admin/matches 页“人物简介补全”区块的
-// 数据：歌手/幕后分项与汇总统计（只读 DB）以及活动/最近任务。
+// 数据：歌手/幕后分项与汇总统计（只读 DB）以及活动/最近任务与历史列表。
 type artistBiographyBackfillView struct {
 	Missing, Total                   int
 	PerformerMissing, PerformerTotal int
 	CreditMissing, CreditTotal       int
 	Active                           *artistBiographyRunView
 	Last                             *artistBiographyRunView
+	History                          []artistBiographyRunView
 }
 
 func (a *App) artistBiographyRunError(w http.ResponseWriter, err error) {
@@ -168,9 +197,21 @@ func (a *App) handleActiveArtistBiographyBackfill(w http.ResponseWriter, r *http
 }
 
 func (a *App) handleArtistBiographyAutoQueueStatus(w http.ResponseWriter, r *http.Request) {
-	if a.enrichment == nil {
-		writeArtistJSON(w, map[string]any{"autoQueue": enrichment.ArtistBiographyAutoQueueStatus{}})
-		return
+	var status enrichment.ArtistBiographyAutoQueueStatus
+	if a.enrichment != nil {
+		status = a.enrichment.ArtistBiographyAutoQueueStatus(r.Context())
+	} else if st, err := a.store.ArtistBiographyAutoQueueStats(r.Context()); err == nil {
+		status = enrichment.ArtistBiographyAutoQueueStatus{
+			Pending: st.Pending,
+			Running: st.Running,
+			Failed:  st.Failed,
+		}
 	}
-	writeArtistJSON(w, map[string]any{"autoQueue": a.enrichment.ArtistBiographyAutoQueueStatus(r.Context())})
+	payload := map[string]any{"autoQueue": status}
+	if status.Failed == 1 {
+		if single := a.loadSingleBioAutoQueueFailure(r.Context()); single != nil {
+			payload["singleFailure"] = single
+		}
+	}
+	writeArtistJSON(w, payload)
 }

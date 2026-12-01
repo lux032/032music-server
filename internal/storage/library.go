@@ -38,21 +38,64 @@ type ImportInput struct {
 }
 
 type ScanJob struct {
-	ID                  int64  `json:"id"`
-	LibraryID           int64  `json:"libraryId"`
-	ScanType            string `json:"scanType"`
-	Status              string `json:"status"`
-	DiscoveredFiles     int64  `json:"discoveredFiles"`
-	ProcessedFiles      int64  `json:"processedFiles"`
-	SkippedFiles        int64  `json:"skippedFiles"`
-	RuleSkippedFiles    int64  `json:"ruleSkippedFiles"`
-	FailedFiles         int64  `json:"failedFiles"`
-	MissingFiles        int64  `json:"missingFiles"`
-	CurrentRelativePath string `json:"currentRelativePath"`
-	ErrorMessage        string `json:"errorMessage"`
-	CreatedAt           string `json:"createdAt"`
-	StartedAt           string `json:"startedAt"`
-	FinishedAt          string `json:"finishedAt"`
+	ID                    int64  `json:"id"`
+	LibraryID             int64  `json:"libraryId"`
+	ScanType              string `json:"scanType"`
+	ScanTypeLabel         string `json:"scanTypeLabel"`
+	IsReleaseGroupRebuild bool   `json:"isReleaseGroupRebuild"`
+	Status                string `json:"status"`
+	DiscoveredFiles       int64  `json:"discoveredFiles"`
+	ProcessedFiles        int64  `json:"processedFiles"`
+	SkippedFiles          int64  `json:"skippedFiles"`
+	RuleSkippedFiles      int64  `json:"ruleSkippedFiles"`
+	FailedFiles           int64  `json:"failedFiles"`
+	RecordedErrorCount    int64  `json:"recordedErrorCount"`
+	DetailAvailable       bool   `json:"detailAvailable"`
+	MissingFiles          int64  `json:"missingFiles"`
+	CurrentRelativePath   string `json:"currentRelativePath"`
+	ErrorMessage          string `json:"errorMessage"`
+	CreatedAt             string `json:"createdAt"`
+	StartedAt             string `json:"startedAt"`
+	FinishedAt            string `json:"finishedAt"`
+}
+
+// ScanJobsPage holds one paginated slice of recent scan jobs (including both
+// regular scans and release group rebuilds, distinguished by IsReleaseGroupRebuild).
+type ScanJobsPage struct {
+	Items  []ScanJob `json:"items"`
+	Total  int       `json:"total"`
+	Limit  int       `json:"limit"`
+	Offset int       `json:"offset"`
+}
+
+// ScanErrorItem is one persisted file-level error from scan_errors enriched
+// with Chinese error classification and sanitized diagnostic fields.
+type ScanErrorItem struct {
+	ID             int64  `json:"id"`
+	ScanJobID      int64  `json:"scanJobId"`
+	FilePath       string `json:"filePath"`
+	ErrorCode      string `json:"errorCode"`
+	ErrorCodeLabel string `json:"errorCodeLabel"`
+	ErrorMessage   string `json:"errorMessage"`
+	ReasonKind     string `json:"reasonKind"`
+	ReasonLabel    string `json:"reasonLabel"`
+	Summary        string `json:"summary"`
+	CreatedAt      string `json:"createdAt"`
+}
+
+// ScanErrorsPage holds one paginated slice of scan_errors for a scan job,
+// along with exact total count and aggregated reason summary across all errors
+// of that scan job.
+type ScanErrorsPage struct {
+	Job             ScanJob                 `json:"job"`
+	Items           []ScanErrorItem         `json:"items"`
+	Total           int                     `json:"total"`
+	RecordedTotal   int                     `json:"recordedTotal"`
+	RunFailedCount  int                     `json:"runFailedCount"`
+	DetailAvailable bool                    `json:"detailAvailable"`
+	ReasonSummary   []DiagnosticReasonCount `json:"reasonSummary"`
+	Limit           int                     `json:"limit"`
+	Offset          int                     `json:"offset"`
 }
 
 type Artist struct {
@@ -314,29 +357,273 @@ func (s *Store) UpdateScanJobProgress(ctx context.Context, id, processed, skippe
 	return err
 }
 
-func (s *Store) AddScanError(ctx context.Context, id int64, relative, code, message string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO scan_errors(scan_job_id,relative_path,error_code,message) VALUES(?,?,?,?)`, id, relative, code, message)
-	return err
+// ScanJobTypeLabel returns a concise Chinese display label for a scan job,
+// distinguishing release group rebuild scans from regular full/incremental scans.
+func ScanJobTypeLabel(scanType string, isReleaseGroupRebuild bool) string {
+	if isReleaseGroupRebuild {
+		return "发行组身份重建"
+	}
+	switch strings.ToLower(strings.TrimSpace(scanType)) {
+	case "full":
+		return "全量扫描"
+	case "incremental":
+		return "增量扫描"
+	default:
+		return "曲库扫描"
+	}
 }
 
-func (s *Store) FinishScanJob(ctx context.Context, id int64, status string, missing int64, message string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE scan_jobs SET status=?,missing_files=?,error_message=NULLIF(?,''),current_relative_path=NULL,finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`, status, missing, message, id)
-	return err
+// ScanErrorCodeLabel maps scanner error codes into natural Chinese labels.
+func ScanErrorCodeLabel(code string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "metadata_failed":
+		return "元数据读取失败"
+	case "import_failed":
+		return "曲目入库失败"
+	case "stat_failed":
+		return "文件信息读取失败"
+	case "probe_failed", "audio_probe":
+		return "音频属性探测失败"
+	case "permission_denied":
+		return "无访问权限"
+	case "read_failed", "read_error":
+		return "文件读取失败"
+	case "tag_read", "tag_failed":
+		return "音频标签读取失败"
+	case "artwork_failed":
+		return "封面缓存失败"
+	case "":
+		return "未知错误"
+	default:
+		return "文件扫描失败"
+	}
 }
 
-func (s *Store) LatestScanJob(ctx context.Context) (ScanJob, error) {
+func classifyScanError(code, sanitizedMsg string) DiagnosticReason {
+	reason := ClassifyDiagnosticError(sanitizedMsg)
+	if reason.Kind != DiagnosticReasonUnknown {
+		return reason
+	}
+	label := ScanErrorCodeLabel(code)
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "import_failed":
+		reason.Kind = DiagnosticReasonStorageError
+		reason.Label = "存储异常"
+		if sanitizedMsg != "" {
+			reason.Summary = label + "：" + SanitizeAndTruncateError(sanitizedMsg, 80)
+		} else {
+			reason.Summary = label
+		}
+	case "metadata_failed", "stat_failed", "probe_failed", "audio_probe", "permission_denied", "read_failed", "read_error", "tag_read", "tag_failed", "artwork_failed":
+		reason.Kind = DiagnosticReasonFileRead
+		reason.Label = "文件读取失败"
+		if sanitizedMsg != "" {
+			reason.Summary = label + "：" + SanitizeAndTruncateError(sanitizedMsg, 80)
+		} else {
+			reason.Summary = label
+		}
+	}
+	return reason
+}
+
+const scanJobSelectSQL = `SELECT j.id,j.library_id,j.scan_type,j.status,j.discovered_files,j.processed_files,j.skipped_files,j.rule_skipped_files,j.failed_files,j.missing_files,j.current_relative_path,j.error_message,j.created_at,j.started_at,j.finished_at,CASE WHEN j.is_release_group_rebuild=1 OR rgr.scan_job_id IS NOT NULL THEN 1 ELSE 0 END,(SELECT COUNT(*) FROM scan_errors e WHERE e.scan_job_id=j.id) FROM scan_jobs j LEFT JOIN release_group_rebuild rgr ON rgr.scan_job_id=j.id`
+
+func scanScanJob(scanner interface{ Scan(...any) error }) (ScanJob, error) {
 	var j ScanJob
 	var current, message, created, started, finished sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT id,library_id,scan_type,status,discovered_files,processed_files,skipped_files,rule_skipped_files,failed_files,missing_files,current_relative_path,error_message,created_at,started_at,finished_at FROM scan_jobs ORDER BY id DESC LIMIT 1`).Scan(&j.ID, &j.LibraryID, &j.ScanType, &j.Status, &j.DiscoveredFiles, &j.ProcessedFiles, &j.SkippedFiles, &j.RuleSkippedFiles, &j.FailedFiles, &j.MissingFiles, &current, &message, &created, &started, &finished)
+	var isRG int
+	err := scanner.Scan(
+		&j.ID, &j.LibraryID, &j.ScanType, &j.Status,
+		&j.DiscoveredFiles, &j.ProcessedFiles, &j.SkippedFiles, &j.RuleSkippedFiles,
+		&j.FailedFiles, &j.MissingFiles,
+		&current, &message, &created, &started, &finished,
+		&isRG, &j.RecordedErrorCount,
+	)
 	if err != nil {
 		return j, err
 	}
+	j.IsReleaseGroupRebuild = isRG != 0
+	j.ScanTypeLabel = ScanJobTypeLabel(j.ScanType, j.IsReleaseGroupRebuild)
+	j.DetailAvailable = j.FailedFiles == 0 || j.RecordedErrorCount > 0
 	j.CurrentRelativePath = current.String
-	j.ErrorMessage = message.String
+	j.ErrorMessage = SanitizeAndTruncateError(message.String, DefaultDiagnosticErrorMaxRunes)
 	j.CreatedAt = created.String
 	j.StartedAt = started.String
 	j.FinishedAt = finished.String
 	return j, nil
+}
+
+func (s *Store) AddScanError(ctx context.Context, id int64, relative, code, message string) error {
+	sanitized := SanitizeAndTruncateError(message, DefaultDiagnosticErrorMaxRunes)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO scan_errors(scan_job_id,relative_path,error_code,message) VALUES(?,?,?,?)`, id, relative, code, sanitized)
+	return err
+}
+
+func (s *Store) FinishScanJob(ctx context.Context, id int64, status string, missing int64, message string) error {
+	sanitized := SanitizeAndTruncateError(message, DefaultDiagnosticErrorMaxRunes)
+	_, err := s.db.ExecContext(ctx, `UPDATE scan_jobs SET status=?,missing_files=?,error_message=NULLIF(?,''),current_relative_path=NULL,finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`, status, missing, sanitized, id)
+	return err
+}
+
+func (s *Store) ScanJobByID(ctx context.Context, id int64) (ScanJob, error) {
+	return scanScanJob(s.db.QueryRowContext(ctx, scanJobSelectSQL+` WHERE j.id=?`, id))
+}
+
+func (s *Store) LatestScanJob(ctx context.Context) (ScanJob, error) {
+	return scanScanJob(s.db.QueryRowContext(ctx, scanJobSelectSQL+` ORDER BY j.id DESC LIMIT 1`))
+}
+
+// LatestRegularScanJob returns the most recent scan job excluding release group
+// identity rebuilds (persisted scan_jobs.is_release_group_rebuild or active
+// release_group_rebuild.scan_job_id link).
+func (s *Store) LatestRegularScanJob(ctx context.Context) (ScanJob, error) {
+	return scanScanJob(s.db.QueryRowContext(ctx, scanJobSelectSQL+` WHERE j.is_release_group_rebuild=0 AND rgr.scan_job_id IS NULL ORDER BY j.id DESC LIMIT 1`))
+}
+
+// LatestFinishedRegularScanJob returns the most recent terminal regular scan job
+// (completed, failed, or cancelled) excluding release group identity rebuilds.
+func (s *Store) LatestFinishedRegularScanJob(ctx context.Context) (ScanJob, error) {
+	return scanScanJob(s.db.QueryRowContext(ctx, scanJobSelectSQL+` WHERE j.is_release_group_rebuild=0 AND rgr.scan_job_id IS NULL AND j.status IN ('completed','failed','cancelled') ORDER BY j.id DESC LIMIT 1`))
+}
+
+// ListRecentScanJobs returns paginated recent scan jobs (both regular scans and
+// release group rebuilds, clearly tagged via IsReleaseGroupRebuild & ScanTypeLabel).
+func (s *Store) ListRecentScanJobs(ctx context.Context, limit, offset int) (ScanJobsPage, error) {
+	if limit <= 0 {
+		limit = 15
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	page := ScanJobsPage{
+		Items:  make([]ScanJob, 0),
+		Limit:  limit,
+		Offset: offset,
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scan_jobs`).Scan(&page.Total); err != nil {
+		return page, err
+	}
+	if page.Total == 0 {
+		return page, nil
+	}
+	rows, err := s.db.QueryContext(ctx, scanJobSelectSQL+` ORDER BY j.id DESC LIMIT ? OFFSET ?`, limit, offset)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		job, scanErr := scanScanJob(rows)
+		if scanErr != nil {
+			return page, scanErr
+		}
+		page.Items = append(page.Items, job)
+	}
+	return page, rows.Err()
+}
+
+// ListScanErrorsPage returns one paginated slice of scan_errors for scanJobID
+// (using idx_scan_errors_job(scan_job_id, id)), exact total count, Chinese
+// error code labels, double-boundary sanitized error messages, and reason summary
+// grouped across all errors of that scan job.
+func (s *Store) ListScanErrorsPage(ctx context.Context, scanJobID int64, limit, offset int) (ScanErrorsPage, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	job, err := s.ScanJobByID(ctx, scanJobID)
+	if err != nil {
+		return ScanErrorsPage{}, err
+	}
+	var total int
+	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scan_errors WHERE scan_job_id=?`, scanJobID).Scan(&total); err != nil {
+		return ScanErrorsPage{}, err
+	}
+	page := ScanErrorsPage{
+		Job:             job,
+		Items:           make([]ScanErrorItem, 0),
+		Total:           total,
+		RecordedTotal:   total,
+		RunFailedCount:  int(job.FailedFiles),
+		DetailAvailable: job.FailedFiles == 0 || total > 0,
+		ReasonSummary:   make([]DiagnosticReasonCount, 0),
+		Limit:           limit,
+		Offset:          offset,
+	}
+	if total == 0 {
+		return page, nil
+	}
+
+	// Build ReasonSummary across all errors of this scan_job_id.
+	sumRows, err := s.db.QueryContext(ctx, `SELECT error_code,message FROM scan_errors WHERE scan_job_id=? ORDER BY id ASC`, scanJobID)
+	if err != nil {
+		return page, err
+	}
+	counts := make(map[string]*DiagnosticReasonCount)
+	for sumRows.Next() {
+		var code, rawMsg string
+		if scanErr := sumRows.Scan(&code, &rawMsg); scanErr != nil {
+			sumRows.Close()
+			return page, scanErr
+		}
+		sanitized := SanitizeAndTruncateError(rawMsg, DefaultDiagnosticErrorMaxRunes)
+		reason := classifyScanError(code, sanitized)
+		entry, ok := counts[reason.Kind]
+		if !ok {
+			entry = &DiagnosticReasonCount{Kind: reason.Kind, Label: reason.Label}
+			counts[reason.Kind] = entry
+		}
+		entry.Count++
+	}
+	if err = sumRows.Err(); err != nil {
+		sumRows.Close()
+		return page, err
+	}
+	sumRows.Close()
+
+	summary := make([]DiagnosticReasonCount, 0, len(counts))
+	for _, entry := range counts {
+		summary = append(summary, *entry)
+	}
+	sort.Slice(summary, func(i, j int) bool {
+		if summary[i].Count != summary[j].Count {
+			return summary[i].Count > summary[j].Count
+		}
+		pi, pj := diagReasonPriority[summary[i].Kind], diagReasonPriority[summary[j].Kind]
+		if pi != pj {
+			return pi < pj
+		}
+		return summary[i].Kind < summary[j].Kind
+	})
+	page.ReasonSummary = summary
+
+	rows, err := s.db.QueryContext(ctx, `SELECT id,scan_job_id,relative_path,error_code,message,created_at FROM scan_errors WHERE scan_job_id=? ORDER BY id ASC LIMIT ? OFFSET ?`, scanJobID, limit, offset)
+	if err != nil {
+		return page, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item ScanErrorItem
+		var rawMsg string
+		if scanErr := rows.Scan(&item.ID, &item.ScanJobID, &item.FilePath, &item.ErrorCode, &rawMsg, &item.CreatedAt); scanErr != nil {
+			return page, scanErr
+		}
+		item.ErrorCodeLabel = ScanErrorCodeLabel(item.ErrorCode)
+		item.ErrorMessage = SanitizeAndTruncateError(rawMsg, DefaultDiagnosticErrorMaxRunes)
+		reason := classifyScanError(item.ErrorCode, item.ErrorMessage)
+		item.ReasonKind = reason.Kind
+		item.ReasonLabel = reason.Label
+		item.Summary = reason.Summary
+		page.Items = append(page.Items, item)
+	}
+	return page, rows.Err()
 }
 
 // ImportResult reports the per-track outcome of ImportTrackBatchDetailed.

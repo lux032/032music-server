@@ -242,3 +242,198 @@ func TestArtistBiographyAutoQueueLifecycleAndGuards(t *testing.T) {
 		t.Fatalf("overdue retry must outrank newly arrived item, claimed %+v err=%v", fairClaim, err)
 	}
 }
+
+func TestArtistBiographyAutoQueueFailedListStalePruningAndGuards(t *testing.T) {
+	f := newBackfillFixture(t)
+	ctx := f.ctx
+
+	if err := f.store.ImportTrack(ctx, ImportInput{
+		LibraryID: f.library, RelativePath: "baq_diag/1.flac", FileSize: 100, ModifiedAtNS: 1,
+		Metadata: metadata.AudioMetadata{
+			Title: "S1", Album: "A1", Artists: []string{"PerfFail1"}, AlbumArtists: []string{"PerfFail1"},
+			Composer: "CreditFail2", Lyricist: "CreditRunning", Arranger: "StaleUserBio",
+			DiscNumber: 1, TrackNumber: 1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.importArtistTrack(t, "baq_diag/2.flac", "StaleFoundBio")
+	f.importArtistTrack(t, "baq_diag/3.flac", "StaleMergedSrc")
+	f.importArtistTrack(t, "baq_diag/4.flac", "StaleMergedDst")
+	f.importArtistTrack(t, "baq_diag/5.flac", "PerfFail3")
+
+	perf1 := f.artistID(t, "PerfFail1")
+	credit2 := f.artistID(t, "CreditFail2")
+	creditRunning := f.artistID(t, "CreditRunning")
+	staleUserBio := f.artistID(t, "StaleUserBio")
+	staleFoundBio := f.artistID(t, "StaleFoundBio")
+	staleMergedSrc := f.artistID(t, "StaleMergedSrc")
+	staleMergedDst := f.artistID(t, "StaleMergedDst")
+	perf3 := f.artistID(t, "PerfFail3")
+
+	for i, aid := range []int64{perf1, credit2, creditRunning, staleUserBio, staleFoundBio, staleMergedSrc, perf3} {
+		f.confirmIdentity(t, aid, "musicbrainz", "mbid-diag-"+string(rune('a'+i)), "")
+		if ok, err := f.store.EnqueueArtistBiographyAutoQueue(ctx, aid, "auto_match"); err != nil || !ok {
+			t.Fatalf("enqueue %d: (%v, %v)", aid, ok, err)
+		}
+	}
+
+	// Mark creditRunning as running.
+	if _, err := f.store.db.ExecContext(ctx, `UPDATE artist_biography_auto_queue SET status='running' WHERE artist_id=?`, creditRunning); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fail active & soon-to-be-stale items via RetryArtistBiographyAutoQueueItem (also verifying write sanitization).
+	markFailed := func(aid int64, errText string) {
+		for attempt := 0; attempt < 3; attempt++ {
+			_, err := f.store.RetryArtistBiographyAutoQueueItem(ctx, aid, 1, time.Second, 3, errText)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	markFailed(perf1, `Get "https://ws.audioscrobbler.com/2.0/?api_key=bio-secret-1": context deadline exceeded after 60s`)
+	markFailed(credit2, "HTTP 429 Too Many Requests from wikipedia")
+	markFailed(perf3, "context deadline exceeded after 30s")
+	markFailed(staleUserBio, "timeout")
+	markFailed(staleFoundBio, "timeout")
+	markFailed(staleMergedSrc, "timeout")
+
+	// Make 3 rows stale AFTER failing: manual user_biography, found biography, and merged artist.
+	if _, err := f.store.db.ExecContext(ctx, `UPDATE artists SET user_biography='手动简介' WHERE id=?`, staleUserBio); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.UpsertArtistBiography(ctx, staleFoundBio, ArtistBiography{
+		Source: "wikipedia", Language: "zh", Biography: "已补全的维基百科简介", Status: "found",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.MergeArtists(ctx, staleMergedSrc, staleMergedDst); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stats must report ONLY the 3 active failed items and lazily delete the 3 stale failed rows.
+	stats, err := f.store.ArtistBiographyAutoQueueStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Failed != 3 || stats.Running != 1 || stats.Pending != 0 {
+		t.Fatalf("stats after stale pruning = %+v, want failed=3 running=1 pending=0", stats)
+	}
+	var rawFailed int
+	if err := f.store.db.QueryRowContext(ctx, `SELECT count(*) FROM artist_biography_auto_queue WHERE status='failed'`).Scan(&rawFailed); err != nil || rawFailed != 3 {
+		t.Fatalf("raw failed count after lazy prune = (%d, %v), want 3", rawFailed, err)
+	}
+
+	// Inject a legacy unsanitized error directly to test read-boundary sanitization too.
+	if _, err := f.store.db.ExecContext(ctx, `UPDATE artist_biography_auto_queue SET last_error=? WHERE artist_id=?`, "Bearer legacy-token-xyz HTTP 429 Too Many Requests", credit2); err != nil {
+		t.Fatal(err)
+	}
+
+	// List pagination: limit=2 offset=0 and offset=2.
+	page1, err := f.store.ListFailedArtistBiographyAutoQueueItems(ctx, 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page1.Total != 3 || page1.Limit != 2 || page1.Offset != 0 || len(page1.Items) != 2 {
+		t.Fatalf("page1 = %+v", page1)
+	}
+	// ReasonSummary must aggregate across ALL 3 items (2 timeout + 1 rate_limit).
+	if len(page1.ReasonSummary) != 2 || page1.ReasonSummary[0].Kind != DiagnosticReasonTimeout || page1.ReasonSummary[0].Count != 2 || page1.ReasonSummary[1].Kind != DiagnosticReasonRateLimit || page1.ReasonSummary[1].Count != 1 {
+		t.Fatalf("unexpected reasonSummary = %+v", page1.ReasonSummary)
+	}
+	page2, err := f.store.ListFailedArtistBiographyAutoQueueItems(ctx, 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page2.Total != 3 || len(page2.Items) != 1 {
+		t.Fatalf("page2 = %+v", page2)
+	}
+	byID := map[int64]ArtistBiographyAutoQueueFailedItem{}
+	for _, it := range append(page1.Items, page2.Items...) {
+		byID[it.ArtistID] = it
+		if strings.Contains(it.LastError, "bio-secret-1") || strings.Contains(it.LastError, "legacy-token-xyz") {
+			t.Fatalf("leaked credential in LastError: %+v", it)
+		}
+		if it.MaxAttempts != ArtistBiographyAutoQueueMaxAttempts || it.Attempts != 3 || it.Status != "failed" {
+			t.Fatalf("unexpected item metadata: %+v", it)
+		}
+	}
+	if !byID[perf1].IsPerformer || byID[credit2].IsPerformer || !byID[perf3].IsPerformer {
+		t.Fatalf("performer classification mismatch: perf1=%v credit2=%v perf3=%v", byID[perf1].IsPerformer, byID[credit2].IsPerformer, byID[perf3].IsPerformer)
+	}
+
+	// State-guarded single retry/dismiss must NOT clobber running row or absent row.
+	resRunning, err := f.store.RetryFailedArtistBiographyAutoQueueItem(ctx, creditRunning)
+	if err != nil || resRunning.Matched || resRunning.Status != "running" {
+		t.Fatalf("retry on running row = (%+v, %v), want matched=false status=running", resRunning, err)
+	}
+	resDismissRunning, err := f.store.DismissFailedArtistBiographyAutoQueueItem(ctx, creditRunning)
+	if err != nil || resDismissRunning.Matched || resDismissRunning.Status != "running" {
+		t.Fatalf("dismiss on running row = (%+v, %v), want matched=false status=running", resDismissRunning, err)
+	}
+	resAbsent, err := f.store.RetryFailedArtistBiographyAutoQueueItem(ctx, 999999)
+	if err != nil || resAbsent.Matched || resAbsent.Status != "" {
+		t.Fatalf("retry on absent row = (%+v, %v)", resAbsent, err)
+	}
+
+	// Single retry on failed row transitions it to pending & bumps revision.
+	resRetry, err := f.store.RetryFailedArtistBiographyAutoQueueItem(ctx, perf1)
+	if err != nil || !resRetry.Matched || resRetry.Status != "pending" {
+		t.Fatalf("single retry perf1 = (%+v, %v)", resRetry, err)
+	}
+	// Repeating retry on already-pending row is idempotent and does not match.
+	resRetryAgain, err := f.store.RetryFailedArtistBiographyAutoQueueItem(ctx, perf1)
+	if err != nil || resRetryAgain.Matched || resRetryAgain.Status != "pending" {
+		t.Fatalf("idempotent retry perf1 = (%+v, %v)", resRetryAgain, err)
+	}
+
+	// Bulk validation: empty, >100, non-positive IDs rejected.
+	if _, err := f.store.RetryFailedArtistBiographyAutoQueueItems(ctx, nil); !errors.Is(err, ErrAutoQueueInvalidBatch) {
+		t.Fatalf("empty batch err = %v, want ErrAutoQueueInvalidBatch", err)
+	}
+	tooMany := make([]int64, 101)
+	for i := range tooMany {
+		tooMany[i] = int64(i + 1)
+	}
+	if _, err := f.store.ClearFailedArtistBiographyAutoQueueItems(ctx, tooMany); !errors.Is(err, ErrAutoQueueInvalidBatch) {
+		t.Fatalf(">100 batch err = %v, want ErrAutoQueueInvalidBatch", err)
+	}
+	if _, err := f.store.RetryFailedArtistBiographyAutoQueueItems(ctx, []int64{0, credit2}); !errors.Is(err, ErrAutoQueueInvalidBatch) {
+		t.Fatalf("non-positive ID batch err = %v, want ErrAutoQueueInvalidBatch", err)
+	}
+
+	// Explicit-ID bulk clear affects only listed failed rows (not running creditRunning, not unlisted perf3).
+	cleared, err := f.store.ClearFailedArtistBiographyAutoQueueItems(ctx, []int64{credit2, credit2, creditRunning})
+	if err != nil || cleared != 1 {
+		t.Fatalf("bulk clear = (%d, %v), want 1", cleared, err)
+	}
+	// perf3 is still failed; single dismiss removes it.
+	dismissed, err := f.store.DismissFailedArtistBiographyAutoQueueItem(ctx, perf3)
+	if err != nil || !dismissed.Matched || dismissed.Status != "" {
+		t.Fatalf("single dismiss perf3 = (%+v, %v)", dismissed, err)
+	}
+	finalStats, err := f.store.ArtistBiographyAutoQueueStats(ctx)
+	if err != nil || finalStats.Failed != 0 || finalStats.Pending != 1 || finalStats.Running != 1 {
+		t.Fatalf("finalStats = (%+v, %v), want failed=0 pending=1 running=1", finalStats, err)
+	}
+
+	// Finding #4: verify atomic single-statement PruneStaleFailedArtistBiographyAutoQueue
+	// removes stale failed rows while preserving failed rows whose biography was cleared.
+	if _, err := f.store.db.ExecContext(ctx, `UPDATE artists SET user_biography='' WHERE id=?`, staleUserBio); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{staleUserBio, staleFoundBio} {
+		if _, err := f.store.db.ExecContext(ctx, `INSERT INTO artist_biography_auto_queue(artist_id,status,attempts,last_error) VALUES(?,'failed',3,'timeout')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruned, err := f.store.PruneStaleFailedArtistBiographyAutoQueue(ctx)
+	if err != nil || pruned != 1 {
+		t.Fatalf("atomic bio prune = (%d, %v), want 1 (staleFoundBio only)", pruned, err)
+	}
+	bioPage, err := f.store.ListFailedArtistBiographyAutoQueueItems(ctx, 10, 0)
+	if err != nil || bioPage.Total != 1 || bioPage.Items[0].ArtistID != staleUserBio {
+		t.Fatalf("expected staleUserBio preserved after user_biography cleared, got (%+v, %v)", bioPage, err)
+	}
+}
