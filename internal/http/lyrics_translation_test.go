@@ -33,12 +33,19 @@ func (f *fakeTranslator) Complete(_ context.Context, req tagging.ChatRequest) (t
 		return tagging.ChatResult{}, &tagging.LLMError{Kind: tagging.KindAuth, Status: 401, Message: "invalid key"}
 	}
 	var in struct {
-		Lines []string `json:"lines"`
+		Lines []struct {
+			ID   int    `json:"id"`
+			Text string `json:"text"`
+		} `json:"lines"`
 	}
 	_ = json.Unmarshal([]byte(req.User), &in)
-	out := make([]string, len(in.Lines))
+	type outLine struct {
+		ID   int    `json:"id"`
+		Text string `json:"text"`
+	}
+	out := make([]outLine, len(in.Lines))
 	for i, l := range in.Lines {
-		out[i] = req.Model + ":" + l
+		out[i] = outLine{ID: l.ID, Text: req.Model + ":" + l.Text}
 	}
 	raw, _ := json.Marshal(map[string]any{"lines": out})
 	return tagging.ChatResult{Content: string(raw), Usage: storage.AIUsage{Requests: 1, PromptTokens: 50, CompletionTokens: 20}}, nil

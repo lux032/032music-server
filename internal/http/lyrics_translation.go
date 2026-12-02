@@ -118,8 +118,8 @@ func (a *App) runLyricsTranslation(ctx context.Context, ai storage.AISettings, m
 	}
 	res, err := call(model, primaryTimeout)
 	total := res.Usage
-	if tagging.ShouldFallback(ctx, model, fallback, err) {
-		a.logger.Warn("translation primary unavailable; trying fallback", "model", model, "fallback", fallback)
+	if shouldFallbackLyricsTranslation(ctx, model, fallback, err) {
+		a.logger.Warn("translation primary failed; trying fallback", "model", model, "fallback", fallback, "error", err)
 		model = fallback
 		res, err = call(model, lyricsTranslationTimeout)
 		total.Add(res.Usage)
@@ -133,6 +133,23 @@ func (a *App) runLyricsTranslation(ctx context.Context, ai storage.AISettings, m
 		return v, err
 	}
 	return v, nil
+}
+
+// shouldFallbackLyricsTranslation falls back on provider availability errors
+// as well as exhausted translation output checks and content-filter blocks.
+func shouldFallbackLyricsTranslation(ctx context.Context, primary, fallback string, err error) bool {
+	if tagging.ShouldFallback(ctx, primary, fallback, err) {
+		return true
+	}
+	fallback = strings.TrimSpace(fallback)
+	if err == nil || ctx.Err() != nil || fallback == "" || fallback == strings.TrimSpace(primary) {
+		return false
+	}
+	if errors.Is(err, lyricstrans.ErrLineMismatch) || errors.Is(err, lyricstrans.ErrIncompleteTranslation) || errors.Is(err, lyricstrans.ErrInvalidOutput) {
+		return true
+	}
+	var le *tagging.LLMError
+	return errors.As(err, &le) && le.Kind == tagging.KindFiltered
 }
 
 type lyricsTranslationRequest struct {

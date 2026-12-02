@@ -242,16 +242,29 @@ func (c *ChatClient) completeOnce(ctx context.Context, req ChatRequest, omitTemp
 	ch := parsed.Choices[0]
 	res.FinishReason = ch.FinishReason
 	res.Content = contentText(ch.Message.Content)
+	if ch.Message.Refusal != "" {
+		return res, &LLMError{Kind: KindFiltered, Message: "模型拒绝回答：" + ch.Message.Refusal}
+	}
+	if isFilteredFinishReason(ch.FinishReason) {
+		return res, &LLMError{Kind: KindFiltered, Message: "模型输出被内容过滤（finish_reason=" + ch.FinishReason + "）"}
+	}
 	if strings.TrimSpace(res.Content) == "" {
 		msg := "模型返回了空内容"
-		if ch.Message.Refusal != "" {
-			msg = "模型拒绝回答：" + ch.Message.Refusal
-		} else if ch.FinishReason != "" && ch.FinishReason != "stop" {
+		if ch.FinishReason != "" && ch.FinishReason != "stop" {
 			msg += "（finish_reason=" + ch.FinishReason + "）"
 		}
 		return res, &LLMError{Kind: KindFiltered, Message: msg}
 	}
 	return res, nil
+}
+
+func isFilteredFinishReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "content_filter", "safety", "recitation", "prohibited_content", "blocklist", "spii":
+		return true
+	default:
+		return false
+	}
 }
 
 // contentText 兼容 content 为字符串或分段数组两种格式。
@@ -298,10 +311,68 @@ func (c *ChatClient) classify(resp *http.Response, data []byte) *LLMError {
 		e.RetryAfter = retryAfter(resp.Header.Get("Retry-After"))
 	case resp.StatusCode == 400 && (strings.Contains(lower, "response_format") || strings.Contains(lower, "json_schema") || strings.Contains(lower, "schema")):
 		e.Kind = KindFormat
+	case resp.StatusCode == 400 && isContentFilterError(lower, data):
+		e.Kind = KindFiltered
 	default:
 		e.Kind = KindBadRequest
 	}
 	return e
+}
+
+func isContentFilterError(lowerMsg string, data []byte) bool {
+	if matchesContentFilterMessage(lowerMsg) {
+		return true
+	}
+	var obj struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(data, &obj) == nil {
+		if matchesContentFilterCode(strings.ToLower(strings.TrimSpace(obj.Error.Code))) || matchesContentFilterCode(strings.ToLower(strings.TrimSpace(obj.Code))) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesContentFilterCode(code string) bool {
+	if code == "" {
+		return false
+	}
+	if code == "safety" {
+		return true
+	}
+	for _, kw := range []string{"content_filter", "data_inspection", "datainspection", "prohibited_content", "content_policy", "safety_block", "safety_filter"} {
+		if strings.Contains(code, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesContentFilterMessage(s string) bool {
+	for _, kw := range []string{
+		"content_filter",
+		"data_inspection",
+		"datainspection",
+		"prohibited_content",
+		"inappropriate content",
+		"content_policy",
+		"content management policy",
+		"safety_filter",
+		"safety filter",
+		"safety policy",
+		"safety system",
+		"blocked by safety",
+		"violates our safety",
+	} {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // errorMessage 兼容 OpenAI {"error":{"message"}} 与 Gemini 的数组格式。

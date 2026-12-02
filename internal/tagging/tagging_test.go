@@ -585,6 +585,27 @@ func TestChatClient(t *testing.T) {
 			_, _ = io.WriteString(w, `{"error":{"message":"Invalid response_format: json_schema is not supported"}}`)
 		case "empty":
 			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":""},"finish_reason":"content_filter"}],"usage":{"prompt_tokens":5}}`)
+		case "200-filter-nonempty":
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"lines\":[]}"},"finish_reason":"content_filter"}],"usage":{"prompt_tokens":5}}`)
+		case "200-recitation-nonempty":
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"partial text"},"finish_reason":"RECITATION"}],"usage":{"prompt_tokens":5}}`)
+		case "200-refusal-nonempty":
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"partial","refusal":"Cannot translate"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5}}`)
+		case "400-filter-msg":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"DataInspectionFailed: Input data may contain inappropriate content."}}`)
+		case "400-filter-safety-policy":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"Request blocked by safety policy."}}`)
+		case "400-filter-code":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"code":"content_filter","message":"Request rejected by policy."}}`)
+		case "400-safety-param":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"Unknown parameter: safety_settings"}}`)
+		case "400-bad":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"invalid model parameter"}}`)
 		}
 	}))
 	defer srv.Close()
@@ -618,6 +639,14 @@ func TestChatClient(t *testing.T) {
 	check("429", KindQuota, 42*time.Second)
 	check("format", KindFormat, 0)
 	check("empty", KindFiltered, 0)
+	check("200-filter-nonempty", KindFiltered, 0)
+	check("200-recitation-nonempty", KindFiltered, 0)
+	check("200-refusal-nonempty", KindFiltered, 0)
+	check("400-filter-msg", KindFiltered, 0)
+	check("400-filter-safety-policy", KindFiltered, 0)
+	check("400-filter-code", KindFiltered, 0)
+	check("400-safety-param", KindBadRequest, 0)
+	check("400-bad", KindBadRequest, 0)
 	if got["response_format"].(map[string]any)["type"] != "json_object" {
 		t.Fatal("json_object format")
 	}
