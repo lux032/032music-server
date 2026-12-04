@@ -693,3 +693,49 @@ func TestArtistBiographyBackfillRunHistoryDeadErrorAndFailedItems(t *testing.T) 
 		t.Fatalf("missing run err = %v", err)
 	}
 }
+
+func TestArtistBiographyRetranslateCandidatesIncludesTraditionalChinese(t *testing.T) {
+	f := newBackfillFixture(t)
+	f.importArtistTrack(t, "Trad/01.flac", "美波")
+	f.importArtistTrack(t, "Simp/01.flac", "米津玄师")
+	f.importArtistTrack(t, "Mixed/01.flac", "双源艺人")
+	tradID := f.artistID(t, "美波")
+	simpID := f.artistID(t, "米津玄师")
+	mixedID := f.artistID(t, "双源艺人")
+
+	const tradBio = "美波，日本女性創作歌手，以演唱2019年春季動畫《家有女友》片頭曲《聲嘶力竭》正式主流出道，並以此曲知名於動畫圈。出道前以TwitCasting為主要活動平台，出道後仍有數次在TwitCasting上直播自彈自唱，惟次數已不如以往。其作品《聲嘶力竭》目前在YouTube平台上點閱次數已突破2億次，多數作品在YouTube平台上點閱次數亦達到三千萬次以上。"
+	const simpBio = "米津玄师（日语：米津 玄師），日本创作歌手、音乐制作人及插画家，早期以ハチ名义在网络发表作品，代表作包括《紅蓮華》《蒼藍》等。其后以本名正式主流出道，推出多张广受好评的个人专辑，在亚洲乐坛拥有极高影响力与广泛受众群体，作品风格融合摇滚与电子流行。"
+	const longerSimpLastFM = "双源艺人是一位活跃于日本乐坛的女性创作歌手，早期在网络直播平台弹唱原创曲目并积累大量关注，随后凭借热门动画主题曲正式主流出道，发行了多张单曲与个人迷你专辑，作品在流媒体与视频网站均获得极高播放量与良好口碑，演出足迹遍及海内外多个城市，持续推出风格鲜明的新作。"
+
+	if err := f.store.UpsertArtistBiography(f.ctx, tradID, ArtistBiography{Source: "wikipedia", Language: "zh", Biography: tradBio}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.UpsertArtistBiography(f.ctx, simpID, ArtistBiography{Source: "wikipedia", Language: "zh", Biography: simpBio}); err != nil {
+		t.Fatal(err)
+	}
+	// Traditional wikipedia/zh + higher-scoring Simplified lastfm/zh: must still be included in retranslate.
+	if err := f.store.UpsertArtistBiography(f.ctx, mixedID, ArtistBiography{Source: "wikipedia", Language: "zh", Biography: tradBio}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.UpsertArtistBiography(f.ctx, mixedID, ArtistBiography{Source: "lastfm", Language: "zh", Biography: longerSimpLastFM}); err != nil {
+		t.Fatal(err)
+	}
+
+	cands, err := f.store.ArtistBiographyBackfillCandidatesForModeAndScope(f.ctx, "retranslate", "performers", "zh-Hans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[int64]bool{}
+	for _, c := range cands {
+		found[c.ID] = true
+	}
+	if !found[tradID] {
+		t.Fatalf("expected traditional zh artist (%d) included in zh-Hans retranslate candidates, got %+v", tradID, cands)
+	}
+	if !found[mixedID] {
+		t.Fatalf("expected artist with traditional wikipedia/zh + longer simplified lastfm/zh (%d) included in retranslate candidates, got %+v", mixedID, cands)
+	}
+	if found[simpID] {
+		t.Fatalf("expected simplified zh artist (%d) skipped in zh-Hans retranslate candidates, got %+v", simpID, cands)
+	}
+}

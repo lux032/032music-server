@@ -8,10 +8,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"unicode"
 
-	"github.com/longbridgeapp/opencc"
 	"github.com/lux032/032music-server/internal/aiclient"
 	"github.com/lux032/032music-server/internal/lyricstrans"
 	"github.com/lux032/032music-server/internal/storage"
@@ -45,9 +43,6 @@ var (
 	lastFMReadMoreRe  = regexp.MustCompile(`(?is)\s*<a\s+href="https?://[^"]*last\.fm[^"]*">.*?</a>\.?\s*$`)
 	lastFMPlainTailRe = regexp.MustCompile(`(?is)\s*Read more on Last\.fm\.?\s*$`)
 	wikiCitationRe    = regexp.MustCompile(`\[\d+\]`)
-
-	bioOpenCCOnce sync.Once
-	bioOpenCC     *opencc.OpenCC
 )
 
 const (
@@ -100,9 +95,10 @@ Rules:
 2. Faithfully preserve all facts, dates, genres, roles, group memberships, and career milestones. Do not add facts from memory, embellish, or speculate.
 3. Keep proper nouns accurate: use the established localized name in targetLanguage when widely recognized; otherwise keep the original artist, band, album, or song title (optionally adding a brief original-script parenthetical on first mention only if helpful).
 4. Write in a natural, neutral, concise encyclopedic tone suitable for a music library artist page.
-5. Remove wiki citation markers (such as [1], [citation needed]), phonetic/IPA clutter that reads poorly in targetLanguage, and boilerplate footers like "Read more on Last.fm".
-6. Output plain text paragraphs separated by "\n\n". Do not use Markdown headings, bullet lists, or meta-commentary.
-7. Return a single JSON object of the form {"biography": "..."} matching the required schema (always use the exact key "biography").`
+5. When source and target are different script or regional variants of the same language (for example Traditional Chinese to Simplified Chinese zh-Hans, or Simplified Chinese to Traditional Chinese zh-Hant), convert the script accurately and naturally localize regional phrasing and vocabulary to match idiomatic encyclopedic usage in targetLanguage, without adding or omitting facts.
+6. Remove wiki citation markers (such as [1], [citation needed]), phonetic/IPA clutter that reads poorly in targetLanguage, and boilerplate footers like "Read more on Last.fm".
+7. Output plain text paragraphs separated by "\n\n". Do not use Markdown headings, bullet lists, or meta-commentary.
+8. Return a single JSON object of the form {"biography": "..."} matching the required schema (always use the exact key "biography").`
 
 var bioTranslateSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"required":["biography"],"properties":{"biography":{"type":"string"}}}`)
 
@@ -263,12 +259,38 @@ func shouldSkipAITranslation(nativeTarget, best biographyCandidate) bool {
 	return shouldSkipAITranslationForTarget(nativeTarget, best, "zh-Hans")
 }
 
+func isSimplifiedChineseTarget(targetTag string) bool {
+	switch strings.ReplaceAll(strings.ToLower(strings.TrimSpace(targetTag)), "_", "-") {
+	case "", "zh", "zh-cn", "zh-hans":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasTraditionalWikipediaZH(candidates []biographyCandidate) bool {
+	for _, c := range candidates {
+		if c.Source == "wikipedia" && c.Language == "zh" && storage.HasTraditionalChineseBody(c.Text) {
+			return true
+		}
+	}
+	return false
+}
+
 func shouldSkipAITranslationForTarget(nativeTarget, best biographyCandidate, targetTag string) bool {
 	if strings.TrimSpace(nativeTarget.Text) == "" || best.Score <= 0 {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(targetTag), "zh-Hant") && nativeTarget.Language == "zh" {
-		return false
+	normalizedTarget := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(targetTag)), "_", "-")
+	if nativeTarget.Language == "zh" {
+		switch normalizedTarget {
+		case "zh-hant", "zh-tw", "zh-hk":
+			return false
+		case "", "zh", "zh-cn", "zh-hans":
+			if storage.HasTraditionalChineseBody(nativeTarget.Text) {
+				return false
+			}
+		}
 	}
 	if nativeTarget.Language == best.Language && nativeTarget.Source == best.Source {
 		return true
@@ -320,24 +342,11 @@ func clipRunes(s string, max int) string {
 }
 
 func normalizeSimplifiedChinese(targetTag, text string) string {
-	lower := strings.ToLower(strings.TrimSpace(targetTag))
+	lower := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(targetTag)), "_", "-")
 	if lower != "zh-hans" && lower != "zh-cn" && lower != "zh" {
 		return text
 	}
-	bioOpenCCOnce.Do(func() {
-		cc, err := opencc.New("t2s")
-		if err == nil {
-			bioOpenCC = cc
-		}
-	})
-	if bioOpenCC == nil {
-		return text
-	}
-	converted, err := bioOpenCC.Convert(text)
-	if err != nil || strings.TrimSpace(converted) == "" {
-		return text
-	}
-	return converted
+	return storage.ToSimplifiedChinese(text)
 }
 
 func parseJSONObject(content string, dst any) error {

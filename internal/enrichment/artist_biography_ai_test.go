@@ -66,6 +66,29 @@ func TestBiographyInfoScoreAndSkipDecision(t *testing.T) {
 	if !shouldSkipAITranslation(zhComplete, jaFull) {
 		t.Fatalf("expected complete zh bio (score %.1f) to skip translation against ja bio (score %.1f)", zhComplete.Score, jaFull.Score)
 	}
+
+	zhSimplifiedWithJapanese := biographyCandidate{
+		Source:   "wikipedia",
+		Language: "zh",
+		Text:     strings.Repeat("米津玄师（日语：米津 玄師），日本创作歌手、音乐制作人及插画家，代表作《紅蓮華》《蒼藍》。", 6),
+	}
+	zhSimplifiedWithJapanese.Score = biographyInfoScore(zhSimplifiedWithJapanese.Source, zhSimplifiedWithJapanese.Text)
+	if !shouldSkipAITranslationForTarget(zhSimplifiedWithJapanese, jaFull, "zh-Hans") {
+		t.Fatalf("expected simplified zh bio with parenthetical Japanese/work titles to skip AI translation")
+	}
+
+	zhTraditional := biographyCandidate{
+		Source:   "wikipedia",
+		Language: "zh",
+		Text:     "美波，日本女性創作歌手，以演唱2019年春季動畫《家有女友》片頭曲《聲嘶力竭》正式主流出道，並以此曲知名於動畫圈。出道前以TwitCasting為主要活動平台，出道後仍有數次在TwitCasting上直播自彈自唱，惟次數已不如以往。其作品《聲嘶力竭》目前在YouTube平台上點閱次數已突破2億次，多數作品在YouTube平台上點閱次數亦達到三千萬次以上。",
+	}
+	zhTraditional.Score = biographyInfoScore(zhTraditional.Source, zhTraditional.Text)
+	if shouldSkipAITranslationForTarget(zhTraditional, zhTraditional, "zh-Hans") {
+		t.Fatalf("expected traditional zh bio to NOT skip AI translation for zh-Hans")
+	}
+	if shouldSkipAITranslationForTarget(zhTraditional, jaFull, "zh-Hans") {
+		t.Fatalf("expected traditional zh bio to NOT skip AI translation against ja bio for zh-Hans")
+	}
 }
 
 func TestBiographyCandidateLanguages(t *testing.T) {
@@ -427,5 +450,97 @@ func TestArtistBiographyAITranslateCachedForeignBioStillRuns(t *testing.T) {
 	}
 	if detail.BiographySource != "ai_translated" || !strings.Contains(detail.Biography, "日本作曲家") {
 		t.Fatalf("expected ai_translated bio stored, got source=%q bio=%q", detail.BiographySource, detail.Biography)
+	}
+}
+
+func TestBiographyRetranslatePolishesCachedTraditionalChinese(t *testing.T) {
+	ctx := context.Background()
+	bt := newBioTransport()
+	manager, artist := bioBackfillManager(t, bt, "美波")
+	confirmBioIdentity(t, manager.store, artist, "mbid-minami-1")
+	configureBiographyAI(t, manager, true)
+
+	const tradWiki = "美波，日本女性創作歌手，以演唱2019年春季動畫《家有女友》片頭曲《聲嘶力竭》正式主流出道，並以此曲知名於動畫圈。出道前以TwitCasting為主要活動平台，出道後仍有數次在TwitCasting上直播自彈自唱，惟次數已不如以往。其作品《聲嘶力竭》目前在YouTube平台上點閱次數已突破2億次，多數作品在YouTube平台上點閱次數亦達到三千萬次以上。"
+	if err := manager.store.UpsertArtistBiography(ctx, artist, storage.ArtistBiography{
+		Source: "wikipedia", Language: "zh", Biography: tradWiki, PageURL: "https://zh.wikipedia.org/wiki/美波",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotReq tagging.ChatRequest
+	manager.SetAIChatFactory(func(storage.AISettings) (tagging.Chat, error) {
+		return fakeBioChat{fn: func(_ context.Context, req tagging.ChatRequest) (tagging.ChatResult, error) {
+			gotReq = req
+			return tagging.ChatResult{Content: `{"biography":"美波是日本女性创作歌手，2019年凭借春季动画《家有女友》片头曲《声嘶力竭》正式主流出道，并以此在动画圈走红。其代表作在YouTube上的播放量已突破2亿次。"}`}, nil
+		}}, nil
+	})
+
+	runID, err := manager.StartArtistBiographyBackfillWithMode(ctx, "retranslate")
+	if err != nil {
+		t.Fatalf("StartArtistBiographyBackfillWithMode(retranslate): %v", err)
+	}
+	finished := waitBioBackfillRun(t, manager.store, runID)
+	manager.Wait()
+	if finished.Filled != 1 || bt.mbReqs.Load()+bt.wikidataReqs.Load()+bt.wikiReqs.Load()+bt.lastfmReqs.Load() != 0 {
+		t.Fatalf("expected 1 AI polish with zero external source requests, run=%+v", finished)
+	}
+	if !strings.Contains(gotReq.System, "regional phrasing") || !strings.Contains(gotReq.User, "點閱次數") {
+		t.Fatalf("expected localized variant prompt and traditional source text, got system=%q user=%q", gotReq.System, gotReq.User)
+	}
+	detail, err := manager.store.ArtistDetail(ctx, artist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.BiographySource != "ai_translated" || detail.BiographyLanguage != "zh-Hans" || !strings.Contains(detail.Biography, "播放量已突破2亿次") {
+		t.Fatalf("expected ai_translated zh-Hans biography, got source=%q lang=%q bio=%q", detail.BiographySource, detail.BiographyLanguage, detail.Biography)
+	}
+}
+
+func TestBiographyRetranslateTraditionalWikiNotMaskedByLongerSimplifiedLastFM(t *testing.T) {
+	ctx := context.Background()
+	bt := newBioTransport()
+	manager, artist := bioBackfillManager(t, bt, "双源美波")
+	confirmBioIdentity(t, manager.store, artist, "mbid-dual-1")
+	configureBiographyAI(t, manager, true)
+
+	const tradWiki = "美波，日本女性創作歌手，以演唱2019年春季動畫《家有女友》片頭曲《聲嘶力竭》正式主流出道，並以此曲知名於動畫圈。"
+	const longerSimpLastFM = "双源美波是一位活跃于日本乐坛的女性创作歌手，早期在网络直播平台弹唱原创曲目并积累大量关注，随后凭借热门动画主题曲正式主流出道，发行了多张单曲与个人迷你专辑，作品在流媒体与视频网站均获得极高播放量与良好口碑，演出足迹遍及海内外多个城市。"
+	if err := manager.store.UpsertArtistBiography(ctx, artist, storage.ArtistBiography{
+		Source: "wikipedia", Language: "zh", Biography: tradWiki, PageURL: "https://zh.wikipedia.org/wiki/美波",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.store.UpsertArtistBiography(ctx, artist, storage.ArtistBiography{
+		Source: "lastfm", Language: "zh", Biography: longerSimpLastFM, PageURL: "https://www.last.fm/music/Minami",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	called := 0
+	manager.SetAIChatFactory(func(storage.AISettings) (tagging.Chat, error) {
+		return fakeBioChat{fn: func(_ context.Context, req tagging.ChatRequest) (tagging.ChatResult, error) {
+			called++
+			if !strings.Contains(req.User, "双源美波是一位活跃于日本乐坛") {
+				return tagging.ChatResult{}, fmt.Errorf("expected highest-scoring source sent to AI, got %s", req.User)
+			}
+			return tagging.ChatResult{Content: `{"biography":"双源美波是日本女性创作歌手，以动画主题曲正式主流出道，多部代表作在流媒体平台获得高播放量。"}`}, nil
+		}}, nil
+	})
+
+	runID, err := manager.StartArtistBiographyBackfillWithMode(ctx, "retranslate")
+	if err != nil {
+		t.Fatalf("StartArtistBiographyBackfillWithMode(retranslate): %v", err)
+	}
+	finished := waitBioBackfillRun(t, manager.store, runID)
+	manager.Wait()
+	if finished.Filled != 1 || called != 1 {
+		t.Fatalf("expected 1 AI translation call and filled=1, run=%+v called=%d", finished, called)
+	}
+	detail, err := manager.store.ArtistDetail(ctx, artist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.BiographySource != "ai_translated" || detail.BiographyLanguage != "zh-Hans" {
+		t.Fatalf("expected ai_translated zh-Hans displayed over traditional wikipedia/zh, got source=%q lang=%q", detail.BiographySource, detail.BiographyLanguage)
 	}
 }

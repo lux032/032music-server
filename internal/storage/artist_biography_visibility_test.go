@@ -2,6 +2,7 @@ package storage
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/lux032/032music-server/internal/metadata"
@@ -355,5 +356,158 @@ func TestArtistBiographyAnchorCreditsAndPerformers(t *testing.T) {
 	}
 	if len(rankAnchor.KnownAlbums) < 2 || rankAnchor.KnownAlbums[0] != "Direct 2020 Album" {
 		t.Fatalf("expected Direct 2020 Album to rank ahead of 1990 direct / 2025 non-album-artist Shared Title, got %v", rankAnchor.KnownAlbums)
+	}
+}
+
+func TestArtistBiographyDisplaySimplifiedFallback(t *testing.T) {
+	f := newBackfillFixture(t)
+	f.importArtistTrack(t, "A/01.flac", "美波")
+	f.importArtistTrack(t, "B/01.flac", "手写繁体艺人")
+	f.importArtistTrack(t, "C/01.flac", "ProfileTrad")
+	f.importArtistTrack(t, "D/01.flac", "ProfileJapanese")
+	f.importArtistTrack(t, "E/01.flac", "ProfileKanaParen")
+	f.importArtistTrack(t, "F/01.flac", "ProfileEnglishWithHan")
+	f.importArtistTrack(t, "G/01.flac", "ProfileNonLastFM")
+	minamiID := f.artistID(t, "美波")
+	localID := f.artistID(t, "手写繁体艺人")
+	profileTradID := f.artistID(t, "ProfileTrad")
+	profileJaID := f.artistID(t, "ProfileJapanese")
+	profileKanaParenID := f.artistID(t, "ProfileKanaParen")
+	profileEnHanID := f.artistID(t, "ProfileEnglishWithHan")
+	profileNonLastFMID := f.artistID(t, "ProfileNonLastFM")
+
+	const tradWiki = "美波，日本女性創作歌手，以演唱2019年春季動畫《家有女友》片頭曲《聲嘶力竭》正式主流出道，並以此曲知名於動畫圈。"
+	if err := f.store.UpsertArtistBiography(f.ctx, minamiID, ArtistBiography{
+		Source: "wikipedia", Language: "zh", Biography: tradWiki, PageURL: "https://zh.wikipedia.org/wiki/美波",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	const localTrad = "這是管理員手動填寫的繁體中文簡介，不應被自動改寫。"
+	if _, err := f.store.db.ExecContext(f.ctx, `UPDATE artists SET user_biography=? WHERE id=?`, localTrad, localID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.store.UpsertExternalArtistProfile(f.ctx, profileTradID, ExternalArtistProfile{
+		Source: "lastfm", ExternalID: "lfm-trad", DisplayName: "ProfileTrad", Biography: "台灣獨立樂團，發表多張熱門專輯。",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const jaProfileBio = "米津玄師は日本のシンガーソングライター、音楽プロデューサーである。"
+	if err := f.store.UpsertExternalArtistProfile(f.ctx, profileJaID, ExternalArtistProfile{
+		Source: "lastfm", ExternalID: "lfm-ja", DisplayName: "ProfileJapanese", Biography: jaProfileBio,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.UpsertExternalArtistProfile(f.ctx, profileKanaParenID, ExternalArtistProfile{
+		Source: "lastfm", ExternalID: "lfm-kana-paren", DisplayName: "ProfileKanaParen", Biography: "美波（みなみ）是日本創作歌手。",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const enHanBio = "張學友 (Jacky Cheung) is a Hong Kong singer."
+	if err := f.store.UpsertExternalArtistProfile(f.ctx, profileEnHanID, ExternalArtistProfile{
+		Source: "lastfm", ExternalID: "lfm-en-han", DisplayName: "ProfileEnglishWithHan", Biography: enHanBio,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const nonLastFMTrad = "台灣獨立樂團，發表多張熱門專輯。"
+	if err := f.store.UpsertExternalArtistProfile(f.ctx, profileNonLastFMID, ExternalArtistProfile{
+		Source: "musicbrainz", ExternalID: "mb-trad", DisplayName: "ProfileNonLastFM", Biography: nonLastFMTrad,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. TargetLanguage = zh-Hans: main display converts native zh to Simplified,
+	//    while preserving stored DB row and preview Biographies slice as original Traditional.
+	if err := f.store.SaveBiographySettings(f.ctx, BiographySettings{
+		PreferredLanguages: "zh,ja,en",
+		SourcePriority:     "wikipedia,lastfm",
+		WikipediaEnabled:   true,
+		EnglishFallback:    true,
+		CacheDays:          30,
+		TargetLanguage:     "zh-Hans",
+		AITranslateEnabled: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := f.store.ArtistDetail(f.ctx, minamiID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail.Biography, "创作歌手") || !strings.Contains(detail.Biography, "动画") || strings.Contains(detail.Biography, "創作") {
+		t.Fatalf("expected Simplified Chinese display fallback, got %q", detail.Biography)
+	}
+	if len(detail.Biographies) != 1 || detail.Biographies[0].Biography != tradWiki {
+		t.Fatalf("expected preview Biographies to preserve original Traditional text, got %+v", detail.Biographies)
+	}
+	stored, err := f.store.ArtistBiographies(f.ctx, minamiID)
+	if err != nil || len(stored) != 1 || stored[0].Biography != tradWiki {
+		t.Fatalf("expected persisted DB row untouched, got %+v err=%v", stored, err)
+	}
+
+	// 2. Local hand-written biography must never be converted.
+	localDetail, err := f.store.ArtistDetail(f.ctx, localID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if localDetail.BiographySource != "local" || localDetail.Biography != localTrad {
+		t.Fatalf("expected local hand-written biography untouched, got source=%q bio=%q", localDetail.BiographySource, localDetail.Biography)
+	}
+
+	// 3. Profile fallback converts Chinese text to Simplified, but leaves Japanese text untouched.
+	profTradDetail, err := f.store.ArtistDetail(f.ctx, profileTradID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(profTradDetail.Biography, "台湾独立乐团") || strings.Contains(profTradDetail.Biography, "樂團") {
+		t.Fatalf("expected Chinese profile fallback converted to Simplified, got %q", profTradDetail.Biography)
+	}
+	profJaDetail, err := f.store.ArtistDetail(f.ctx, profileJaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profJaDetail.Biography != jaProfileBio {
+		t.Fatalf("expected Japanese profile fallback untouched, got %q", profJaDetail.Biography)
+	}
+	profKanaParenDetail, err := f.store.ArtistDetail(f.ctx, profileKanaParenID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(profKanaParenDetail.Biography, "创作歌手") || strings.Contains(profKanaParenDetail.Biography, "創作") {
+		t.Fatalf("expected Chinese Last.fm profile with parenthetical kana converted, got %q", profKanaParenDetail.Biography)
+	}
+	profEnHanDetail, err := f.store.ArtistDetail(f.ctx, profileEnHanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profEnHanDetail.Biography != enHanBio {
+		t.Fatalf("expected English profile with Han name untouched, got %q", profEnHanDetail.Biography)
+	}
+	profNonLastFMDetail, err := f.store.ArtistDetail(f.ctx, profileNonLastFMID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profNonLastFMDetail.Biography != nonLastFMTrad {
+		t.Fatalf("expected non-Last.fm profile fallback untouched, got %q", profNonLastFMDetail.Biography)
+	}
+
+	// 4. TargetLanguage = zh-Hant: native zh must NOT be converted to Simplified.
+	if err := f.store.SaveBiographySettings(f.ctx, BiographySettings{
+		PreferredLanguages: "zh,ja,en",
+		SourcePriority:     "wikipedia,lastfm",
+		WikipediaEnabled:   true,
+		EnglishFallback:    true,
+		CacheDays:          30,
+		TargetLanguage:     "zh-Hant",
+		AITranslateEnabled: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hantDetail, err := f.store.ArtistDetail(f.ctx, minamiID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hantDetail.Biography != tradWiki {
+		t.Fatalf("expected zh-Hant target to preserve Traditional biography, got %q", hantDetail.Biography)
 	}
 }

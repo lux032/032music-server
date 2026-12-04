@@ -847,11 +847,23 @@ func (s *Store) ArtistDetail(ctx context.Context, id int64) (ArtistDetail, error
 	profiles.Close()
 	d.Candidates, _ = s.ArtistCandidates(ctx, id)
 	d.Biographies, _ = s.ArtistBiographies(ctx, id)
+	var bioSettings BiographySettings
+	var hasBioSettings bool
+	if !hasLocalBiography {
+		if settings, settingErr := s.BiographySettings(ctx); settingErr == nil {
+			bioSettings = settings
+			hasBioSettings = true
+		}
+	}
+	wantSimplifiedDisplay := hasBioSettings && normalizeTargetLanguage(bioSettings.TargetLanguage) == "zh-Hans"
 	if hasLocalBiography {
 		d.BiographySource = "local"
-	} else if settings, settingErr := s.BiographySettings(ctx); settingErr == nil {
-		if selected, ok := selectBiography(d.Biographies, preferredSource, preferredLanguage, settings); ok {
+	} else if hasBioSettings {
+		if selected, ok := selectBiography(d.Biographies, preferredSource, preferredLanguage, bioSettings); ok {
 			d.Biography = selected.Biography
+			if wantSimplifiedDisplay && (selected.Source == "wikipedia" || selected.Source == "lastfm") && normalizeLanguage(selected.Language) == "zh" {
+				d.Biography = ToSimplifiedChinese(d.Biography)
+			}
 			d.BiographySource = selected.Source
 			d.BiographyLanguage = selected.Language
 			d.BiographyURL = selected.PageURL
@@ -867,7 +879,11 @@ func (s *Store) ArtistDetail(ctx context.Context, id int64) (ArtistDetail, error
 	if d.Biography == "" {
 		for _, p := range d.Profiles {
 			if p.Biography != "" {
-				d.Biography = p.Biography
+				bio := p.Biography
+				if wantSimplifiedDisplay && p.Source == "lastfm" && isLikelyChineseText(bio) {
+					bio = ToSimplifiedChinese(bio)
+				}
+				d.Biography = bio
 				d.BiographySource = p.Source
 				if d.BiographyFetchedAt == "" {
 					d.BiographyFetchedAt = p.FetchedAt

@@ -1490,7 +1490,11 @@ func (m *Manager) refreshArtistBiographies(ctx context.Context, artistID int64, 
 
 	// Tier 2: translate the most complete source edition into targetLanguage.
 	if aiTranslateNeeded && hasBest {
-		if shouldSkipAITranslationForTarget(nativeTarget, best, targetTag) {
+		skipAI := shouldSkipAITranslationForTarget(nativeTarget, best, targetTag)
+		if skipAI && isSimplifiedChineseTarget(targetTag) && hasTraditionalWikipediaZH(candidates) {
+			skipAI = false
+		}
+		if skipAI {
 			resolved = true
 		} else {
 			// If the best Wikipedia lead is unusually short, try a bounded full-article excerpt.

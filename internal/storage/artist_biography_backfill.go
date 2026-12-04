@@ -382,25 +382,41 @@ func (s *Store) ArtistBiographyBackfillCandidatesForModeAndScope(ctx context.Con
 	if err != nil {
 		return nil, err
 	}
+	type sourceLangKey struct{ source, lang string }
 	var filtered []ArtistBiographyBackfillCandidate
 	for _, cand := range raw {
 		bios := biosByArtist[cand.ID]
+		seen := make(map[sourceLangKey]bool, len(bios))
 		var bestScore, nativeScore float64
-		var bestSource, bestLang, nativeSource string
+		var bestSource, bestLang, nativeSource, nativeText string
+		hasTradWikiZH := false
 		for _, b := range bios {
+			key := sourceLangKey{source: b.Source, lang: b.Language}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			sc := storageBiographyInfoScore(b.Source, b.Biography)
 			if sc <= 0 {
 				continue
 			}
+			if b.Source == "wikipedia" && b.Language == "zh" && HasTraditionalChineseBody(b.Biography) {
+				hasTradWikiZH = true
+			}
 			if b.Language == targetShort && sc > nativeScore {
 				nativeScore = sc
 				nativeSource = b.Source
+				nativeText = b.Biography
 			}
 			if sc > bestScore {
 				bestScore = sc
 				bestSource = b.Source
 				bestLang = b.Language
 			}
+		}
+		if targetTag == "zh-Hans" && targetShort == "zh" && (hasTradWikiZH || HasTraditionalChineseBody(nativeText)) {
+			filtered = append(filtered, cand)
+			continue
 		}
 		if nativeScore > 0 && bestScore > 0 && ((bestLang == targetShort && bestSource == nativeSource) || (nativeScore >= 300.0 && nativeScore >= bestScore*0.70)) {
 			continue
