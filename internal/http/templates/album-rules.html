@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   {{template "head" .}}
-  <title>专辑规则 · 032</title>
+  <title>曲库规则 · 032</title>
 </head>
 <body class="roon-shell" data-nav="{{.Nav}}">
   {{template "sidebar" .}}
@@ -10,8 +10,8 @@
   <main id="app-main" class="admin-wrap browser-main feature-main missing-main">
     <header class="admin-header browser-header">
       <div>
-        <h1>专辑屏蔽与合并规则</h1>
-        <p class="result-count">共 {{.Total}} 条规则（屏蔽 {{len .DeleteRules}} · 合并 {{len .MergeRules}}）。删除或合并专辑后会记住对应路径键，避免重扫还原；可在此随时查看并解除。</p>
+        <h1>曲库屏蔽与合并规则</h1>
+        <p class="result-count">共 {{.Total}} 条规则（专辑屏蔽 {{len .DeleteRules}} · 单曲屏蔽 {{len .TrackDeleteRules}} · 合并 {{len .MergeRules}}）。删除专辑、移除单曲或合并专辑后会记住对应规则，避免重扫还原；可在此随时查看并解除。</p>
       </div>
     </header>
     {{if .Notice}}<div class="toast" role="status">{{.Notice}}</div>{{end}}
@@ -69,6 +69,62 @@
       </div>
       {{else}}
       <div class="zero-state"><strong>没有屏蔽规则</strong><span>当前没有任何被删除屏蔽的专辑路径。</span></div>
+      {{end}}
+    </section>
+
+    <section class="card feature-card rules-section" aria-label="已屏蔽单曲规则">
+      <div class="card-head">
+        <div>
+          <p class="card-kicker kicker">单曲屏蔽规则</p>
+          <h2>已屏蔽入库的单曲（{{len .TrackDeleteRules}}）</h2>
+          <p class="result-count">从专辑中单独移除的歌曲不会删除磁盘源文件，而是按文件相对路径屏蔽重扫。磁盘文件移走后正常扫描会自动清理过期规则；若想恢复入库，点击解除并增量扫描即可（若所属专辑同时存在上方的「已屏蔽入库的专辑」规则，需一并解除专辑规则后才能重新入库）。</p>
+        </div>
+      </div>
+
+      {{if .TrackDeleteRules}}
+      <form id="batch-track-delete-rules-form" method="post" action="/admin/library/rules/tracks/delete">
+        <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
+      </form>
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">选择</th>
+              <th scope="col">歌曲 / 相对路径</th>
+              <th scope="col">原所属专辑</th>
+              <th scope="col">创建时间</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .TrackDeleteRules}}
+            <tr>
+              <td><input type="checkbox" form="batch-track-delete-rules-form" name="trackRule" value="{{.Value}}" aria-label="选择单曲屏蔽规则 {{.RelativePath}}"></td>
+              <td class="missing-copy">
+                <strong>{{if .TrackTitle}}{{.TrackTitle}}{{else}}（未命名歌曲）{{end}}</strong>
+                <code>{{.RelativePath}}</code>
+              </td>
+              <td class="rules-track-album">{{if .AlbumTitle}}{{.AlbumTitle}}{{else}}<span class="muted">（未知专辑）</span>{{end}}</td>
+              <td>{{formatAdminTime .CreatedAt}}</td>
+              <td class="rules-row-actions">
+                <form method="post" action="/admin/library/rules/tracks/delete">
+                  <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                  <input type="hidden" name="trackRule" value="{{.Value}}">
+                  <button type="submit" name="rescan" value="1" class="secondary-button">解除并扫描</button>
+                  <button type="submit" class="link-button">仅解除</button>
+                </form>
+              </td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      <div class="rules-batch-actions">
+        <button type="submit" form="batch-track-delete-rules-form" name="rescan" value="1">解除勾选并立即增量扫描</button>
+        <button type="submit" form="batch-track-delete-rules-form" class="secondary-button">仅解除勾选</button>
+      </div>
+      {{else}}
+      <div class="zero-state"><strong>没有单曲屏蔽规则</strong><span>当前没有任何从专辑中单独移除的单曲路径。</span></div>
       {{end}}
     </section>
 

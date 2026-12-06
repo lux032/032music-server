@@ -227,6 +227,18 @@
                 <button>保存</button>
               </div>
             </form>
+            <div class="drawer-danger-zone">
+              <div class="drawer-danger-copy">
+                <strong>从曲库移除歌曲</strong>
+                <small>仅从曲库移除并屏蔽重扫，磁盘源文件不会被删除；可随时在「曲库规则」中解除恢复。</small>
+              </div>
+              <form method="post" action="/admin/tracks/delete" data-track-delete-confirm data-track-title="{{.Title}}">
+                <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                <input type="hidden" name="track" value="{{.ID}}">
+                <input type="hidden" name="returnTo" value="{{$.ReturnTo}}">
+                <button type="submit" class="danger-button" disabled data-requires-confirm>从曲库移除</button>
+              </form>
+            </div>
           </div>
         </details>
       </article>

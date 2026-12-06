@@ -101,7 +101,7 @@
           <button type="button" id="scan-errors-trigger" class="diag-link-btn" data-diag-key="{{.ScanDiagKey}}"{{if not (and (ne .Scan.Status "running") (gt $scanFailCount 0) .Scan.DetailAvailable .ScanDiagKey)}} hidden{{end}}>{{$scanFailCount}} 个文件读取失败 · 查看</button>
           <span id="scan-errors-legacy" class="legacy-no-detail"{{if not (and (ne .Scan.Status "running") (gt $scanFailCount 0) (not .Scan.DetailAvailable))}} hidden{{end}}>失败 {{$scanFailCount}}（未记录文件明细）</span>
         </div>
-        <p id="scan-rule-skipped" class="scan-rule-notice"{{if eq .Scan.RuleSkippedFiles 0}} hidden{{end}}>其中 <strong id="scan-rule-skipped-count">{{.Scan.RuleSkippedFiles}}</strong> 个文件被已删除专辑规则跳过 · <a href="/admin/library/rules">查看或恢复规则 →</a></p>
+        <p id="scan-rule-skipped" class="scan-rule-notice"{{if eq .Scan.RuleSkippedFiles 0}} hidden{{end}}>其中 <strong id="scan-rule-skipped-count">{{.Scan.RuleSkippedFiles}}</strong> 个文件被删除屏蔽规则跳过 · <a href="/admin/library/rules">查看或恢复规则 →</a></p>
 
         {{if .RecentScanJobs}}
         <details class="scan-history-details">
@@ -173,7 +173,7 @@
         </div>
 
         <div class="library-missing library-rules" id="library-rules">
-          <span><strong>专辑屏蔽与合并规则</strong> <small>屏蔽 {{.AlbumRules.DeleteCount}} · 合并 {{.AlbumRules.MergeCount}}</small></span>
+          <span><strong>曲库屏蔽与合并规则</strong> <small>专辑屏蔽 {{.AlbumRules.DeleteCount}} · 单曲屏蔽 {{.AlbumRules.TrackDeleteCount}} · 合并 {{.AlbumRules.MergeCount}}</small></span>
           <a href="/admin/library/rules">{{if .AlbumRules.Total}}共 {{.AlbumRules.Total}} 条规则，查看与管理 →{{else}}暂无规则 · 管理页 →{{end}}</a>
         </div>
 

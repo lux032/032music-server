@@ -126,6 +126,9 @@ func (m *Manager) SetOnComplete(callback func()) { m.mu.Lock(); m.onComplete = c
 // jobs that read audio files (e.g. acoustic analysis) yield while it is true.
 func (m *Manager) Running() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.running }
 
+// LibraryID returns the library ID serviced by this scanner manager.
+func (m *Manager) LibraryID() int64 { return m.library.ID }
+
 // SetMetadataReader overrides the per-file metadata reader. Intended for tests
 // in other packages that need to hold a scan in the running state
 // deterministically; must be called before Start.
@@ -271,6 +274,13 @@ func newScanArtworkCache() *scanArtworkCache {
 }
 
 func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyCreators bool) bool {
+	// Capture the pre-discovery snapshot of track delete rules before walking
+	// disk so post-scan pruning never drops rules created or replaced mid-scan.
+	preScanTrackRules, err := m.store.LoadTrackDeleteRuleSnapshot(ctx, m.library.ID)
+	if err != nil {
+		m.fail(ctx, jobID, err)
+		return false
+	}
 	discovered, err := m.discover()
 	if err != nil {
 		m.fail(ctx, jobID, err)
@@ -300,6 +310,11 @@ func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyC
 		m.fail(ctx, jobID, err)
 		return false
 	}
+	blockedTrackPaths, err := m.store.LoadTrackDeleteRulePaths(ctx, m.library.ID)
+	if err != nil {
+		m.fail(ctx, jobID, err)
+		return false
+	}
 
 	var processed, skipped, ruleSkipped, failed int64
 	lastFlush := time.Now()
@@ -314,6 +329,11 @@ func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyC
 	}
 
 	seenRel := make(map[string]struct{}, len(discovered.files))
+	var seenRulePaths map[string]struct{}
+	if len(preScanTrackRules) > 0 {
+		seenRulePaths = make(map[string]struct{}, len(preScanTrackRules))
+	}
+	var reconcileBlockedPaths []string
 	toImport := make([]discoveredFile, 0)
 	lrcUpdates := make([]storage.ExternalLRCUpdate, 0)
 	cancelled := false
@@ -323,11 +343,30 @@ func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyC
 			cancelled = true
 			break
 		}
+		if len(preScanTrackRules) > 0 && df.rel != "" {
+			if _, isRule := preScanTrackRules[df.rel]; isRule {
+				seenRulePaths[df.rel] = struct{}{}
+			}
+		}
 		if df.statErr != nil {
 			failed++
 			if df.rel != "" {
 				m.recordError(ctx, jobID, df.rel, "stat_failed", df.statErr)
 			}
+			flushProgress(df.rel)
+			continue
+		}
+		if _, blocked := blockedTrackPaths[df.rel]; blocked {
+			// If a rollback/re-upgrade left an audio_files row alongside an
+			// active delete rule, keep it out of missingIDs and reconcile it
+			// after S1 passes so physically present blocked files are never
+			// misreported as missing.
+			if _, exists := snapshot[df.rel]; exists {
+				seenRel[df.rel] = struct{}{}
+				reconcileBlockedPaths = append(reconcileBlockedPaths, df.rel)
+			}
+			skipped++
+			ruleSkipped++
 			flushProgress(df.rel)
 			continue
 		}
@@ -414,6 +453,16 @@ func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyC
 		m.fail(ctx, jobID, err)
 		return false
 	}
+	var reconciledFiles int64
+	if len(reconcileBlockedPaths) > 0 {
+		reconciled, recErr := m.store.ReconcileBlockedTrackFiles(ctx, m.library.ID, reconcileBlockedPaths)
+		if recErr != nil {
+			m.logger.Warn("reconcile blocked track files failed", "jobId", jobID, "error", recErr)
+		} else if reconciled.DeletedFiles > 0 {
+			reconciledFiles = reconciled.DeletedFiles
+			m.logger.Info("reconciled blocked track files", "jobId", jobID, "files", reconciled.DeletedFiles, "tracks", reconciled.DeletedTracks)
+		}
+	}
 	if len(discovered.files) > 0 {
 		discoveredAlbumDirs := make(map[string]struct{}, len(discovered.files))
 		for _, df := range discovered.files {
@@ -425,6 +474,13 @@ func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyC
 			m.logger.Warn("prune stale album delete rules failed", "jobId", jobID, "error", pruneErr)
 		} else if len(pruned) > 0 {
 			m.logger.Info("pruned stale album delete rules", "jobId", jobID, "count", len(pruned))
+		}
+		if len(preScanTrackRules) > 0 {
+			if prunedTracks, pruneErr := m.store.PruneStaleTrackDeleteRulesSnapshot(ctx, m.library.ID, preScanTrackRules, seenRulePaths, discovered.unreadableDirs); pruneErr != nil {
+				m.logger.Warn("prune stale track delete rules failed", "jobId", jobID, "error", pruneErr)
+			} else if len(prunedTracks) > 0 {
+				m.logger.Info("pruned stale track delete rules", "jobId", jobID, "count", len(prunedTracks))
+			}
 		}
 	}
 	// 只有通过上面的 S1 保护（未取消、未疑似掉盘）后才会走到这里，因此
@@ -439,7 +495,7 @@ func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyC
 			m.logger.Info("purged missing files", "jobId", jobID, "files", purged.Files, "tracks", purged.Tracks, "albums", purged.Albums, "artists", purged.Artists)
 		}
 	}
-	if processed > 0 || missing > 0 || purgedFiles > 0 {
+	if processed > 0 || missing > 0 || purgedFiles > 0 || reconciledFiles > 0 {
 		if err = m.store.CleanupOrphans(ctx); err != nil {
 			m.fail(ctx, jobID, err)
 			return false

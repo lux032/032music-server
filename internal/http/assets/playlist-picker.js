@@ -74,7 +74,9 @@ function enhance() {
       const cell = row.querySelector('.track-row-actions, .track-actions') || [...row.children].find(child => child.querySelector('strong'));
       if (cell) { cell.classList.add('playlist-action-cell'); cell.append(button); }
     }
-  }); updateSelection();
+  });
+  document.querySelectorAll('[data-requires-confirm]').forEach(btn => { btn.disabled = false; });
+  updateSelection();
 }
 async function refreshPlaylist(root, signal = pageController.signal, active = document.activeElement) {
   const track = active?.closest?.("[data-track-id]")?.dataset.trackId;
@@ -174,8 +176,50 @@ function setupSidebarPlaylists() {
   refresh();
 }
 
+function confirmTrackDelete(count, title) {
+  if (count === 1 && title) {
+    return window.confirm(`从曲库移除歌曲《${title}》？\n磁盘上的音乐文件不会被删除，系统会记录单曲屏蔽规则以避免重扫重新导入；若后续想恢复，可随时在「曲库规则」中查看或解除。`);
+  }
+  return window.confirm(`从曲库移除选中的 ${count} 首歌曲？\n磁盘上的音乐文件不会被删除，系统会记录单曲屏蔽规则以避免重扫重新导入；若专辑曲目全部移除，空专辑也会自动清理。后续可随时在「曲库规则」中查看或解除。`);
+}
+function submitBulkTrackDelete() {
+  const form = document.querySelector('[data-track-bulk-delete-form]');
+  if (!form || form.classList.contains('is-pending')) return;
+  const ids = selectedIDs();
+  if (!ids.length) { showToast('请先选择歌曲'); return; }
+  const singleTitle = ids.length === 1 ? rows().find(row => Number(row.dataset.trackId) === ids[0])?.dataset.trackTitle || '' : '';
+  if (!confirmTrackDelete(ids.length, singleTitle)) return;
+  form.querySelectorAll('input[name="track"]').forEach(input => input.remove());
+  for (const id of ids) {
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = 'track';
+    input.value = String(id);
+    form.appendChild(input);
+  }
+  form.requestSubmit();
+}
+
 export function setupPlaylists() {
   setupSidebarPlaylists();
+  // Register the capture-phase confirmation guard before enhance() unlocks
+  // [data-requires-confirm] controls so no track can be deleted unconfirmed.
+  document.addEventListener('submit', e => {
+    const form = e.target; if (!(form instanceof HTMLFormElement)) return;
+    if (form.hasAttribute('data-track-delete-confirm')) {
+      const menu = form.closest('details.queue-menu');
+      if (menu) menu.open = false;
+      if (!confirmTrackDelete(1, form.dataset.trackTitle || '')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        menu?.querySelector('summary')?.focus();
+        return;
+      }
+      return;
+    }
+    if (form.hasAttribute('data-playlist-artwork')) { e.preventDefault(); artwork(playlistRoot(), form, false); }
+    if (form.querySelector('[data-playlist-move],[data-playlist-remove]')) e.preventDefault();
+  }, true);
   enhance();
   document.addEventListener('032:pjax-before-swap', () => { pageController.abort(); pageController = new AbortController(); closePicker(); clearUndo(); if (previewURL) URL.revokeObjectURL(previewURL); dragging = null; });
   document.addEventListener('032:pjax-applied', enhance);
@@ -184,6 +228,7 @@ export function setupPlaylists() {
     if (button.hasAttribute('data-playlist-track')) { e.preventDefault(); openPlaylistPicker({ trackIds: [Number(button.dataset.playlistTrack)] }); }
     if (button.hasAttribute('data-playlist-album')) { e.preventDefault(); openPlaylistPicker({ albumId: Number(button.dataset.playlistAlbum) }); }
     if (button.hasAttribute('data-playlist-selected')) { e.preventDefault(); const ids = selectedIDs(); if (ids.length) openPlaylistPicker({ trackIds: ids }); else showToast('请先选择歌曲'); }
+    if (button.hasAttribute('data-track-delete-selected')) { e.preventDefault(); submitBulkTrackDelete(); }
     if (button.hasAttribute('data-select-tracks')) { const boxes = [...document.querySelectorAll('.playlist-select')], all = boxes.every(c => c.checked); boxes.forEach(c => { c.checked = !all; }); updateSelection(); }
     const root = playlistRoot(); if (!root) return;
     if (button.hasAttribute('data-playlist-edit')) { const editor = root.querySelector('[data-playlist-editor]'); editor.open = true; editor.scrollIntoView({ block: 'nearest' }); editor.querySelector('input').focus(); }
@@ -192,11 +237,6 @@ export function setupPlaylists() {
     if (button.hasAttribute('data-playlist-move')) { e.preventDefault(); moveTrack(root, button.closest('[data-track-id]'), button.value === 'up' ? -1 : 1); }
     if (button.hasAttribute('data-playlist-artwork-reset')) { e.preventDefault(); artwork(root, button.closest('form'), true); }
   });
-  document.addEventListener('submit', e => {
-    const form = e.target; if (!(form instanceof HTMLFormElement)) return;
-    if (form.hasAttribute('data-playlist-artwork')) { e.preventDefault(); artwork(playlistRoot(), form, false); }
-    if (form.querySelector('[data-playlist-move],[data-playlist-remove]')) e.preventDefault();
-  }, true);
   document.addEventListener('change', e => {
     if (!(e.target instanceof Element)) return;
     if (e.target.matches('.playlist-select')) updateSelection();

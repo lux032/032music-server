@@ -3285,6 +3285,19 @@ h1 { font-weight: 800; letter-spacing: -0.025em; }
 .playlist-save-queue:hover { border: 0; background: var(--fill-hover); }
 .playlist-selection button { min-height: 30px; border: 0; padding: 0 12px; color: var(--text); background: var(--fill); font-size: var(--fs-xs); }
 .playlist-selection button:hover { border: 0; background: var(--fill-hover); }
+.playlist-selection .track-delete-selected { color: var(--danger); background: var(--danger-soft); }
+.playlist-selection .track-delete-selected:hover { color: var(--text-on-danger); background: var(--danger); }
+.album-menu-items .menu-danger-item { color: var(--danger); }
+.album-menu-items .menu-danger-item:hover { background: var(--danger-soft); color: var(--danger); }
+.drawer-danger-zone { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); padding: 14px 24px; background: var(--bg-soft); }
+.drawer-danger-copy { display: grid; gap: 3px; min-width: 0; flex: 1 1 200px; }
+.drawer-danger-copy strong { font-size: var(--fs-sm); color: var(--danger); }
+.drawer-danger-copy small { font-size: var(--fs-xs); color: var(--muted); line-height: 1.45; }
+.drawer-danger-zone form { margin: 0; flex: none; }
+.drawer-danger-zone .danger-button { min-height: 34px; padding: 0.35rem 0.85rem; font-size: var(--fs-xs); }
+@media (max-width: 640px) {
+  .drawer-danger-zone { padding: 14px 18px; }
+}
 .playlist-selection [data-selected-count] { color: var(--muted); font-size: var(--fs-xs); }
 
 /* Page headers: title and count on one baseline, tools to the right. */
@@ -3549,6 +3562,10 @@ div.artist-avatar { color: var(--text-secondary); font-size: 1.1rem; font-weight
 .scan-rule-notice strong { color: var(--text); }
 .scan-rule-notice a { color: var(--accent); font-weight: 600; }
 .rules-section { display: grid; gap: 14px; margin-bottom: 24px; }
+.rules-section .rules-track-album { max-width: 280px; overflow-wrap: anywhere; }
+@container app-main (min-width: 1500px) {
+  .rules-section .missing-copy { max-width: 780px; }
+}
 .rules-row-actions form { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
 .rules-row-actions .link-button { min-height: 0; padding: 0; border: 0; color: var(--accent); background: none; font-size: var(--fs-xs); font-weight: 600; cursor: pointer; white-space: nowrap; }
 .rules-row-actions .link-button:hover { text-decoration: underline; background: none; }

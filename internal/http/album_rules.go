@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,12 +16,13 @@ import (
 const albumRulesPath = "/admin/library/rules"
 
 type albumRulesSummary struct {
-	DeleteCount int64
-	MergeCount  int64
+	DeleteCount      int64
+	TrackDeleteCount int64
+	MergeCount       int64
 }
 
 func (s albumRulesSummary) Total() int64 {
-	return s.DeleteCount + s.MergeCount
+	return s.DeleteCount + s.TrackDeleteCount + s.MergeCount
 }
 
 type albumRuleRow struct {
@@ -33,12 +35,21 @@ type albumRuleRow struct {
 	CreatedAt        string
 }
 
+type trackDeleteRuleRow struct {
+	Value        string
+	TrackTitle   string
+	AlbumTitle   string
+	RelativePath string
+	CreatedAt    string
+}
+
 type albumRulesPageData struct {
 	Chrome
-	Notice      string
-	DeleteRules []albumRuleRow
-	MergeRules  []albumRuleRow
-	Total       int
+	Notice           string
+	DeleteRules      []albumRuleRow
+	TrackDeleteRules []trackDeleteRuleRow
+	MergeRules       []albumRuleRow
+	Total            int
 }
 
 func (a *App) albumRulesSummary(ctx context.Context) albumRulesSummary {
@@ -47,7 +58,12 @@ func (a *App) albumRulesSummary(ctx context.Context) albumRulesSummary {
 		a.logger.Warn("count album key rules", "error", err)
 		return albumRulesSummary{}
 	}
-	return albumRulesSummary{DeleteCount: delCount, MergeCount: mergeCount}
+	trackDelCount, err := a.store.CountTrackDeleteRules(ctx)
+	if err != nil {
+		a.logger.Warn("count track delete rules", "error", err)
+		return albumRulesSummary{DeleteCount: delCount, MergeCount: mergeCount}
+	}
+	return albumRulesSummary{DeleteCount: delCount, TrackDeleteCount: trackDelCount, MergeCount: mergeCount}
 }
 
 func (a *App) handleAlbumRulesPage(w http.ResponseWriter, r *http.Request) {
@@ -57,10 +73,15 @@ func (a *App) handleAlbumRulesPage(w http.ResponseWriter, r *http.Request) {
 		a.renderAdminFeatureError(w, "rules", err)
 		return
 	}
+	trackRules, err := a.store.ListTrackDeleteRules(r.Context())
+	if err != nil {
+		a.renderAdminFeatureError(w, "rules", err)
+		return
+	}
 	data := albumRulesPageData{
 		Chrome: a.chromeFor(r.Context(), session, "rules"),
 		Notice: r.URL.Query().Get("notice"),
-		Total:  len(rules),
+		Total:  len(rules) + len(trackRules),
 	}
 	for _, rule := range rules {
 		row := albumRuleRow{
@@ -77,6 +98,15 @@ func (a *App) handleAlbumRulesPage(w http.ResponseWriter, r *http.Request) {
 		} else {
 			data.MergeRules = append(data.MergeRules, row)
 		}
+	}
+	for _, tr := range trackRules {
+		data.TrackDeleteRules = append(data.TrackDeleteRules, trackDeleteRuleRow{
+			Value:        encodeTrackDeleteRuleValue(tr.LibraryID, tr.RelativePath),
+			TrackTitle:   tr.TrackTitle,
+			AlbumTitle:   tr.AlbumTitle,
+			RelativePath: tr.RelativePath,
+			CreatedAt:    tr.CreatedAt,
+		})
 	}
 	a.render(w, http.StatusOK, "album-rules.html", data)
 }
@@ -135,4 +165,79 @@ func (a *App) handleDeleteAlbumRules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	redirectWithNotice(w, r, albumRulesPath, fmt.Sprintf("已解除 %d 条规则，下次扫描将按磁盘文件正常入库/归组", deleted))
+}
+
+func encodeTrackDeleteRuleValue(libraryID int64, relativePath string) string {
+	return strconv.FormatInt(libraryID, 10) + ":" + base64.RawURLEncoding.EncodeToString([]byte(relativePath))
+}
+
+func parseTrackDeleteRuleKeys(values []string) []storage.TrackDeleteRuleKey {
+	keys := make([]storage.TrackDeleteRuleKey, 0, len(values))
+	for _, raw := range values {
+		libText, encodedPath, ok := strings.Cut(raw, ":")
+		if !ok || encodedPath == "" {
+			continue
+		}
+		libID, err := strconv.ParseInt(libText, 10, 64)
+		if err != nil || libID <= 0 {
+			continue
+		}
+		decoded, err := base64.RawURLEncoding.DecodeString(encodedPath)
+		if err != nil || len(decoded) == 0 {
+			continue
+		}
+		keys = append(keys, storage.TrackDeleteRuleKey{LibraryID: libID, RelativePath: string(decoded)})
+	}
+	return keys
+}
+
+func (a *App) handleDeleteTrackRules(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form", http.StatusBadRequest)
+		return
+	}
+	if !a.validCSRF(r) {
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		return
+	}
+	keys := parseTrackDeleteRuleKeys(r.PostForm["trackRule"])
+	if len(keys) == 0 {
+		redirectWithNotice(w, r, albumRulesPath, "请先选择要解除的单曲屏蔽规则")
+		return
+	}
+	deleted, deletedByLib, err := a.store.DeleteTrackDeleteRulesDetailed(r.Context(), keys)
+	if err != nil {
+		a.logger.Error("delete track delete rules", "error", err)
+		http.Error(w, "delete track rules failed", http.StatusInternalServerError)
+		return
+	}
+	if deleted == 0 {
+		redirectWithNotice(w, r, albumRulesPath, "没有可解除的单曲屏蔽规则（可能已被清理）")
+		return
+	}
+	if r.PostForm.Get("rescan") == "1" && a.scanner != nil {
+		activeLibID := a.scanner.LibraryID()
+		activeDeleted := deletedByLib[activeLibID]
+		if activeDeleted == 0 {
+			redirectWithNotice(w, r, albumRulesPath, fmt.Sprintf("已解除 %d 条单曲屏蔽规则（所选规则不属于当前活动扫描曲库，未触发扫描）", deleted))
+			return
+		}
+		hasOtherLibs := len(deletedByLib) > 1
+		if _, scanErr := a.scanner.Start(r.Context(), "incremental"); scanErr == nil {
+			if hasOtherLibs {
+				redirectWithNotice(w, r, albumRulesPath, fmt.Sprintf("已解除 %d 条单曲屏蔽规则，已为当前曲库启动增量扫描（其余曲库需在对应曲库扫描恢复）", deleted))
+				return
+			}
+			redirectWithNotice(w, r, albumRulesPath, fmt.Sprintf("已解除 %d 条单曲屏蔽规则，并已启动增量扫描", deleted))
+			return
+		} else if errors.Is(scanErr, scanner.ErrScanRunning) {
+			redirectWithNotice(w, r, albumRulesPath, fmt.Sprintf("已解除 %d 条单曲屏蔽规则（当前已有扫描在运行，请稍后重扫）", deleted))
+			return
+		} else {
+			a.logger.Warn("start incremental scan after deleting track rules", "error", scanErr)
+			redirectWithNotice(w, r, albumRulesPath, fmt.Sprintf("已解除 %d 条单曲屏蔽规则，但启动增量扫描失败", deleted))
+			return
+		}
+	}
+	redirectWithNotice(w, r, albumRulesPath, fmt.Sprintf("已解除 %d 条单曲屏蔽规则，下次扫描将按磁盘文件正常入库", deleted))
 }

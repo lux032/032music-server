@@ -734,6 +734,15 @@ func (s *Store) ImportTrackBatchDetailed(ctx context.Context, inputs []ImportInp
 }
 
 func importTrackTx(ctx context.Context, tx *sql.Tx, input ImportInput, batchArtists, trackArtists map[string]int64, trackAlbums map[int64]struct{}) (bool, error) {
+	// File-level single-track delete rules take effect even when callers invoke
+	// ImportTrack directly or concurrently with a track deletion.
+	trackBlocked, err := hasTrackDeleteRule(ctx, tx, input.LibraryID, input.RelativePath)
+	if err != nil {
+		return false, fmt.Errorf("track delete rule: %w", err)
+	}
+	if trackBlocked {
+		return true, nil
+	}
 	input.Metadata.Artists = metadata.ArtistNames(input.Metadata.Raw, input.Metadata.Artists)
 	input.Metadata.AlbumArtists = metadata.AlbumArtistNames(input.Metadata.Raw, input.Metadata.AlbumArtists)
 	m := input.Metadata

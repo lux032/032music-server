@@ -272,6 +272,7 @@ func TestDashboardAndAdminStatusShowRuleSkippedAndRulesLink(t *testing.T) {
 	}{
 		{"Del/01.flac", "DelAlbum"},
 		{"Main/01.flac", "MainAlbum"},
+		{"Main/02.flac", "MainAlbum"},
 		{"Sub/01.flac", "SubAlbum"},
 	} {
 		if err := store.ImportTrack(ctx, storage.ImportInput{
@@ -305,6 +306,13 @@ func TestDashboardAndAdminStatusShowRuleSkippedAndRulesLink(t *testing.T) {
 	if _, err := store.MergeAlbums(ctx, ids["MainAlbum"], []int64{ids["SubAlbum"]}); err != nil {
 		t.Fatal(err)
 	}
+	mainTracks, err := store.ListTracks(ctx, storage.Filters{AlbumID: ids["MainAlbum"], Limit: 20})
+	if err != nil || len(mainTracks) < 2 {
+		t.Fatalf("MainAlbum tracks = %d, err = %v", len(mainTracks), err)
+	}
+	if _, err := store.DeleteTracks(ctx, []int64{mainTracks[0].ID}); err != nil {
+		t.Fatal(err)
+	}
 
 	// 构造一条包含 ruleSkippedFiles = 6 的扫描记录。
 	jobID, err := store.CreateScanJob(ctx, library.ID, "incremental")
@@ -331,8 +339,8 @@ func TestDashboardAndAdminStatusShowRuleSkippedAndRulesLink(t *testing.T) {
 		`<strong id="scan-rule-skipped-count">6</strong>`,
 		`href="/admin/library/rules"`,
 		`id="library-rules"`,
-		`屏蔽 1 · 合并 1`,
-		`共 2 条规则`,
+		`专辑屏蔽 1 · 单曲屏蔽 1 · 合并 1`,
+		`共 3 条规则`,
 		`data-nav="rules"`,
 	} {
 		if !strings.Contains(dashBody, want) {

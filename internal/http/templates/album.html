@@ -93,7 +93,11 @@
     <div class="detail-columns album-columns">
       <section class="album-content">
         <div class="section-head"><h2>曲目列表</h2><span class="section-rule" aria-hidden="true"></span><span data-track-total>{{.AlbumDetail.TrackCount}} 首</span></div>
-        <div class="playlist-selection"><button type="button" data-select-tracks>全选歌曲</button><button type="button" data-playlist-selected>所选加入歌单</button><span data-selected-count role="status">0 首已选</span></div>
+        <div class="playlist-selection"><button type="button" data-select-tracks>全选歌曲</button><button type="button" data-playlist-selected>所选加入歌单</button><button type="button" class="track-delete-selected" data-track-delete-selected>从曲库移除所选</button><span data-selected-count role="status">0 首已选</span></div>
+        <form hidden data-track-bulk-delete-form method="post" action="/admin/tracks/delete">
+          <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
+          <input type="hidden" name="returnTo" value="/admin/albums/{{.AlbumDetail.ID}}">
+        </form>
         <div class="detail-tracks has-tieup-col album-track-table" data-track-list data-track-select>
           <div class="track-table-head" aria-hidden="true"><span>#</span><span>标题 · 幕后署名</span><span>关联作品</span><span>歌手</span><span>音质</span><span>时长</span><span>操作</span></div>
           {{$disc := -1}}{{$multiDisc := gt .AlbumDetail.DiscCount 1}}
@@ -145,10 +149,16 @@
               <a href="/admin/tracks/{{.ID}}/artists" class="icon-action" title="修正演唱者" aria-label="修正演唱者：{{.Title}}"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-edit"></use></svg></a>
               <a href="/admin/tracks/{{.ID}}/tags" class="icon-action" title="AI 标签" aria-label="AI 标签：{{.Title}}"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-ai"></use></svg></a>
               <details class="queue-menu track-queue-menu">
-                <summary class="icon-action" title="加入队列：{{.Title}}" aria-label="加入队列：{{.Title}}"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-dots"></use></svg></summary>
+                <summary class="icon-action" title="更多操作：{{.Title}}" aria-label="更多操作：{{.Title}}"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-dots"></use></svg></summary>
                 <div class="album-menu-items">
                   <button type="button" class="queue-next-btn">下一首播放</button>
                   <button type="button" class="queue-append-btn">添加到队列末尾</button>
+                  <form method="post" action="/admin/tracks/delete" data-track-delete-confirm data-track-title="{{.Title}}">
+                    <input type="hidden" name="csrfToken" value="{{$.CSRFToken}}">
+                    <input type="hidden" name="track" value="{{.ID}}">
+                    <input type="hidden" name="returnTo" value="/admin/albums/{{$.AlbumDetail.ID}}">
+                    <button type="submit" class="menu-danger-item" disabled data-requires-confirm>从曲库移除</button>
+                  </form>
                 </div>
               </details>
               <form class="inline-favorite" method="post" action="/admin/favorites/tracks/{{.ID}}" data-favorite-toggle data-favorite-name="{{.Title}}" data-favorite-class="selected">
