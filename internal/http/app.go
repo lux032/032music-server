@@ -907,6 +907,8 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("POST /admin/matches/images/search-queue/dismiss", a.requireAdminJSON(http.HandlerFunc(a.handleDismissArtistImageSearchQueue)))
 	mux.Handle("POST /admin/matches/images/audit-actions/{id}/revert", a.requireAdmin(http.HandlerFunc(a.handleRevertArtistImageAuditAction)))
 	mux.Handle("POST /admin/artists/{id}/image/web-search", a.requireAdminJSON(http.HandlerFunc(a.handleSearchArtistImageCandidate)))
+	mux.Handle("GET /admin/artists/{id}/image/web-search/candidates/{token}/preview", a.requireAdmin(http.HandlerFunc(a.handleManualArtistImageCandidatePreview)))
+	mux.Handle("POST /admin/artists/{id}/image/web-search/candidates/{token}/adopt", a.requireAdmin(http.HandlerFunc(a.handleAdoptManualArtistImageCandidate)))
 	mux.Handle("GET /admin/settings/artist-images.json", a.requireAdminJSON(http.HandlerFunc(a.handleGetArtistImageSettings)))
 	mux.Handle("POST /admin/settings/artist-images", a.requireAdmin(http.HandlerFunc(a.handleSaveArtistImageSettings)))
 	mux.Handle("POST /admin/matches/biographies/backfill", a.requireAdmin(http.HandlerFunc(a.handleStartArtistBiographyBackfill)))

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -792,6 +793,21 @@ func (a *App) handleRevertArtistImageAuditAction(w http.ResponseWriter, r *http.
 	redirectWithNotice(w, r, returnTo, "已撤销该次 AI 头像变更并恢复原头像")
 }
 
+type manualArtistImageCandidateDTO struct {
+	Token         string `json:"token"`
+	PreviewURL    string `json:"previewUrl"`
+	AdoptURL      string `json:"adoptUrl"`
+	Source        string `json:"source"`
+	SourceHost    string `json:"sourceHost,omitempty"`
+	PageURL       string `json:"pageUrl,omitempty"`
+	Title         string `json:"title,omitempty"`
+	Confidence    string `json:"confidence"`
+	VLMConfidence int    `json:"vlmConfidence,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	Width         int    `json:"width"`
+	Height        int    `json:"height"`
+}
+
 func (a *App) handleSearchArtistImageCandidate(w http.ResponseWriter, r *http.Request) {
 	if !a.validCSRF(r) {
 		http.Error(w, "invalid CSRF token", http.StatusForbidden)
@@ -802,7 +818,7 @@ func (a *App) handleSearchArtistImageCandidate(w http.ResponseWriter, r *http.Re
 		return
 	}
 	artistID := parseInt64(r.PathValue("id"))
-	cand, ok, err := a.enrichment.SearchArtistImageCandidateNow(r.Context(), artistID)
+	res, err := a.enrichment.SearchArtistImageCandidatesNow(r.Context(), artistID)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "艺术家不存在或已有自定义头像", http.StatusNotFound)
 		return
@@ -812,7 +828,83 @@ func (a *App) handleSearchArtistImageCandidate(w http.ResponseWriter, r *http.Re
 		http.Error(w, "联网搜索头像失败", http.StatusInternalServerError)
 		return
 	}
-	writeArtistJSON(w, map[string]any{"found": ok, "candidate": cand})
+	dtos := make([]manualArtistImageCandidateDTO, 0, len(res.Candidates))
+	for _, c := range res.Candidates {
+		base := fmt.Sprintf("/admin/artists/%d/image/web-search/candidates/%s", artistID, url.PathEscape(c.Token))
+		dtos = append(dtos, manualArtistImageCandidateDTO{
+			Token:         c.Token,
+			PreviewURL:    base + "/preview",
+			AdoptURL:      base + "/adopt",
+			Source:        c.Source,
+			SourceHost:    c.SourceHost,
+			PageURL:       c.PageURL,
+			Title:         c.Title,
+			Confidence:    c.Confidence,
+			VLMConfidence: c.VLMConfidence,
+			Reason:        c.Reason,
+			Width:         c.Width,
+			Height:        c.Height,
+		})
+	}
+	writeArtistJSON(w, map[string]any{
+		"found":      res.Found,
+		"candidates": dtos,
+		"diagnostic": res.Diagnostic,
+	})
+}
+
+func (a *App) handleManualArtistImageCandidatePreview(w http.ResponseWriter, r *http.Request) {
+	if a.enrichment == nil {
+		http.Error(w, "任务服务不可用", http.StatusServiceUnavailable)
+		return
+	}
+	artistID := parseInt64(r.PathValue("id"))
+	token := strings.TrimSpace(r.PathValue("token"))
+	data, mimeType, err := a.enrichment.ManualArtistImageCandidatePreview(r.Context(), artistID, token)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "候选头像预览已过期或不存在", http.StatusNotFound)
+			return
+		}
+		a.logger.Error("preview manual artist image candidate", "artistId", artistID, "error", err)
+		http.Error(w, "加载候选头像预览失败", http.StatusBadGateway)
+		return
+	}
+	if mimeType == "" {
+		mimeType = http.DetectContentType(data)
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
+}
+
+func (a *App) handleAdoptManualArtistImageCandidate(w http.ResponseWriter, r *http.Request) {
+	if !a.validCSRF(r) {
+		http.Error(w, "invalid CSRF token", http.StatusForbidden)
+		return
+	}
+	if a.enrichment == nil {
+		http.Error(w, "任务服务不可用", http.StatusServiceUnavailable)
+		return
+	}
+	artistID := parseInt64(r.PathValue("id"))
+	token := strings.TrimSpace(r.PathValue("token"))
+	returnTo := safeAdminReturnTo(r.FormValue("returnTo"), fmt.Sprintf("/admin/artists/%d?view=profile", artistID))
+	if err := a.enrichment.AdoptManualArtistImageCandidate(r.Context(), artistID, token); err != nil {
+		if errors.Is(err, enrichment.ErrManualCandidateExpired) {
+			http.Error(w, enrichment.ErrManualCandidateExpired.Error(), http.StatusGone)
+			return
+		}
+		if errors.Is(err, storage.ErrArtistImageBackfillState) {
+			http.Error(w, "艺术家状态已变化或已有自定义头像，候选头像未写入", http.StatusConflict)
+			return
+		}
+		a.logger.Error("adopt manual artist image candidate", "artistId", artistID, "error", err)
+		http.Error(w, "采纳候选头像失败", http.StatusInternalServerError)
+		return
+	}
+	redirectWithNotice(w, r, returnTo, "已采纳候选头像并缓存到本地")
 }
 
 func (a *App) handleArtistImageAutoQueueStatus(w http.ResponseWriter, r *http.Request) {

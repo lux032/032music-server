@@ -181,3 +181,165 @@ func TestRouterTavilyFallbackToDeepSeek(t *testing.T) {
 		t.Fatalf("fallback search = (%+v, %v)", res, err)
 	}
 }
+
+func TestTavilySearchWithImagesFormatsFilteringAndFailover(t *testing.T) {
+	var mu sync.Mutex
+	var gotBodies []map[string]any
+	var calls int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		gotBodies = append(gotBodies, body)
+		calls++
+		callNo := calls
+		mu.Unlock()
+
+		// First key fails with 429 on SearchWithImages to test failover.
+		if callNo == 1 && r.Header.Get("Authorization") == "Bearer tvly-img-key-1" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{"url": "https://www.nijisanji.jp/talents/l/furen-e-lustario", "title": "フレン・E・ルスタリオ", "content": "にじさんじ"},
+			},
+			"images": []any{
+				map[string]any{"url": "https://cdn.example.com/furen-portrait.png", "description": "Official VTuber portrait"},
+				"https://cdn.example.com/furen-channel.jpg",
+				"https://cdn.example.com/furen-portrait.png", // duplicate
+				"ftp://bad.example.com/a.jpg",
+				"https://user:pass@secret.example.com/a.jpg",
+				"http://127.0.0.1/local.png",
+				"https://cdn.example.com/favicon.ico",
+				"https://cdn.example.com/default_avatar.png",
+			},
+		})
+	}))
+	defer srv.Close()
+
+	reg := NewRegistry()
+	reg.SetEndpointsForTest(srv.URL, srv.URL, srv.Client(), nil)
+	ws := storage.WebSearchSettings{
+		Provider:   storage.WebSearchProviderTavily,
+		TavilyKeys: []string{"tvly-img-key-1", "tvly-img-key-2"},
+	}
+	c, err := reg.Client(ws, storage.ArtistAliasSettings{}, storage.AISettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	is, ok := c.(ImageSearcher)
+	if !ok {
+		t.Fatalf("router does not implement ImageSearcher")
+	}
+
+	resp, err := is.SearchWithImages(context.Background(), "フレン・E・ルスタリオ")
+	if err != nil {
+		t.Fatalf("SearchWithImages: %v", err)
+	}
+	if len(resp.Results) != 1 {
+		t.Fatalf("results = %+v, want 1", resp.Results)
+	}
+	if len(resp.Images) != 2 {
+		t.Fatalf("images = %+v, want 2 sanitized unique images", resp.Images)
+	}
+	if resp.Images[0].URL != "https://cdn.example.com/furen-portrait.png" || resp.Images[0].Description != "Official VTuber portrait" {
+		t.Fatalf("image[0] = %+v", resp.Images[0])
+	}
+	if resp.Images[1].URL != "https://cdn.example.com/furen-channel.jpg" || resp.Images[1].Description != "" {
+		t.Fatalf("image[1] = %+v", resp.Images[1])
+	}
+
+	// Verify include_images flags were sent.
+	mu.Lock()
+	firstBody := gotBodies[0]
+	mu.Unlock()
+	if firstBody["include_images"] != true || firstBody["include_image_descriptions"] != true {
+		t.Fatalf("expected include_images flags in Tavily body, got %+v", firstBody)
+	}
+}
+
+func TestRouterNativeThenSearchSupplementImages(t *testing.T) {
+	nativeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"output": []map[string]any{
+				{
+					"type":   "web_search_call",
+					"status": "completed",
+					"action": map[string]any{
+						"sources": []map[string]any{
+							{"url": "https://www.nijisanji.jp/talents/l/furen-e-lustario"},
+						},
+					},
+				},
+				{
+					"type": "message",
+					"content": []map[string]any{
+						{
+							"type": "output_text",
+							"text": `{"results":[{"url":"https://www.nijisanji.jp/talents/l/furen-e-lustario","title":"フレン・E・ルスタリオ","content":"にじさんじ"}]}`,
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer nativeSrv.Close()
+
+	var tavilyHits int
+	tavilySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tavilyHits++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []any{},
+			"images": []any{
+				map[string]any{"url": "https://cdn.nijisanji.jp/furen.webp", "description": "Furen official visual"},
+			},
+		})
+	}))
+	defer tavilySrv.Close()
+
+	reg := NewRegistry()
+	reg.SetEndpointsForTest(tavilySrv.URL, tavilySrv.URL, tavilySrv.Client(), nil)
+	reg.SetNativeEndpointsForTest(nativeSrv.URL+"/v1", nativeSrv.Client(), nil)
+
+	ai := storage.AISettings{BaseURL: nativeSrv.URL + "/v1", APIKey: "sk-test", Model: "gpt-4o"}
+
+	// Case 1: native_then_search WITH Tavily configured -> SearchWithImages uses native (0 Tavily hits), SupplementImages hits Tavily on demand.
+	wsWithTavily := storage.WebSearchSettings{
+		Provider:   storage.WebSearchProviderNativeThenSearch,
+		TavilyKeys: []string{"tvly-supp-key-1"},
+	}
+	c, err := reg.Client(wsWithTavily, storage.ArtistAliasSettings{}, ai)
+	if err != nil {
+		t.Fatal(err)
+	}
+	is := c.(ImageSearcher)
+	resp, err := is.SearchWithImages(context.Background(), "フレン・E・ルスタリオ")
+	if err != nil || len(resp.Results) != 1 || len(resp.Images) != 0 {
+		t.Fatalf("native SearchWithImages = (%+v, %v)", resp, err)
+	}
+	if tavilyHits != 0 {
+		t.Fatalf("expected 0 tavily hits during native search, got %d", tavilyHits)
+	}
+	imgs, err := is.SupplementImages(context.Background(), "フレン・E・ルスタリオ")
+	if err != nil || len(imgs) != 1 || imgs[0].URL != "https://cdn.nijisanji.jp/furen.webp" {
+		t.Fatalf("SupplementImages = (%+v, %v)", imgs, err)
+	}
+	if tavilyHits != 1 {
+		t.Fatalf("expected 1 tavily hit on SupplementImages, got %d", tavilyHits)
+	}
+
+	// Case 2: native_then_search WITHOUT Tavily configured -> SupplementImages smoothly returns nil, nil.
+	wsNativeOnly := storage.WebSearchSettings{
+		Provider: storage.WebSearchProviderNativeThenSearch,
+	}
+	c2, err := reg.Client(wsNativeOnly, storage.ArtistAliasSettings{}, ai)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgs2, err := c2.(ImageSearcher).SupplementImages(context.Background(), "フレン・E・ルスタリオ")
+	if err != nil || len(imgs2) != 0 {
+		t.Fatalf("native-only SupplementImages = (%+v, %v), want nil, nil", imgs2, err)
+	}
+}

@@ -197,12 +197,33 @@ func (r *TavilyKeyRing) poolExhaustedError(op string) error {
 }
 
 func (r *TavilyKeyRing) Search(ctx context.Context, query string) ([]SearchResult, error) {
+	resp, err := r.searchInternal(ctx, query, false)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Results, nil
+}
+
+func (r *TavilyKeyRing) SearchWithImages(ctx context.Context, query string) (SearchResponse, error) {
+	return r.searchInternal(ctx, query, true)
+}
+
+func (r *TavilyKeyRing) SupplementImages(ctx context.Context, query string) ([]SearchImage, error) {
+	resp, err := r.searchInternal(ctx, query, true)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Images, nil
+}
+
+func (r *TavilyKeyRing) searchInternal(ctx context.Context, query string, includeImages bool) (SearchResponse, error) {
 	var resp struct {
 		Results []struct {
 			URL     string `json:"url"`
 			Title   string `json:"title"`
 			Content string `json:"content"`
 		} `json:"results"`
+		Images []json.RawMessage `json:"images"`
 	}
 	body := map[string]any{
 		"query":               query,
@@ -210,21 +231,53 @@ func (r *TavilyKeyRing) Search(ctx context.Context, query string) ([]SearchResul
 		"search_depth":        "basic",
 		"include_raw_content": false,
 	}
-	if err := r.doWithFailover(ctx, "/search", "search", body, &resp); err != nil {
-		return nil, err
+	if includeImages {
+		body["include_images"] = true
+		body["include_image_descriptions"] = true
 	}
-	out := make([]SearchResult, 0, len(resp.Results))
+	if err := r.doWithFailover(ctx, "/search", "search", body, &resp); err != nil {
+		return SearchResponse{}, err
+	}
+	results := make([]SearchResult, 0, len(resp.Results))
 	for _, item := range resp.Results {
 		if !SafePageURL(item.URL) {
 			continue
 		}
-		out = append(out, SearchResult{
+		results = append(results, SearchResult{
 			URL:     strings.TrimSpace(item.URL),
 			Title:   strings.TrimSpace(item.Title),
 			Content: strings.TrimSpace(item.Content),
 		})
 	}
-	return out, nil
+	var images []SearchImage
+	if includeImages && len(resp.Images) > 0 {
+		seen := make(map[string]bool, len(resp.Images))
+		for _, raw := range resp.Images {
+			var imgURL, desc string
+			var asStr string
+			if json.Unmarshal(raw, &asStr) == nil {
+				imgURL = strings.TrimSpace(asStr)
+			} else {
+				var asObj struct {
+					URL         string `json:"url"`
+					Description string `json:"description"`
+				}
+				if json.Unmarshal(raw, &asObj) == nil {
+					imgURL = strings.TrimSpace(asObj.URL)
+					desc = strings.TrimSpace(asObj.Description)
+				}
+			}
+			if imgURL == "" || seen[imgURL] || !SafeImageURL(imgURL) {
+				continue
+			}
+			seen[imgURL] = true
+			images = append(images, SearchImage{
+				URL:         imgURL,
+				Description: desc,
+			})
+		}
+	}
+	return SearchResponse{Results: results, Images: images}, nil
 }
 
 func (r *TavilyKeyRing) Fetch(ctx context.Context, pageURL string) (string, error) {

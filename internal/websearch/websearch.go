@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lux032/032music-server/internal/netfetch"
 	"github.com/lux032/032music-server/internal/storage"
 	"github.com/lux032/032music-server/internal/tagging"
 )
@@ -26,11 +27,32 @@ type SearchResult struct {
 	Content string `json:"content"`
 }
 
+// SearchImage is a single image candidate returned directly by a search provider.
+type SearchImage struct {
+	URL         string `json:"url"`
+	Description string `json:"description,omitempty"`
+}
+
+// SearchResponse combines web search hits with optional provider-returned images.
+type SearchResponse struct {
+	Results    []SearchResult `json:"results"`
+	Images     []SearchImage  `json:"images,omitempty"`
+	UsedNative bool           `json:"usedNative,omitempty"`
+}
+
 // Client abstracts web search and single-page content extraction so callers
 // remain provider-independent and deterministic in tests.
 type Client interface {
 	Search(ctx context.Context, query string) ([]SearchResult, error)
 	Fetch(ctx context.Context, pageURL string) (string, error)
+}
+
+// ImageSearcher is an optional extension implemented by search clients and
+// routers that can return image candidates alongside web hits or supplement
+// images via an image-capable backend (e.g. Tavily) when HTML extraction is sparse.
+type ImageSearcher interface {
+	SearchWithImages(ctx context.Context, query string) (SearchResponse, error)
+	SupplementImages(ctx context.Context, query string) ([]SearchImage, error)
 }
 
 // WebError omits response bodies, URLs, and credentials from error strings.
@@ -150,4 +172,24 @@ func (c *DeepSeekClient) Fetch(ctx context.Context, pageURL string) (string, err
 func SafePageURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil
+}
+
+// SafeImageURL validates that a search-returned image URL is a clean public
+// http(s) URL without embedded credentials or obvious placeholder/icon paths.
+func SafeImageURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if !SafePageURL(trimmed) {
+		return false
+	}
+	if err := netfetch.ValidateURLNotLiteralPrivate(trimmed); err != nil {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	if netfetch.IsLikelyPlaceholderImageURL(u) {
+		return false
+	}
+	return true
 }

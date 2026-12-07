@@ -35,9 +35,10 @@ import { updateTrackRowsUI } from './player-bar.js';
       // data-no-pjax forms need a real navigation (e.g. a redirect to an
       // external authorisation page that fetch() could not follow).
       if (!(form instanceof HTMLFormElement) || e.defaultPrevented || form.hasAttribute('data-no-pjax')) return;
-      const method = (form.getAttribute('method') || 'get').toLowerCase();
+      const submitter = e.submitter;
+      const method = ((submitter && submitter.getAttribute('formmethod')) || form.getAttribute('method') || 'get').toLowerCase();
       let action;
-      try { action = new URL(form.getAttribute('action') || window.location.href, window.location.href); } catch (_) { return; }
+      try { action = new URL((submitter && submitter.getAttribute('formaction')) || form.getAttribute('action') || window.location.href, window.location.href); } catch (_) { return; }
       // M1: check form ownership (form.elements includes form=-associated
       // controls), not DOM containment — a file input living inside another
       // form's markup must not mark that form as a file form.
@@ -50,7 +51,6 @@ import { updateTrackRowsUI } from './player-bar.js';
         else pjaxNavigate(action.href, true).then(() => document.getElementById('library-search')?.focus());
         return;
       }
-      const submitter = e.submitter;
       const data = new FormData(form);
       if (submitter && submitter.name) data.append(submitter.name, submitter.value);
       const params = new URLSearchParams(data);

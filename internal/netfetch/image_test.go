@@ -88,3 +88,75 @@ func TestImageDefaultPublicTransportReused(t *testing.T) {
 		t.Fatal("default transport lost public/proxy handling")
 	}
 }
+
+func TestDownloadImageWithOptionsRefererAndAccept(t *testing.T) {
+	data := []byte("\x89PNG\r\n\x1a\nrest")
+	var gotReferer, gotAccept string
+	client := &http.Client{Transport: imageTransport(func(r *http.Request) (*http.Response, error) {
+		gotReferer = r.Header.Get("Referer")
+		gotAccept = r.Header.Get("Accept")
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+
+	img, err := DownloadImageWithOptions(
+		context.Background(),
+		client,
+		nil,
+		"artist image",
+		"http://93.184.216.34/portrait.png",
+		"test-UA",
+		DownloadOptions{Referer: "https://www.nijisanji.jp/talents/l/furen-e-lustario?secret=1#bio"},
+	)
+	if err != nil || img.Ext != ".png" {
+		t.Fatalf("DownloadImageWithOptions = (%+v, %v)", img, err)
+	}
+	if gotReferer != "https://www.nijisanji.jp/" {
+		t.Fatalf("Referer = %q, want origin-only %q", gotReferer, "https://www.nijisanji.jp/")
+	}
+	if gotAccept != DefaultImageAccept {
+		t.Fatalf("Accept = %q, want %q", gotAccept, DefaultImageAccept)
+	}
+
+	// Private / credential referers must be stripped silently; private destination URLs still blocked.
+	if got := OriginReferer("http://127.0.0.1:8080/admin"); got != "" {
+		t.Fatalf("expected private OriginReferer to be empty, got %q", got)
+	}
+	if got := OriginReferer("https://user:pass@example.com/path"); got != "" {
+		t.Fatalf("expected credential OriginReferer to be empty, got %q", got)
+	}
+	if _, err := DownloadImageWithOptions(context.Background(), client, nil, "artist image", "http://127.0.0.1/secret.png", "test-UA", DownloadOptions{}); err == nil {
+		t.Fatal("expected private destination URL to be blocked")
+	}
+}
+
+func TestDownloadImageRedirectNeverLeaksPreviousImageURLAsReferer(t *testing.T) {
+	data := []byte("\x89PNG\r\n\x1a\nrest")
+	var redirectReferer string
+	client := &http.Client{Transport: imageTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/start" {
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": {"http://93.184.216.34/final.png"}},
+				Body:       io.NopCloser(bytes.NewReader(nil)),
+			}, nil
+		}
+		redirectReferer = r.Header.Get("Referer")
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(data))}, nil
+	})}
+
+	// No Referer provided -> redirect must NOT auto-populate Referer with /start?token=secret.
+	if _, err := DownloadImageWithOptions(context.Background(), client, nil, "artist image", "http://93.184.216.34/start?token=secret", "test-UA", DownloadOptions{}); err != nil {
+		t.Fatalf("DownloadImageWithOptions no-referer redirect: %v", err)
+	}
+	if redirectReferer != "" {
+		t.Fatalf("redirect leaked Referer=%q when none was approved", redirectReferer)
+	}
+
+	// Approved origin Referer -> redirect preserves only that approved origin.
+	if _, err := DownloadImageWithOptions(context.Background(), client, nil, "artist image", "http://93.184.216.34/start?token=secret", "test-UA", DownloadOptions{Referer: "https://www.nijisanji.jp/talents/furen"}); err != nil {
+		t.Fatalf("DownloadImageWithOptions origin-referer redirect: %v", err)
+	}
+	if redirectReferer != "https://www.nijisanji.jp/" {
+		t.Fatalf("redirect Referer = %q, want %q", redirectReferer, "https://www.nijisanji.jp/")
+	}
+}

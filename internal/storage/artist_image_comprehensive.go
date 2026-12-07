@@ -931,6 +931,50 @@ func (s *Store) ApproveArtistImageCandidate(ctx context.Context, id int64, image
 	return s.saveArtistImageBackfillGuarded(ctx, image, nil, id, nil)
 }
 
+// AdoptManualArtistImage persists an admin-selected ephemeral manual candidate
+// directly into artist_image_cache inside a write-locked transaction without
+// creating or modifying rows in artist_image_candidates or artist_image_rejections.
+// A keep review is written only when review is non-nil (i.e. VLM verified).
+func (s *Store) AdoptManualArtistImage(ctx context.Context, image ArtistImageInput, review *ArtistImageReview) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE artist_image_cache SET artist_id=artist_id WHERE 0`); err != nil {
+		return err
+	}
+	var exists bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artists WHERE id=? AND merged_into_artist_id IS NULL)`, image.ArtistID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrArtistImageBackfillState
+	}
+	var custom bool
+	if err = tx.QueryRowContext(ctx, `WITH RECURSIVE m(id) AS (SELECT ? UNION SELECT a.id FROM artists a JOIN m ON a.merged_into_artist_id=m.id) SELECT EXISTS(SELECT 1 FROM artist_custom_images WHERE artist_id IN (SELECT id FROM m))`, image.ArtistID).Scan(&custom); err != nil {
+		return err
+	}
+	if custom {
+		return ErrArtistImageBackfillState
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO artist_image_cache(artist_id,source,remote_url,content_hash,mime_type,cache_path,byte_size) VALUES(?,?,?,?,?,?,?) ON CONFLICT(artist_id) DO UPDATE SET source=excluded.source,remote_url=excluded.remote_url,content_hash=excluded.content_hash,mime_type=excluded.mime_type,cache_path=excluded.cache_path,byte_size=excluded.byte_size,fetched_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`,
+		image.ArtistID, image.Source, image.RemoteURL, image.Hash, image.MIMEType, image.CachePath, image.ByteSize); err != nil {
+		return err
+	}
+	if review != nil && strings.TrimSpace(review.ImageHash) != "" {
+		rev := *review
+		rev.ArtistID = image.ArtistID
+		if err = upsertArtistImageReviewTx(ctx, tx, rev); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM artist_image_attempts WHERE artist_id=?`, image.ArtistID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) saveArtistImageBackfillGuarded(ctx context.Context, image ArtistImageInput, c *ArtistImageBackfillCheckpoint, candidateID int64, review *ArtistImageReview) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

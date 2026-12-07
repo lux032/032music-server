@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -155,7 +156,39 @@ func ValidatePublicURL(ctx context.Context, raw string) error {
 	}
 	return nil
 }
+// DefaultImageAccept prefers raster formats supported by the local decoder
+// (WebP/JPEG/PNG/GIF) so content-negotiating CDNs avoid serving unsupported AVIF.
+const DefaultImageAccept = "image/webp,image/jpeg,image/png,image/gif;q=0.8,*/*;q=0.5"
+
+// DownloadOptions configures optional non-sensitive HTTP request headers for
+// public image fetches.
+type DownloadOptions struct {
+	Referer string
+	Accept  string
+}
+
+// OriginReferer extracts a sanitized origin-only Referer ("scheme://host/")
+// from a public http(s) page URL, omitting paths, queries, fragments, and
+// rejecting literal non-public/localhost or credential-bearing URLs.
+func OriginReferer(rawPageURL string) string {
+	trimmed := strings.TrimSpace(rawPageURL)
+	if trimmed == "" || ValidateURLNotLiteralPrivate(trimmed) != nil {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host + "/"
+}
+
 func DownloadImage(ctx context.Context, client *http.Client, gate *sourcegate.Gate, source, raw, ua string) (Image, error) {
+	return DownloadImageWithOptions(ctx, client, gate, source, raw, ua, DownloadOptions{
+		Accept: DefaultImageAccept,
+	})
+}
+
+func DownloadImageWithOptions(ctx context.Context, client *http.Client, gate *sourcegate.Gate, source, raw, ua string, opts DownloadOptions) (Image, error) {
 	var zero Image
 	if e := ValidatePublicURL(ctx, raw); e != nil {
 		return zero, e
@@ -170,6 +203,15 @@ func DownloadImage(ctx context.Context, client *http.Client, gate *sourcegate.Ga
 		return zero, errors.New("invalid image request")
 	}
 	req.Header.Set("User-Agent", ua)
+	accept := strings.TrimSpace(opts.Accept)
+	if accept == "" {
+		accept = DefaultImageAccept
+	}
+	req.Header.Set("Accept", accept)
+	originRef := OriginReferer(opts.Referer)
+	if originRef != "" {
+		req.Header.Set("Referer", originRef)
+	}
 	c := *client
 	if c.Transport == nil {
 		c.Transport = defaultPublicTransport()
@@ -178,7 +220,17 @@ func DownloadImage(ctx context.Context, client *http.Client, gate *sourcegate.Ga
 		if len(via) >= 10 {
 			return errors.New("too many redirects")
 		}
-		return ValidatePublicURL(r.Context(), r.URL.String())
+		if err := ValidatePublicURL(r.Context(), r.URL.String()); err != nil {
+			return err
+		}
+		// Never let Go's default redirect logic populate Referer with the
+		// previous image URL (which may include paths/query tokens).
+		if originRef != "" {
+			r.Header.Set("Referer", originRef)
+		} else {
+			r.Header.Del("Referer")
+		}
+		return nil
 	}
 	res, e := c.Do(req)
 	if e != nil {

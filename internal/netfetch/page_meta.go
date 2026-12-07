@@ -16,14 +16,15 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	maxPageMetaBytes = 256 << 10
+	maxPageMetaBytes = 1 << 20
 	minAvatarPixels  = 100
-	minAvatarAspect  = 0.35
+	minAvatarAspect  = 0.25
 	maxAvatarAspect  = 2.80
 )
 
@@ -46,17 +47,19 @@ type PageImageMeta struct {
 }
 
 var (
-	reHTMLTitle   = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	reMetaTag     = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
-	reImgTag      = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	reHTMLTitle    = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+	reMetaTag      = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+	reLinkTag      = regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	reImgTag       = regexp.MustCompile(`(?is)<img\b[^>]*>`)
 	reJSONLDScript = regexp.MustCompile(`(?is)<script\b[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>`)
 	reHTMLAttr    = regexp.MustCompile(`(?is)([a-zA-Z0-9:_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
 	reWhitespace  = regexp.MustCompile(`\s+`)
 )
 
-// FetchPageImageMeta downloads up to 256 KiB of a public HTML page using the
+// FetchPageImageMeta downloads up to 1 MiB of a public HTML page using the
 // same SSRF-safe public transport and redirect checks as DownloadImage, then
-// extracts og:image, twitter:image, JSON-LD image fields, and page title/summary.
+// extracts og:image, twitter:image, link[rel=image_src], JSON-LD image fields,
+// and prominent <img> candidates along with page title/summary.
 func FetchPageImageMeta(ctx context.Context, client *http.Client, rawURL, ua string) (PageImageMeta, error) {
 	var out PageImageMeta
 	rawURL = strings.TrimSpace(rawURL)
@@ -130,7 +133,7 @@ func ParsePageImageMeta(pageURL, finalURL, rawHTML string) PageImageMeta {
 
 	seen := map[string]bool{}
 	addImage := func(rawImg, kind, alt string) {
-		if len(out.Images) >= 8 {
+		if len(out.Images) >= 12 {
 			return
 		}
 		resolved := resolveCandidateImageURL(base, rawImg)
@@ -186,6 +189,16 @@ func ParsePageImageMeta(pageURL, finalURL, rawHTML string) PageImageMeta {
 		out.Description = metaDesc
 	}
 
+	for _, tag := range reLinkTag.FindAllString(rawHTML, 80) {
+		attrs := parseHTMLAttrs(tag)
+		rel := strings.ToLower(strings.TrimSpace(attrs["rel"]))
+		if rel == "image_src" {
+			if href := strings.TrimSpace(attrs["href"]); href != "" {
+				addImage(href, "link:image_src", "")
+			}
+		}
+	}
+
 	for _, match := range reJSONLDScript.FindAllStringSubmatch(rawHTML, 8) {
 		if len(match) < 2 {
 			continue
@@ -199,21 +212,20 @@ func ParsePageImageMeta(pageURL, finalURL, rawHTML string) PageImageMeta {
 		}
 	}
 
-	if len(out.Images) < 4 {
-		for _, tag := range reImgTag.FindAllString(rawHTML, 40) {
-			if len(out.Images) >= 6 {
+	if len(out.Images) < 8 {
+		for _, tag := range reImgTag.FindAllString(rawHTML, 120) {
+			if len(out.Images) >= 12 {
 				break
 			}
 			attrs := parseHTMLAttrs(tag)
-			src := strings.TrimSpace(attrs["src"])
-			if src == "" {
-				src = strings.TrimSpace(attrs["data-src"])
-			}
 			alt := strings.TrimSpace(attrs["alt"])
-			if src == "" {
-				continue
+			for _, candidate := range imgAttrCandidates(attrs) {
+				before := len(out.Images)
+				addImage(candidate, "img", alt)
+				if len(out.Images) > before {
+					break
+				}
 			}
-			addImage(src, "img", alt)
 		}
 	}
 	return out
@@ -340,11 +352,133 @@ func isLikelyJunkImageURL(rawURL, alt string) bool {
 			return true
 		}
 	}
-	lowerAlt := strings.ToLower(alt)
-	if strings.Contains(lowerAlt, "logo") || strings.Contains(lowerAlt, "icon") {
+	lowerAlt := strings.ToLower(strings.TrimSpace(alt))
+	if strings.Contains(lowerAlt, "logo") ||
+		strings.Contains(lowerAlt, "favicon") ||
+		lowerAlt == "icon" ||
+		strings.Contains(lowerAlt, "site icon") ||
+		strings.Contains(lowerAlt, "app icon") {
 		return true
 	}
 	return false
+}
+
+func imgAttrCandidates(attrs map[string]string) []string {
+	var out []string
+	seen := map[string]bool{}
+	push := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" || strings.HasPrefix(strings.ToLower(v), "data:") || seen[v] {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	for _, key := range []string{"srcset", "data-srcset"} {
+		for _, u := range parseSrcsetCandidates(attrs[key]) {
+			push(u)
+		}
+	}
+	for _, key := range []string{"data-original", "data-lazy-src", "data-src", "src"} {
+		push(attrs[key])
+	}
+	return out
+}
+
+// parseSrcsetCandidates parses an HTML srcset attribute without breaking URLs
+// that contain embedded commas (such as CDN transform paths like c_fill,w_800),
+// returning candidate URLs sorted from highest resolution descriptor to lowest.
+func parseSrcsetCandidates(raw string) []string {
+	type entry struct {
+		url   string
+		score float64
+		order int
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	var entries []entry
+	i, n := 0, len(s)
+	for i < n {
+		// Skip leading ASCII whitespace and stray commas.
+		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == ',') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		// Read URL token up to whitespace. A trailing comma on the URL token
+		// terminates a descriptor-less candidate per HTML srcset parsing rules,
+		// while internal commas (not followed by whitespace/end) stay in the URL.
+		start := i
+		for i < n && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r' {
+			i++
+		}
+		urlTok := s[start:i]
+		hasTrailingComma := false
+		if strings.HasSuffix(urlTok, ",") {
+			urlTok = strings.TrimRight(urlTok, ",")
+			hasTrailingComma = true
+		}
+		score := 1.0
+		if !hasTrailingComma {
+			// Skip whitespace between URL and optional descriptor.
+			for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+				i++
+			}
+			// Read descriptor up to next comma or end (handling optional parens).
+			descStart := i
+			inParen := false
+			for i < n {
+				ch := s[i]
+				if ch == '(' {
+					inParen = true
+				} else if ch == ')' {
+					inParen = false
+				} else if ch == ',' && !inParen {
+					break
+				}
+				i++
+			}
+			desc := strings.ToLower(strings.TrimSpace(s[descStart:i]))
+			if i < n && s[i] == ',' {
+				i++
+			}
+			if fields := strings.Fields(desc); len(fields) > 0 {
+				d := fields[0]
+				if strings.HasSuffix(d, "w") {
+					if v, err := strconv.ParseFloat(strings.TrimSuffix(d, "w"), 64); err == nil && v > 0 {
+						score = v
+					}
+				} else if strings.HasSuffix(d, "x") {
+					if v, err := strconv.ParseFloat(strings.TrimSuffix(d, "x"), 64); err == nil && v > 0 {
+						score = v * 100
+					}
+				}
+			}
+		}
+		urlTok = strings.TrimSpace(urlTok)
+		if urlTok == "" || strings.HasPrefix(strings.ToLower(urlTok), "data:") {
+			continue
+		}
+		entries = append(entries, entry{url: urlTok, score: score, order: len(entries)})
+	}
+	// Stable descending sort by score (higher resolution first).
+	for a := 1; a < len(entries); a++ {
+		cur := entries[a]
+		b := a - 1
+		for b >= 0 && entries[b].score < cur.score {
+			entries[b+1] = entries[b]
+			b--
+		}
+		entries[b+1] = cur
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.url)
+	}
+	return out
 }
 
 func extractJSONLDImages(v any) []string {

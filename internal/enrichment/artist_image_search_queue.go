@@ -389,7 +389,7 @@ func (m *Manager) executeQueuedAuditSearch(ctx context.Context, item queuedAudit
 		out.Note = "待审项已处理"
 		return out
 	}
-	found, ok, searchErr := m.SearchArtistImageCandidateForAudit(ctx, cand)
+	found, ok, diag, searchErr := m.SearchArtistImageCandidateForAuditWithDiag(ctx, cand)
 	if searchErr != nil {
 		note := RedactSourceError(searchErr).Error()
 		ts, _ := m.store.UpdateArtistImageCandidateSearchState(ctx, cand.ID, "failed", note)
@@ -399,7 +399,7 @@ func (m *Manager) executeQueuedAuditSearch(ctx context.Context, item queuedAudit
 		return out
 	}
 	if !ok || found.ID == 0 {
-		const notFoundNote = "手动联网找图未找到更合适的候选头像"
+		notFoundNote := formatAuditWebSearchNote("手动联网找图未找到更合适的候选头像", diag)
 		ts, _ := m.store.UpdateArtistImageCandidateSearchState(ctx, cand.ID, "not_found_manual", notFoundNote)
 		out.Outcome = "not_found"
 		out.Note = notFoundNote

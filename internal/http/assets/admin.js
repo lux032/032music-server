@@ -1809,6 +1809,28 @@ document.addEventListener('submit', async (event) => {
   document.addEventListener('visibilitychange', tick);
   tick();
 
+  function formatWebCandidateSource(source, sourceHost) {
+    const labels = {
+      ai_web: '联网搜索',
+      deezer: 'Deezer',
+      bangumi: 'Bangumi',
+      wikipedia: 'Wikipedia',
+      musicbrainz: 'MusicBrainz',
+      lastfm: 'Last.fm',
+    };
+    const base = labels[String(source || '').toLowerCase()] || (source || '候选来源');
+    return sourceHost ? `${base} · ${sourceHost}` : base;
+  }
+
+  function formatWebCandidateConfidence(conf) {
+    switch (String(conf || '').toLowerCase()) {
+      case 'high': return '高置信';
+      case 'medium': return '中置信';
+      case 'low': return '低置信';
+      default: return conf || '中置信';
+    }
+  }
+
   document.addEventListener('click', async (event) => {
     const btn = event.target.closest('[data-artist-image-web-search]');
     if (!btn) return;
@@ -1818,7 +1840,7 @@ document.addEventListener('submit', async (event) => {
     const box = btn.closest('fieldset')?.querySelector('[data-artist-image-web-result]');
     if (!artistId || !box || !form || !csrf) return;
     btn.disabled = true;
-    box.textContent = '正在联网检索并核验候选头像...';
+    box.textContent = '正在多源检索并核验候选头像...';
     try {
       const body = new URLSearchParams({ csrfToken: csrf });
       const resp = await fetch(`/admin/artists/${encodeURIComponent(artistId)}/image/web-search`, {
@@ -1827,32 +1849,87 @@ document.addEventListener('submit', async (event) => {
         body,
       });
       if (!resp.ok) {
-        box.textContent = '联网搜索失败，请检查 AI 与 DeepSeek 联网配置。';
+        const plain = /^text\/plain/i.test(resp.headers.get('Content-Type') || '');
+        const errDetail = plain ? (await resp.text()).trim() : '';
+        box.textContent = errDetail || '联网搜索失败，请检查 AI 与联网搜索配置。';
         return;
       }
       const data = await resp.json();
-      if (!data.found || !data.candidate || !data.candidate.ID) {
-        box.textContent = '未找到符合身份锚点与画质要求的候选头像。';
+      let items = Array.isArray(data.candidates) ? data.candidates.filter(c => c && c.previewUrl && c.adoptUrl) : [];
+      // Backward compatibility for single-candidate payloads.
+      if (items.length === 0 && data.found && data.candidate && data.candidate.ID) {
+        const legacy = data.candidate;
+        const candidatePath = `/admin/matches/images/candidates/${encodeURIComponent(legacy.ID)}`;
+        items = [{
+          previewUrl: `${candidatePath}/preview`,
+          adoptUrl: `${candidatePath}/approve`,
+          source: legacy.Source || 'ai_web',
+          confidence: legacy.Confidence || 'medium',
+          width: legacy.Width || 0,
+          height: legacy.Height || 0,
+          reason: legacy.Reason || '',
+        }];
+      }
+      if (!data.found || items.length === 0) {
+        box.replaceChildren();
+        const diag = document.createElement('div');
+        diag.className = 'artist-image-web-diag';
+        diag.dataset.stage = data.diagnostic?.stage || 'not_found';
+        diag.textContent = data.diagnostic?.message || '未找到符合身份锚点与画质要求的候选头像。';
+        box.appendChild(diag);
         return;
       }
-      const c = data.candidate;
       box.replaceChildren();
-      const wrap = document.createElement('div');
-      wrap.className = 'artist-image-candidate-summary';
-      const img = document.createElement('img');
-      const candidatePath = `/admin/matches/images/candidates/${encodeURIComponent(c.ID)}`;
-      img.src = `${candidatePath}/preview`;
-      img.alt = '候选头像';
-      img.className = 'artist-image-candidate-preview';
-      const info = document.createElement('span');
-      info.textContent = `${c.Confidence || 'medium'} · ${c.Width || 0}×${c.Height || 0}${c.Reason ? ' · ' + c.Reason : ''}`;
-      const approveBtn = document.createElement('button');
-      approveBtn.type = 'submit';
-      approveBtn.setAttribute('form', form.id);
-      form.action = `${candidatePath}/approve`;
-      approveBtn.textContent = '采纳为头像';
-      wrap.append(img, info, approveBtn);
-      box.append(wrap);
+      const grid = document.createElement('div');
+      grid.className = 'artist-image-web-grid';
+      items.forEach((c) => {
+        const card = document.createElement('article');
+        card.className = 'artist-image-web-card';
+
+        const head = document.createElement('div');
+        head.className = 'artist-image-web-card-head';
+        const img = document.createElement('img');
+        img.src = c.previewUrl;
+        img.alt = '候选头像';
+        img.className = 'artist-image-web-thumb';
+
+        const meta = document.createElement('div');
+        meta.className = 'artist-image-web-meta';
+        const badgeRow = document.createElement('div');
+        badgeRow.className = 'artist-image-web-badges';
+        const confEl = document.createElement('span');
+        confEl.className = 'artist-image-web-badge';
+        confEl.textContent = formatWebCandidateConfidence(c.confidence);
+        const dimEl = document.createElement('span');
+        dimEl.className = 'artist-image-web-dim';
+        dimEl.textContent = `${c.width || 0}×${c.height || 0}`;
+        badgeRow.append(confEl, dimEl);
+
+        const srcEl = document.createElement('div');
+        srcEl.className = 'artist-image-web-source';
+        srcEl.textContent = formatWebCandidateSource(c.source, c.sourceHost);
+        meta.append(badgeRow, srcEl);
+        head.append(img, meta);
+        card.appendChild(head);
+
+        if (c.reason) {
+          const reasonEl = document.createElement('p');
+          reasonEl.className = 'artist-image-web-reason';
+          reasonEl.textContent = c.reason;
+          card.appendChild(reasonEl);
+        }
+
+        const approveBtn = document.createElement('button');
+        approveBtn.type = 'submit';
+        approveBtn.className = 'secondary-button artist-image-web-adopt';
+        approveBtn.setAttribute('form', form.id);
+        approveBtn.setAttribute('formaction', c.adoptUrl);
+        approveBtn.textContent = '采纳为头像';
+        card.appendChild(approveBtn);
+
+        grid.appendChild(card);
+      });
+      box.appendChild(grid);
     } catch (_) {
       box.textContent = '联网搜索请求出错，请稍后重试。';
     } finally {

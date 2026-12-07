@@ -2,9 +2,13 @@ package netfetch
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +77,93 @@ func TestInspectImageQuality(t *testing.T) {
 	}
 	if _, _, ok, _ := InspectImageQuality(makeTestPNG(t, 900, 200)); ok {
 		t.Fatal("expected 900x200 wide banner to be rejected")
+	}
+	// Tall VTuber full-body portrait (0.28 aspect ratio) must pass (>= 0.25).
+	if _, _, ok, reason := InspectImageQuality(makeTestPNG(t, 280, 1000)); !ok {
+		t.Fatalf("expected 280x1000 VTuber standing visual (0.28 aspect) to pass: %s", reason)
+	}
+	// Extreme narrow strip (0.15 aspect ratio) must still be rejected (< 0.25).
+	if _, _, ok, _ := InspectImageQuality(makeTestPNG(t, 150, 1000)); ok {
+		t.Fatal("expected 150x1000 extreme strip (0.15 aspect) to be rejected")
+	}
+}
+
+func TestParsePageImageMetaModernAttributesAndIconAlt(t *testing.T) {
+	rawHTML := `<!doctype html>
+<html>
+<head>
+  <title>フレン・E・ルスタリオ</title>
+  <link rel="image_src" href="/images/link-portrait.png">
+</head>
+<body>
+  <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-original="/images/lazy-stand.png" alt="フレン・E・ルスタリオ 立ち絵">
+  <img src="/images/small.jpg" srcset="/images/ch-200.jpg 200w, /images/ch-900.jpg 900w, /images/ch-400.jpg 400w" alt="Furen channel icon">
+  <img data-lazy-src="/images/lazy-fallback.webp" alt="profile icon">
+  <img src="/images/app-icon.png" alt="Site Icon">
+  <img src="/images/bare-icon.png" alt="icon">
+</body>
+</html>`
+
+	meta := ParsePageImageMeta("https://vtuber.example.jp/furen", "https://vtuber.example.jp/furen", rawHTML)
+	urls := make([]string, 0, len(meta.Images))
+	for _, img := range meta.Images {
+		urls = append(urls, img.URL)
+	}
+	want := []string{
+		"https://vtuber.example.jp/images/link-portrait.png",
+		"https://vtuber.example.jp/images/lazy-stand.png",
+		"https://vtuber.example.jp/images/ch-900.jpg",
+		"https://vtuber.example.jp/images/lazy-fallback.webp",
+	}
+	if len(urls) != len(want) {
+		t.Fatalf("got %d images %v, want %v", len(urls), urls, want)
+	}
+	for i := range want {
+		if urls[i] != want[i] {
+			t.Fatalf("image[%d] = %q, want %q (all=%v)", i, urls[i], want[i], urls)
+		}
+	}
+}
+
+func TestFetchPageImageMetaReadsBeyond256KiB(t *testing.T) {
+	// Pad > 300 KiB of inline script before og:image / img to verify 1 MiB cap.
+	padding := strings.Repeat("x", 320<<10)
+	htmlDoc := "<!doctype html><html><head><title>Large SPA</title><script>var pad='" + padding + "';</script>" +
+		`<meta property="og:image" content="https://yt3.googleusercontent.com/furen=s900.jpg"></head><body></body></html>`
+
+	client := &http.Client{Transport: imageTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"text/html; charset=utf-8"}},
+			Body:       io.NopCloser(strings.NewReader(htmlDoc)),
+			Request:    r,
+		}, nil
+	})}
+	meta, err := FetchPageImageMeta(context.Background(), client, "http://93.184.216.34/channel", "test-UA")
+	if err != nil {
+		t.Fatalf("FetchPageImageMeta: %v", err)
+	}
+	if len(meta.Images) != 1 || meta.Images[0].URL != "https://yt3.googleusercontent.com/furen=s900.jpg" {
+		t.Fatalf("expected image beyond 256 KiB to be extracted, got %+v", meta.Images)
+	}
+}
+
+func TestParsePageImageMetaSrcsetCommasAndAttributeFallback(t *testing.T) {
+	rawHTML := `<!doctype html>
+<html>
+<body>
+  <img srcset="https://cdn.example.com/c_fill,w_400/portrait.jpg 400w, https://cdn.example.com/c_fill,w_900/portrait.jpg 900w" alt="VTuber portrait">
+  <img srcset="/img/default_avatar.png 1200w, /img/usable-600.jpg 600w" src="/img/fallback.jpg" alt="artist photo">
+</body>
+</html>`
+	meta := ParsePageImageMeta("https://example.com/artist", "https://example.com/artist", rawHTML)
+	if len(meta.Images) != 2 {
+		t.Fatalf("expected 2 images, got %+v", meta.Images)
+	}
+	if meta.Images[0].URL != "https://cdn.example.com/c_fill,w_900/portrait.jpg" {
+		t.Fatalf("comma srcset parsed wrong: %q", meta.Images[0].URL)
+	}
+	if meta.Images[1].URL != "https://example.com/img/usable-600.jpg" {
+		t.Fatalf("expected fallback from junk 1200w to usable 600w, got %q", meta.Images[1].URL)
 	}
 }

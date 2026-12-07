@@ -172,3 +172,159 @@ test('artist candidate preview and approval use the dedicated form', async ({ pa
   expect(body.get('returnTo')).toBe(artistPath + '?view=profile');
   await expect(page).toHaveURL(artistPath + '?view=profile');
 });
+
+test('artist multi-candidate web search grid, adopt, diagnostics, and 2K/4K wide-screen layout', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'desktop-chromium');
+
+  await page.goto('/admin/artists/album');
+  await page.locator('.artist-row a[href^="/admin/artists/"]').first().click();
+  await expect(page).toHaveURL(/\/admin\/artists\/\d+$/);
+  const artistPath = new URL(page.url()).pathname;
+
+  const c1Preview = artistPath + '/image/web-search/candidates/tok-1/preview';
+  const c1Adopt = artistPath + '/image/web-search/candidates/tok-1/adopt';
+  const c2Preview = artistPath + '/image/web-search/candidates/tok-2/preview';
+  const c2Adopt = artistPath + '/image/web-search/candidates/tok-2/adopt';
+
+  let mode = 'empty';
+  await page.route('**' + artistPath + '/image/web-search', route => {
+    if (mode === 'empty') {
+      return route.fulfill({
+        json: {
+          found: false,
+          candidates: [],
+          diagnostic: { stage: 'vlm_rejected', message: '视觉质检未通过：专辑文字封面' }
+        }
+      });
+    }
+    return route.fulfill({
+      json: {
+        found: true,
+        candidates: [
+          {
+            token: 'tok-1',
+            previewUrl: c1Preview,
+            adoptUrl: c1Adopt,
+            source: 'deezer',
+            sourceHost: 'deezer.com',
+            confidence: 'high',
+            width: 500,
+            height: 500,
+            reason: 'Deezer 艺人资料头像'
+          },
+          {
+            token: 'tok-2',
+            previewUrl: c2Preview,
+            adoptUrl: c2Adopt,
+            source: 'ai_web',
+            sourceHost: 'nijisanji.jp',
+            confidence: 'high',
+            width: 280,
+            height: 1000,
+            reason: '官方 VTuber 全身立绘'
+          }
+        ],
+        diagnostic: { stage: 'ok', message: '' }
+      }
+    });
+  });
+  await page.route('**' + c1Preview, route => route.fulfill({ contentType: 'image/png', body: PNG_FILE.buffer }));
+  await page.route('**' + c2Preview, route => route.fulfill({ contentType: 'image/png', body: PNG_FILE.buffer }));
+  await page.route('**' + c2Adopt, route => route.fulfill({
+    status: 303,
+    headers: { location: artistPath + '?view=profile' }
+  }));
+
+  await page.locator('a[data-drawer-open="artist-edit"]').first().click();
+
+  // 1. Empty state displays structured Chinese stage diagnostic.
+  await page.getByRole('button', { name: '联网搜索候选头像' }).click();
+  const diag = page.locator('.artist-image-web-diag');
+  await expect(diag).toBeVisible();
+  await expect(diag).toContainText('视觉质检未通过：专辑文字封面');
+
+  // 2. Multi-candidate grid renders 2 cards in 2 columns on desktop and wide-screen viewports.
+  mode = 'multi';
+  await page.getByRole('button', { name: '联网搜索候选头像' }).click();
+  const cards = page.locator('.artist-image-web-card');
+  await expect(cards).toHaveCount(2);
+  await expect(cards.nth(1)).toContainText('nijisanji.jp');
+  await expect(cards.nth(1)).toContainText('280×1000');
+
+  for (const vp of [{ width: 2560, height: 1440 }, { width: 3840, height: 2160 }]) {
+    await page.setViewportSize(vp);
+    const metrics = await page.evaluate(() => {
+      const main = document.getElementById('app-main');
+      const mainRect = main ? main.getBoundingClientRect() : null;
+      const np = document.getElementById('now-playing');
+      const npVisible = np && getComputedStyle(np).display !== 'none' && np.getBoundingClientRect().width > 0;
+      const expectedRight = npVisible ? np.getBoundingClientRect().left : window.innerWidth;
+      const grid = document.querySelector('.artist-image-web-grid');
+      const cols = grid ? getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length : 0;
+      return {
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+        rightGap: mainRect ? Math.abs(expectedRight - mainRect.right) : -1,
+        cols
+      };
+    });
+    expect(metrics.overflowX).toBeLessThanOrEqual(0);
+    expect(metrics.rightGap).toBeLessThanOrEqual(2);
+    expect(metrics.cols).toBe(2);
+  }
+
+  // 3. Clicking the 2nd card's adopt button submits to c2Adopt via PJAX formaction
+  // even when the shared form carries a completely different action URL.
+  await page.evaluate(() => {
+    const f = document.getElementById('artist-image-approve-form');
+    if (f) f.setAttribute('action', '/admin/decoy-action-must-not-be-used');
+  });
+  const adoptReqPromise = page.waitForRequest(req => new URL(req.url()).pathname === c2Adopt);
+  await cards.nth(1).getByRole('button', { name: '采纳为头像' }).click();
+  const adoptReq = await adoptReqPromise;
+  expect(adoptReq.method()).toBe('POST');
+  const postParams = new URLSearchParams(adoptReq.postData());
+  expect(postParams.get('csrfToken')).toBeTruthy();
+  expect(postParams.get('returnTo')).toBe(artistPath + '?view=profile');
+  await expect(page).toHaveURL(artistPath + '?view=profile');
+});
+
+test('artist multi-candidate drawer grid stacks single column on 375px mobile without overflow', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile-375');
+
+  await page.goto('/admin/artists/album');
+  await page.locator('.artist-row a[href^="/admin/artists/"]').first().click();
+  await expect(page).toHaveURL(/\/admin\/artists\/\d+$/);
+  const artistPath = new URL(page.url()).pathname;
+  const c1Preview = artistPath + '/image/web-search/candidates/mob-1/preview';
+  const c2Preview = artistPath + '/image/web-search/candidates/mob-2/preview';
+
+  await page.route('**' + artistPath + '/image/web-search', route => route.fulfill({
+    json: {
+      found: true,
+      candidates: [
+        { token: 'mob-1', previewUrl: c1Preview, adoptUrl: artistPath + '/image/web-search/candidates/mob-1/adopt', source: 'deezer', sourceHost: 'deezer.com', confidence: 'high', width: 500, height: 500, reason: 'Deezer 头像' },
+        { token: 'mob-2', previewUrl: c2Preview, adoptUrl: artistPath + '/image/web-search/candidates/mob-2/adopt', source: 'ai_web', sourceHost: 'nijisanji.jp', confidence: 'medium', width: 300, height: 900, reason: 'VTuber 官方立绘' }
+      ],
+      diagnostic: { stage: 'ok', message: '' }
+    }
+  }));
+  await page.route('**' + c1Preview, route => route.fulfill({ contentType: 'image/png', body: PNG_FILE.buffer }));
+  await page.route('**' + c2Preview, route => route.fulfill({ contentType: 'image/png', body: PNG_FILE.buffer }));
+
+  await page.locator('a[data-drawer-open="artist-edit"]').first().click();
+  await page.getByRole('button', { name: '联网搜索候选头像' }).click();
+  await expect(page.locator('.artist-image-web-card')).toHaveCount(2);
+
+  const mobileMetrics = await page.evaluate(() => {
+    const grid = document.querySelector('.artist-image-web-grid');
+    const drawer = document.querySelector('.drawer-panel');
+    return {
+      docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      drawerOverflow: drawer ? drawer.scrollWidth - drawer.clientWidth : 0,
+      cols: grid ? getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length : 0
+    };
+  });
+  expect(mobileMetrics.cols).toBe(1);
+  expect(mobileMetrics.docOverflow).toBeLessThanOrEqual(0);
+  expect(mobileMetrics.drawerOverflow).toBeLessThanOrEqual(1);
+});

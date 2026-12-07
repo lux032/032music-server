@@ -144,6 +144,13 @@ func (m *Manager) SetBiographyWebFactory(fn func(storage.ArtistAliasSettings, st
 	m.bioWebFactory = fn
 }
 
+// SetHTTPClient overrides the public HTTP client used for external page/image fetches (primarily for tests).
+func (m *Manager) SetHTTPClient(c *http.Client) {
+	if c != nil {
+		m.client = c
+	}
+}
+
 // normalizeBioShortLanguage converts a BCP 47 target tag (e.g. zh-Hans) into
 // the short language key used in artist_biographies (e.g. zh).
 func normalizeBioShortLanguage(code string) string {

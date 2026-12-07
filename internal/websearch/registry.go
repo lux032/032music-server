@@ -492,6 +492,43 @@ func pickActionableError(current, candidate error) error {
 }
 
 func (c *RouterClient) Search(ctx context.Context, query string) ([]SearchResult, error) {
+	resp, err := c.searchRouted(ctx, query, false)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Results, nil
+}
+
+func (c *RouterClient) SearchWithImages(ctx context.Context, query string) (SearchResponse, error) {
+	return c.searchRouted(ctx, query, true)
+}
+
+func (c *RouterClient) SupplementImages(ctx context.Context, query string) ([]SearchImage, error) {
+	var bestErr error
+	for _, b := range c.backends {
+		if b.kind == backendNative {
+			continue
+		}
+		is, ok := b.client.(ImageSearcher)
+		if !ok {
+			continue
+		}
+		imgs, err := is.SupplementImages(ctx, query)
+		if err == nil {
+			if len(imgs) > 0 {
+				return imgs, nil
+			}
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		bestErr = pickActionableError(bestErr, err)
+	}
+	return nil, bestErr
+}
+
+func (c *RouterClient) searchRouted(ctx context.Context, query string, includeImages bool) (SearchResponse, error) {
 	var bestErr error
 	var sawEmpty bool
 	var lastEmptyName string
@@ -506,14 +543,29 @@ func (c *RouterClient) Search(ctx context.Context, query string) ([]SearchResult
 		if b.kind == backendNative {
 			callCtx, cancel = nativeCallContext(ctx, hasRemaining)
 		}
-		res, err := b.client.Search(callCtx, query)
+		var resp SearchResponse
+		var err error
+		if includeImages {
+			if is, ok := b.client.(ImageSearcher); ok {
+				resp, err = is.SearchWithImages(callCtx, query)
+			} else {
+				var res []SearchResult
+				res, err = b.client.Search(callCtx, query)
+				resp = SearchResponse{Results: res}
+			}
+		} else {
+			var res []SearchResult
+			res, err = b.client.Search(callCtx, query)
+			resp = SearchResponse{Results: res}
+		}
 		if cancel != nil {
 			cancel()
 		}
 		if err == nil {
-			if len(res) > 0 {
+			resp.UsedNative = b.kind == backendNative
+			if len(resp.Results) > 0 || (includeImages && len(resp.Images) > 0) {
 				c.setLastUsed(b.name)
-				return res, nil
+				return resp, nil
 			}
 			sawEmpty = true
 			lastEmptyName = b.name
@@ -521,10 +573,10 @@ func (c *RouterClient) Search(ctx context.Context, query string) ([]SearchResult
 				continue
 			}
 			c.setLastUsed(b.name)
-			return res, nil
+			return resp, nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return SearchResponse{}, ctx.Err()
 		}
 		if b.kind == backendNative && !c.isolateCooldown && isNativeUnsupportedError(err) && c.reg != nil {
 			c.reg.markNativeUnsupported(b.nativeFP, c.cooldownGen)
@@ -533,12 +585,12 @@ func (c *RouterClient) Search(ctx context.Context, query string) ([]SearchResult
 	}
 	if sawEmpty {
 		c.setLastUsed(lastEmptyName)
-		return nil, nil
+		return SearchResponse{}, nil
 	}
 	if bestErr != nil {
-		return nil, bestErr
+		return SearchResponse{}, bestErr
 	}
-	return nil, errors.New("未配置可用的联网搜索服务")
+	return SearchResponse{}, errors.New("未配置可用的联网搜索服务")
 }
 
 func (c *RouterClient) Fetch(ctx context.Context, pageURL string) (string, error) {

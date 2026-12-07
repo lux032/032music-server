@@ -58,6 +58,10 @@ func artistImageDownloadSource(rawURL string) string {
 // private/loopback/link-local targets (including across redirects) to prevent
 // SSRF, and returns the body with its detected MIME type and file extension.
 func (m *Manager) downloadPublicImage(ctx context.Context, remoteURL, label string) ([]byte, string, string, error) {
+	return m.downloadPublicImageWithReferer(ctx, remoteURL, label, "")
+}
+
+func (m *Manager) downloadPublicImageWithReferer(ctx context.Context, remoteURL, label, refererPageURL string) ([]byte, string, string, error) {
 	sourceKey := label
 	if label == "artist image" {
 		sourceKey = artistImageDownloadSource(remoteURL)
@@ -65,7 +69,10 @@ func (m *Manager) downloadPublicImage(ctx context.Context, remoteURL, label stri
 	if err := m.checkSourceCooldown(sourceKey); err != nil {
 		return nil, "", "", err
 	}
-	img, err := netfetch.DownloadImage(ctx, m.client, nil, sourceKey, remoteURL, m.metadataUserAgent(ctx))
+	img, err := netfetch.DownloadImageWithOptions(ctx, m.client, nil, sourceKey, remoteURL, m.metadataUserAgent(ctx), netfetch.DownloadOptions{
+		Referer: refererPageURL,
+		Accept:  netfetch.DefaultImageAccept,
+	})
 	var cd *sourcegate.CooldownError
 	if errors.As(err, &cd) {
 		status := 429

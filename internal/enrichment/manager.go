@@ -74,6 +74,9 @@ type Manager struct {
 	imageBackfillDone    chan struct{}
 	imageSearchQueue     *artistImageSearchQueue
 	autoImageQueue       *artistImageAutoQueueState
+	manualImageMu        sync.Mutex
+	manualImageSessions  map[string]manualImageSessionEntry
+	manualAdoptInFlight  map[int64]bool
 	// 歌手简介补全 durable run 与身份匹配/头像补全 run 使用同一把 m.mu 但
 	// 独立字段：三类任务可以并行，带宽共享由现有各来源限流原语（sourcegate
 	// 请求间隔、blockedUntil 共享冷却桶）保证，互不进入对方的等待预算通道。
