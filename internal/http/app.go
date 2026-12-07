@@ -36,6 +36,7 @@ import (
 	"github.com/lux032/032music-server/internal/scanner"
 	"github.com/lux032/032music-server/internal/storage"
 	"github.com/lux032/032music-server/internal/tagging"
+	"github.com/lux032/032music-server/internal/telegram"
 	"github.com/lux032/032music-server/internal/websearch"
 )
 
@@ -81,6 +82,8 @@ type App struct {
 	lastfm *lastfm.Service
 	// listenbrainz is the optional ListenBrainz scrobbler & love sync service.
 	listenbrainz *listenbrainz.Service
+	// telegram is the optional Telegram Bot ingest notification service.
+	telegram *telegram.Service
 	// watcher is the optional library watcher (automatic incremental scans);
 	// nil hides its controls on the dashboard.
 	watcher             *scanner.Watcher
@@ -122,6 +125,9 @@ func (a *App) SetLastFM(service *lastfm.Service) { a.lastfm = service }
 
 // SetListenBrainz attaches the ListenBrainz scrobbling service.
 func (a *App) SetListenBrainz(service *listenbrainz.Service) { a.listenbrainz = service }
+
+// SetTelegramNotifier attaches the Telegram Bot ingest notification service.
+func (a *App) SetTelegramNotifier(service *telegram.Service) { a.telegram = service }
 
 type healthResponse struct {
 	Status        string `json:"status"`
@@ -282,7 +288,7 @@ func (c Chrome) IsAdminNav() bool {
 	case "console", "missing", "rules", "review-hub", "work-review", "matches", "artist-aliases",
 		"merges", "series", "enrichment", "audio-analysis", "ai-tagging", "loudness",
 		"online-lyrics", "lyrics-translations", "daily-mixes", "settings",
-		"acquisition-settings", "ai-settings", "backups", "security":
+		"acquisition-settings", "notifications", "ai-settings", "backups", "security":
 		return true
 	default:
 		return false
@@ -452,7 +458,8 @@ func NewApp(cfg config.Config, store *storage.Store, scannerManager *scanner.Man
 		"assetPlayerMainJS":          func() string { return assets.assetURL("player-main.js") },
 		"assetAdminJS":               func() string { return assets.assetURL("admin.js") },
 		"assetBrowseJS":              func() string { return assets.assetURL("browse.js") },
-		"assetAcquisitionSettingsJS": func() string { return assets.assetURL("acquisition-settings.js") },
+		"assetAcquisitionSettingsJS":   func() string { return assets.assetURL("acquisition-settings.js") },
+		"assetNotificationsSettingsJS": func() string { return assets.assetURL("notifications-settings.js") },
 		"assetDiscoveryJS":           func() string { return assets.assetURL("discovery.js") },
 		"assetDiscoveryCSS":          func() string { return assets.assetURL("discovery.css") },
 		"assetHomeJS":                func() string { return assets.assetURL("home.js") },
@@ -841,6 +848,12 @@ func (a *App) Handler() http.Handler {
 	mux.Handle("POST /admin/settings/listenbrainz/love-backfill", a.requireAdmin(http.HandlerFunc(a.handleStartListenBrainzLoveBackfill)))
 	mux.Handle("POST /admin/settings/listenbrainz/love-backfill/cancel", a.requireAdmin(http.HandlerFunc(a.handleCancelListenBrainzLoveBackfill)))
 	mux.Handle("POST /admin/settings/listenbrainz/love-retry", a.requireAdmin(http.HandlerFunc(a.handleRetryListenBrainzLoves)))
+	mux.Handle("GET /admin/settings/notifications", a.requireAdmin(http.HandlerFunc(a.handleNotificationsSettings)))
+	mux.Handle("POST /admin/settings/notifications", a.requireAdmin(http.HandlerFunc(a.handleSaveNotificationsSettings)))
+	mux.Handle("POST /admin/settings/notifications/test", a.requireAdmin(http.HandlerFunc(a.handleTestTelegramNotification)))
+	mux.Handle("POST /admin/settings/notifications/retry", a.requireAdmin(http.HandlerFunc(a.handleRetryTelegramNotifications)))
+	mux.Handle("POST /admin/settings/notifications/clear-failed", a.requireAdmin(http.HandlerFunc(a.handleClearFailedTelegramNotifications)))
+	mux.Handle("GET /admin/settings/notifications/status.json", a.requireAdmin(http.HandlerFunc(a.handleTelegramNotificationsStatus)))
 	mux.Handle("GET /admin/settings/security", a.requireAdmin(http.HandlerFunc(a.handleSecurityPage)))
 	mux.Handle("POST /admin/settings/security/username", a.requireAdmin(http.HandlerFunc(a.handleSecurityUsername)))
 	mux.Handle("POST /admin/settings/security/password", a.requireAdmin(http.HandlerFunc(a.handleSecurityPassword)))

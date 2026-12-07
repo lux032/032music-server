@@ -40,6 +40,18 @@ const (
 // mount) and destructive reconciliation is refused.
 const missingGuardRatio = 0.5
 
+type IngestAlbumDelta struct {
+	AlbumID     int64
+	AddedTracks int
+	NewAlbum    bool
+}
+
+type IngestDelta struct {
+	ScanJobID int64
+	ScanType  string
+	Albums    []IngestAlbumDelta
+}
+
 type Manager struct {
 	baseCtx               context.Context
 	store                 *storage.Store
@@ -50,6 +62,7 @@ type Manager struct {
 	mu                    sync.Mutex
 	running               bool
 	onComplete            func()
+	onIngest              func(context.Context, IngestDelta)
 	readMetadata          func(string) (metadata.AudioMetadata, error)
 	probeAudio            func(string, string) metadata.AudioProps
 	updateAudioProbe      func(context.Context, int64, string, metadata.AudioProps, bool) error
@@ -121,6 +134,12 @@ func (m *Manager) shouldPurge(ctx context.Context, scanType string) bool {
 }
 
 func (m *Manager) SetOnComplete(callback func()) { m.mu.Lock(); m.onComplete = callback; m.mu.Unlock() }
+
+func (m *Manager) SetOnIngest(callback func(context.Context, IngestDelta)) {
+	m.mu.Lock()
+	m.onIngest = callback
+	m.mu.Unlock()
+}
 
 // Running reports whether a scan or album-work refresh is in progress; background
 // jobs that read audio files (e.g. acoustic analysis) yield while it is true.
@@ -214,7 +233,7 @@ func (m *Manager) start(ctx context.Context, scanType string, identity, legacyCr
 				m.mu.Unlock()
 			}
 		}()
-		completed := m.run(m.baseCtx, jobID, scanType, legacyCreators)
+		completed := m.run(m.baseCtx, jobID, scanType, identity, legacyCreators)
 		_ = m.store.CheckReleaseGroupRebuildFailure(m.baseCtx, jobID)
 		m.mu.Lock()
 		m.running = false
@@ -273,7 +292,7 @@ func newScanArtworkCache() *scanArtworkCache {
 	}
 }
 
-func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyCreators bool) bool {
+func (m *Manager) run(ctx context.Context, jobID int64, scanType string, identity, legacyCreators bool) bool {
 	// Capture the pre-discovery snapshot of track delete rules before walking
 	// disk so post-scan pruning never drops rules created or replaced mid-scan.
 	preScanTrackRules, err := m.store.LoadTrackDeleteRuleSnapshot(ctx, m.library.ID)
@@ -310,6 +329,7 @@ func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyC
 		m.fail(ctx, jobID, err)
 		return false
 	}
+	suppressIngest := len(snapshot) == 0 || identity || legacyCreators
 	blockedTrackPaths, err := m.store.LoadTrackDeleteRulePaths(ctx, m.library.ID)
 	if err != nil {
 		m.fail(ctx, jobID, err)
@@ -413,10 +433,13 @@ func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyC
 		}
 	}
 
+	var ingestAlbums []IngestAlbumDelta
 	if !cancelled && len(toImport) > 0 {
-		pipeCancelled := m.runImportPipeline(ctx, jobID, toImport, discovered.lrcPaths, legacyCreators, seenRel, &processed, &skipped, &ruleSkipped, &failed, flushProgress)
+		pipeCancelled, importedAlbums := m.runImportPipeline(ctx, jobID, toImport, discovered.lrcPaths, legacyCreators, !suppressIngest, seenRel, &processed, &skipped, &ruleSkipped, &failed, flushProgress)
 		if pipeCancelled {
 			cancelled = true
+		} else {
+			ingestAlbums = importedAlbums
 		}
 	}
 
@@ -504,11 +527,38 @@ func (m *Manager) run(ctx context.Context, jobID int64, scanType string, legacyC
 	if _, refreshErr := m.store.RefreshAlbumWorks(ctx, false); refreshErr != nil {
 		m.logger.Error("refresh album works", "error", refreshErr)
 	}
-	if err = m.store.FinishScanJob(ctx, jobID, "completed", missing, ""); err != nil {
-		m.logger.Error("finish scan job", "error", err)
+	finishErr := m.store.FinishScanJob(ctx, jobID, "completed", missing, "")
+	if finishErr != nil {
+		m.logger.Error("finish scan job", "error", finishErr)
 	}
 	m.logger.Info("library scan completed", "jobId", jobID, "discovered", len(discovered.files), "processed", processed, "skipped", skipped, "ruleSkipped", ruleSkipped, "failed", failed, "missing", missing)
+	// Persist ingest notifications synchronously while scan exclusivity is still
+	// held and only after FinishScanJob succeeded, so album totals cannot be
+	// mutated by a subsequent scan and graceful shutdown cannot drop the delta.
+	if finishErr == nil && !suppressIngest && len(ingestAlbums) > 0 {
+		m.mu.Lock()
+		ingestCallback := m.onIngest
+		m.mu.Unlock()
+		if ingestCallback != nil {
+			m.invokeIngestCallback(ctx, ingestCallback, IngestDelta{
+				ScanJobID: jobID,
+				ScanType:  scanType,
+				Albums:    ingestAlbums,
+			})
+		}
+	}
 	return true
+}
+
+func (m *Manager) invokeIngestCallback(ctx context.Context, callback func(context.Context, IngestDelta), delta IngestDelta) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			m.logger.Error("panic in scan ingest callback", "panic", recovered, "stack", string(debug.Stack()))
+		}
+	}()
+	ingestCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	callback(ingestCtx, delta)
 }
 
 func (m *Manager) runImportPipeline(
@@ -517,10 +567,11 @@ func (m *Manager) runImportPipeline(
 	toImport []discoveredFile,
 	lrcPaths map[string]struct{},
 	legacyCreators bool,
+	trackIngest bool,
 	seenRel map[string]struct{},
 	processed, skipped, ruleSkipped, failed *int64,
 	flushProgress func(current string),
-) bool {
+) (bool, []IngestAlbumDelta) {
 	readMetadata := m.readMetadata
 	if readMetadata == nil {
 		readMetadata = metadata.Read
@@ -606,6 +657,9 @@ func (m *Manager) runImportPipeline(
 
 	batch := make([]preparedImport, 0, scanBatchSize)
 	cancelled := false
+	ingestIdx := make(map[int64]int)
+	createdAlbums := make(map[int64]bool)
+	var ingestAlbums []IngestAlbumDelta
 	flushBatch := func() {
 		if len(batch) == 0 {
 			return
@@ -642,6 +696,29 @@ func (m *Manager) runImportPipeline(
 			default:
 				*processed++
 				seenRel[item.rel] = struct{}{}
+				if trackIngest && res.AlbumID > 0 {
+					if res.NewAlbum {
+						createdAlbums[res.AlbumID] = true
+						if idx, ok := ingestIdx[res.AlbumID]; ok {
+							ingestAlbums[idx].NewAlbum = true
+						}
+					}
+					if res.NewTrack {
+						if idx, ok := ingestIdx[res.AlbumID]; ok {
+							ingestAlbums[idx].AddedTracks++
+							if createdAlbums[res.AlbumID] {
+								ingestAlbums[idx].NewAlbum = true
+							}
+						} else {
+							ingestIdx[res.AlbumID] = len(ingestAlbums)
+							ingestAlbums = append(ingestAlbums, IngestAlbumDelta{
+								AlbumID:     res.AlbumID,
+								AddedTracks: 1,
+								NewAlbum:    createdAlbums[res.AlbumID],
+							})
+						}
+					}
+				}
 			}
 			flushProgress(item.rel)
 		}
@@ -711,12 +788,15 @@ loop:
 		for range results {
 		}
 		workerWG.Wait()
-		return true
+		return true, nil
 	}
 	drainOrdered()
 	flushBatch()
 	workerWG.Wait()
-	return cancelled || ctx.Err() != nil
+	if cancelled || ctx.Err() != nil {
+		return true, nil
+	}
+	return false, ingestAlbums
 }
 
 func (m *Manager) discover() (discoveredLibrary, error) {

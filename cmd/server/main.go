@@ -32,6 +32,7 @@ import (
 	"github.com/lux032/032music-server/internal/sourcegate"
 	"github.com/lux032/032music-server/internal/storage"
 	"github.com/lux032/032music-server/internal/tagging"
+	"github.com/lux032/032music-server/internal/telegram"
 	"github.com/lux032/032music-server/internal/upnp"
 	"github.com/lux032/032music-server/internal/websearch"
 )
@@ -328,6 +329,10 @@ func run() error {
 	listenBrainzService := listenbrainz.NewService(db, logger)
 	listenBrainzService.Start(rootCtx)
 	app.SetListenBrainz(listenBrainzService)
+	telegramService := telegram.NewService(db, logger)
+	telegramService.Start(rootCtx)
+	app.SetTelegramNotifier(telegramService)
+	scannerManager.SetOnIngest(telegramService.HandleScanIngest)
 	// Sonos/DLNA casting: discovery runs on demand (device list requests).
 	castManager := upnp.NewManager(upnp.Options{StaticDevices: cfg.CastDevices, DisableSSDP: !cfg.CastSSDP, Logger: logger})
 	defer castManager.Close()
@@ -403,6 +408,7 @@ func run() error {
 		acquisitionService.Wait()
 		lastFMService.Wait()
 		listenBrainzService.Wait()
+		telegramService.Wait()
 		analysisService.Wait()
 		loudnessService.Wait()
 		taggingService.Wait()

@@ -96,6 +96,7 @@
       <p class="admin-nav-section">集成与模型配置</p>
       <a href="/admin/settings/metadata" data-nav="settings" class="{{if or (eq .Nav "settings") (eq .Nav "acquisition-settings")}}active{{end}}"{{if or (eq .Nav "settings") (eq .Nav "acquisition-settings")}} aria-current="page"{{end}} title="数据来源与同步" aria-label="数据来源与同步"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-globe"></use></svg> 数据来源与同步</a>
       <a href="/admin/settings/acquisition" data-nav="acquisition-settings" data-domain-shortcut class="{{if eq .Nav "acquisition-settings"}}active{{end}}"{{if eq .Nav "acquisition-settings"}} aria-current="page"{{end}} title="资源获取集成" aria-label="资源获取集成"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-download"></use></svg> 资源获取集成</a>
+      <a href="/admin/settings/notifications" data-nav="notifications" class="{{if eq .Nav "notifications"}}active{{end}}"{{if eq .Nav "notifications"}} aria-current="page"{{end}} title="消息通知" aria-label="消息通知"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-bell"></use></svg> 消息通知</a>
       <a href="/admin/settings/ai" data-nav="ai-settings" class="{{if eq .Nav "ai-settings"}}active{{end}}"{{if eq .Nav "ai-settings"}} aria-current="page"{{end}} title="AI 设置中心" aria-label="AI 设置中心"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-ai"></use></svg> AI 设置中心</a>
 
       <p class="admin-nav-section">系统与安全</p>
@@ -160,6 +161,7 @@
       <p>集成与模型配置</p>
       <a href="/admin/settings/metadata" data-nav="settings" class="{{if eq .Nav "settings"}}active{{end}}"{{if eq .Nav "settings"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-globe"></use></svg> 数据来源与同步</a>
       <a href="/admin/settings/acquisition" data-nav="acquisition-settings" class="{{if eq .Nav "acquisition-settings"}}active{{end}}"{{if eq .Nav "acquisition-settings"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-download"></use></svg> 资源获取集成</a>
+      <a href="/admin/settings/notifications" data-nav="notifications" class="{{if eq .Nav "notifications"}}active{{end}}"{{if eq .Nav "notifications"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-bell"></use></svg> 消息通知</a>
       <a href="/admin/settings/ai" data-nav="ai-settings" class="{{if eq .Nav "ai-settings"}}active{{end}}"{{if eq .Nav "ai-settings"}} aria-current="page"{{end}}><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-ai"></use></svg> AI 设置中心</a>
       <p class="mobile-nav-section">系统与安全</p>
       <a href="/admin/backups" data-nav="backups" class="{{if eq .Nav "backups"}}active{{end}}"{{if eq .Nav "backups"}} aria-current="page"{{end}} title="数据库备份与恢复" aria-label="数据库备份与恢复"><svg class="icon" aria-hidden="true"><use href="{{assetIconsSVG}}#icon-settings"></use></svg> 数据库备份与恢复</a>

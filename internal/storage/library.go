@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -627,10 +628,15 @@ func (s *Store) ListScanErrorsPage(ctx context.Context, scanJobID int64, limit, 
 }
 
 // ImportResult reports the per-track outcome of ImportTrackBatchDetailed.
-// RuleSkipped is true when an active album_key_rules(action='delete') rule
-// suppressed importing the track (with Err == nil).
+// RuleSkipped is true when an active album_key_rules(action='delete') or
+// track_delete_rules rule suppressed importing the track (with Err == nil).
+// AlbumID, NewTrack, and NewAlbum identify newly created rows for ingest
+// delta consumers without miscounting rescans, tag updates, or recoveries.
 type ImportResult struct {
 	RuleSkipped bool
+	AlbumID     int64
+	NewTrack    bool
+	NewAlbum    bool
 	Err         error
 }
 
@@ -695,7 +701,7 @@ func (s *Store) ImportTrackBatchDetailed(ctx context.Context, inputs []ImportInp
 		}
 		trackArtists := make(map[string]int64)
 		trackAlbums := make(map[int64]struct{}, 2)
-		ruleSkipped, trackErr := importTrackTx(ctx, tx, input, batch.artists, trackArtists, trackAlbums)
+		res, trackErr := importTrackTx(ctx, tx, input, batch.artists, trackArtists, trackAlbums)
 		if trackErr != nil {
 			if _, rbErr := tx.ExecContext(ctx, `ROLLBACK TO import_track`); rbErr != nil {
 				return nil, rbErr
@@ -709,7 +715,7 @@ func (s *Store) ImportTrackBatchDetailed(ctx context.Context, inputs []ImportInp
 		if _, err = tx.ExecContext(ctx, `RELEASE import_track`); err != nil {
 			return nil, err
 		}
-		results[i] = ImportResult{RuleSkipped: ruleSkipped}
+		results[i] = res
 		for k, id := range trackArtists {
 			batch.artists[k] = id
 		}
@@ -733,15 +739,15 @@ func (s *Store) ImportTrackBatchDetailed(ctx context.Context, inputs []ImportInp
 	return results, nil
 }
 
-func importTrackTx(ctx context.Context, tx *sql.Tx, input ImportInput, batchArtists, trackArtists map[string]int64, trackAlbums map[int64]struct{}) (bool, error) {
+func importTrackTx(ctx context.Context, tx *sql.Tx, input ImportInput, batchArtists, trackArtists map[string]int64, trackAlbums map[int64]struct{}) (ImportResult, error) {
 	// File-level single-track delete rules take effect even when callers invoke
 	// ImportTrack directly or concurrently with a track deletion.
 	trackBlocked, err := hasTrackDeleteRule(ctx, tx, input.LibraryID, input.RelativePath)
 	if err != nil {
-		return false, fmt.Errorf("track delete rule: %w", err)
+		return ImportResult{}, fmt.Errorf("track delete rule: %w", err)
 	}
 	if trackBlocked {
-		return true, nil
+		return ImportResult{RuleSkipped: true}, nil
 	}
 	input.Metadata.Artists = metadata.ArtistNames(input.Metadata.Raw, input.Metadata.Artists)
 	input.Metadata.AlbumArtists = metadata.AlbumArtistNames(input.Metadata.Raw, input.Metadata.AlbumArtists)
@@ -771,29 +777,30 @@ func importTrackTx(ctx context.Context, tx *sql.Tx, input ImportInput, batchArti
 	// either points at the merged album or marks the files as removed.
 	rule, hasRule, err := lookupAlbumKeyRule(ctx, tx, input.LibraryID, groupKey)
 	if err != nil {
-		return false, fmt.Errorf("album key rule: %w", err)
+		return ImportResult{}, fmt.Errorf("album key rule: %w", err)
 	}
 	if hasRule && rule.action == "delete" {
-		return true, nil
+		return ImportResult{RuleSkipped: true}, nil
 	}
 	var albumID int64
+	var newAlbum bool
 	if hasRule && rule.action == "merge" {
 		if err = tx.QueryRowContext(ctx, `SELECT id FROM albums WHERE id=?`, rule.target).Scan(&albumID); err != nil {
-			return false, fmt.Errorf("merged album %d: %w", rule.target, err)
+			return ImportResult{}, fmt.Errorf("merged album %d: %w", rule.target, err)
 		}
-	} else if albumID, err = upsertScannedAlbum(ctx, tx, input.LibraryID, groupKey, m, discCount, performedBy, albumType, albumTypeSource, version, releaseDate, originalDate, label, catalog, country, batchArtists, trackArtists); err != nil {
-		return false, err
+	} else if albumID, newAlbum, err = upsertScannedAlbum(ctx, tx, input.LibraryID, groupKey, m, discCount, performedBy, albumType, albumTypeSource, version, releaseDate, originalDate, label, catalog, country, batchArtists, trackArtists); err != nil {
+		return ImportResult{}, err
 	}
 
 	// Set artist reading_name from sort tags (only when single artist to avoid misattribution)
 	if m.AlbumArtistSort != "" && len(m.AlbumArtists) == 1 {
 		ids, idErr := ensureArtistsCached(ctx, tx, m.AlbumArtists, batchArtists, trackArtists)
 		if idErr != nil {
-			return false, idErr
+			return ImportResult{}, idErr
 		}
 		if len(ids) == 1 {
 			if _, err = tx.ExecContext(ctx, `UPDATE artists SET reading_name=? WHERE id=? AND reading_name IS NULL`, m.AlbumArtistSort, ids[0]); err != nil {
-				return false, err
+				return ImportResult{}, err
 			}
 		}
 	}
@@ -801,16 +808,31 @@ func importTrackTx(ctx context.Context, tx *sql.Tx, input ImportInput, batchArti
 		trackArtistIDs, taErr := ensureArtistsCached(ctx, tx, m.Artists, batchArtists, trackArtists)
 		if taErr == nil && len(trackArtistIDs) == 1 {
 			if _, err = tx.ExecContext(ctx, `UPDATE artists SET reading_name=? WHERE id=? AND reading_name IS NULL`, m.ArtistSort, trackArtistIDs[0]); err != nil {
-				return false, err
+				return ImportResult{}, err
 			}
 		}
 	}
-	return false, importTrackIntoAlbum(ctx, tx, input, albumID, batchArtists, trackArtists, trackAlbums)
+	var newTrack bool
+	if err = importTrackIntoAlbum(ctx, tx, input, albumID, batchArtists, trackArtists, trackAlbums, &newTrack); err != nil {
+		return ImportResult{}, err
+	}
+	return ImportResult{
+		AlbumID:  albumID,
+		NewTrack: newTrack,
+		NewAlbum: newAlbum,
+	}, nil
 }
 
 // upsertScannedAlbum creates or refreshes the album for a grouping key and
 // rewrites its album artists from the file tags.
-func upsertScannedAlbum(ctx context.Context, tx *sql.Tx, libraryID int64, groupKey string, m metadata.AudioMetadata, discCount int, performedBy, albumType, albumTypeSource, version, releaseDate, originalDate, label, catalog, country string, batchArtists, trackArtists map[string]int64) (int64, error) {
+func upsertScannedAlbum(ctx context.Context, tx *sql.Tx, libraryID int64, groupKey string, m metadata.AudioMetadata, discCount int, performedBy, albumType, albumTypeSource, version, releaseDate, originalDate, label, catalog, country string, batchArtists, trackArtists map[string]int64) (int64, bool, error) {
+	var existingID int64
+	checkErr := tx.QueryRowContext(ctx, `SELECT id FROM albums WHERE library_id=? AND grouping_key=?`, libraryID, groupKey).Scan(&existingID)
+	if checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
+		return 0, false, checkErr
+	}
+	isNewAlbum := errors.Is(checkErr, sql.ErrNoRows)
+
 	// Tag-missing values normally keep the previously stored one (COALESCE),
 	// but a stored value still containing NUL/C0 control characters (D-9) is
 	// known-dirty and is replaced even by NULL: keeping it would pin the
@@ -822,26 +844,26 @@ func upsertScannedAlbum(ctx context.Context, tx *sql.Tx, libraryID int64, groupK
 	keepEnrichedType := `excluded.album_type_source IS NULL AND albums.album_type_source='` + albumTypeSourceEnrichment + `'`
 	_, err := tx.ExecContext(ctx, `INSERT INTO albums(library_id,title,sort_title,grouping_key,release_year,disc_count,performed_by,album_type,album_type_source,version,release_date,original_release_date,label,catalog_number,country,is_compilation,is_live,is_bootleg) VALUES(?,?,?,?,NULLIF(?,0),?,?,?,NULLIF(?,''),?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),?,?,?) ON CONFLICT(library_id,grouping_key) DO UPDATE SET title=excluded.title,sort_title=excluded.sort_title,release_year=excluded.release_year,disc_count=MAX(albums.disc_count,excluded.disc_count),performed_by=excluded.performed_by,album_type=CASE WHEN `+keepEnrichedType+` THEN albums.album_type ELSE excluded.album_type END,album_type_source=CASE WHEN `+keepEnrichedType+` THEN albums.album_type_source ELSE excluded.album_type_source END,`+tagColumnUpdate("version")+`,`+tagColumnUpdate("release_date")+`,`+tagColumnUpdate("original_release_date")+`,`+tagColumnUpdate("label")+`,`+tagColumnUpdate("catalog_number")+`,`+tagColumnUpdate("country")+`,is_compilation=excluded.is_compilation,is_live=excluded.is_live,is_bootleg=excluded.is_bootleg,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`, libraryID, m.Album, metadata.Normalize(m.Album), groupKey, m.Year, discCount, performedBy, albumType, albumTypeSource, version, releaseDate, originalDate, label, catalog, country, boolInt(albumType == "compilation"), boolInt(albumType == "live"), boolInt(albumType == "bootleg"))
 	if err != nil {
-		return 0, fmt.Errorf("upsert album: %w", err)
+		return 0, false, fmt.Errorf("upsert album: %w", err)
 	}
 	var albumID int64
 	if err = tx.QueryRowContext(ctx, `SELECT id FROM albums WHERE library_id=? AND grouping_key=?`, libraryID, groupKey).Scan(&albumID); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	albumArtistIDs, err := ensureArtistsCached(ctx, tx, m.AlbumArtists, batchArtists, trackArtists)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	albumArtistIDs, albumExpanded, err := expandActiveCreditSplitsTx(ctx, tx, albumArtistIDs)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM album_artists WHERE album_id=?`, albumID); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	for i, id := range albumArtistIDs {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO album_artists(album_id,artist_id,position) VALUES(?,?,?)`, albumID, id, i); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	var credit any
@@ -849,14 +871,14 @@ func upsertScannedAlbum(ctx context.Context, tx *sql.Tx, libraryID int64, groupK
 		credit = scannedArtistCredit(m.Raw, m.AlbumArtists, albumArtistIDs, true)
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE albums SET artist_credit=? WHERE id=? AND artist_credit IS NOT ?`, credit, albumID, credit); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return albumID, nil
+	return albumID, isNewAlbum, nil
 }
 
 // importTrackIntoAlbum writes the track, its file row and its relations into
 // the resolved album within the caller's transaction (without committing tx).
-func importTrackIntoAlbum(ctx context.Context, tx *sql.Tx, input ImportInput, albumID int64, batchArtists, trackArtists map[string]int64, trackAlbums map[int64]struct{}) error {
+func importTrackIntoAlbum(ctx context.Context, tx *sql.Tx, input ImportInput, albumID int64, batchArtists, trackArtists map[string]int64, trackAlbums map[int64]struct{}, newTrack *bool) error {
 	m := input.Metadata
 	var err error
 
@@ -868,6 +890,9 @@ func importTrackIntoAlbum(ctx context.Context, tx *sql.Tx, input ImportInput, al
 	var trackID, previousAlbumID int64
 	err = tx.QueryRowContext(ctx, `SELECT af.track_id,t.album_id FROM audio_files af JOIN tracks t ON t.id=af.track_id WHERE af.library_id=? AND af.relative_path=?`, input.LibraryID, input.RelativePath).Scan(&trackID, &previousAlbumID)
 	if err == sql.ErrNoRows || trackID == 0 {
+		if newTrack != nil {
+			*newTrack = true
+		}
 		result, e := tx.ExecContext(ctx, `INSERT INTO tracks(album_id,title,sort_title,reading_title,disc_number,track_number,duration_ms,release_date,composer,lyricist,arranger,track_type,lyrics) VALUES(?,?,?,NULLIF(?,''),?,?,?,NULLIF(?,''),?,?,?,?,?)`, albumID, m.Title, trackSortTitle, trackReadingTitle, m.DiscNumber, m.TrackNumber, m.DurationMillis, yearDate(m.Year), m.Composer, m.Lyricist, m.Arranger, m.TrackType, m.Lyrics)
 		if e != nil {
 			return e

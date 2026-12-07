@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  {{template "head" .}}
+  <title>消息通知 · 032</title>
+  <script defer src="{{assetNotificationsSettingsJS}}"></script>
+</head>
+<body class="roon-shell" data-nav="{{.Nav}}">
+  {{template "sidebar" .}}
+  {{template "nowplaying" .}}
+  <main id="app-main" class="admin-wrap notifications-main">
+    <header class="admin-header browser-header notifications-header">
+      <div>
+        <h1>消息通知</h1>
+        <p class="result-count">当曲库扫描发现新音乐入库时，通过 Telegram Bot 按专辑为单位推送精简纯文本消息。</p>
+      </div>
+      <div class="notifications-header-actions">
+        <button type="button" class="secondary-button" data-telegram-test-btn {{if not .Configured}}disabled{{end}}>发送测试消息</button>
+      </div>
+    </header>
+
+    {{if .Notice}}<div class="toast" role="status">{{.Notice}}</div>{{end}}
+
+    <form method="post" action="/admin/settings/notifications" class="notifications-form">
+      <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
+
+      <div class="notifications-grid">
+        <section class="card notifications-card">
+          <div class="card-head">
+            <h2 class="card-title">Telegram Bot 凭据</h2>
+          </div>
+          <label class="switch switch-row">
+            <input type="checkbox" name="enabled" {{if .Settings.Enabled}}checked{{end}}>
+            <span>启用新音乐入库通知</span>
+          </label>
+          <p class="notifications-hint">关闭期间不会向队列积压历史入库事件；首次空库建库、发行组身份重建与旧创作者转换扫描默认静默。</p>
+          <div class="form-grid">
+            <label>Bot Token
+              <input type="password" name="bot_token" value="" autocomplete="new-password" placeholder="{{if .Settings.BotTokenSet}}已保存（留空保留原值）{{else}}由 @BotFather 获取的 Token{{end}}">
+            </label>
+            <label class="inline-check">
+              <input type="checkbox" name="clear_token">
+              <span>清除已保存的 Bot Token（同时停用通知）</span>
+            </label>
+            <label>自定义 API Base URL（可选）
+              <input type="url" name="api_base_url" value="{{.Settings.APIBaseURL}}" placeholder="{{.DefaultAPI}}">
+            </label>
+          </div>
+          <p class="notifications-hint">留空默认使用官方地址 <code>{{.DefaultAPI}}</code>；支持自建反代地址，底层自动遵循容器 <code>HTTP_PROXY</code> / <code>HTTPS_PROXY</code> 环境变量。</p>
+        </section>
+
+        <section class="card notifications-card">
+          <div class="card-head">
+            <h2 class="card-title">推送目标与聚合策略</h2>
+          </div>
+          <div class="form-grid">
+            <label>目标 Chat ID
+              <input type="text" name="chat_id" value="{{.Settings.ChatID}}" autocomplete="off" placeholder="个人 ID、群组 ID（-100...）或频道 @username">
+            </label>
+            <label>话题 ID / message_thread_id（可选）
+              <input type="number" name="message_thread_id" min="1" step="1" value="{{if gt .Settings.MessageThreadID 0}}{{.Settings.MessageThreadID}}{{end}}" placeholder="普通私聊或非话题群留空">
+            </label>
+            <label>批量合并阈值（{{.MinThreshold}}–{{.MaxThreshold}} 张专辑）
+              <input type="number" name="batch_collapse_threshold" min="{{.MinThreshold}}" max="{{.MaxThreshold}}" step="1" value="{{.Settings.BatchCollapseThreshold}}">
+            </label>
+          </div>
+          <p class="notifications-hint">单次扫描新增专辑数不超过阈值时逐张发送（区分「新专辑入库」与「专辑新增曲目」）；超过阈值自动合并为 1 条汇总消息，不含封面与外链。</p>
+        </section>
+
+        <section class="card notifications-card notifications-status-card" data-telegram-status-card>
+          <div class="card-head">
+            <h2 class="card-title">投递状态与验证</h2>
+            <span class="notifications-badge {{if and .Settings.Enabled .Configured}}is-on{{else if .Configured}}is-paused{{else}}is-idle{{end}}" data-telegram-state-badge>
+              {{if and .Settings.Enabled .Configured}}已启用{{else if .Configured}}已配置（未启用）{{else}}未配置{{end}}
+            </span>
+          </div>
+
+          {{if not .Configured}}
+          <div class="zero-state notifications-zero-state">
+            <div class="notifications-zero-ic" aria-hidden="true">
+              <svg class="icon"><use href="{{assetIconsSVG}}#icon-bell"></use></svg>
+            </div>
+            <strong>尚未配置 Telegram Bot</strong>
+            <p>填写 Bot Token 与目标 Chat ID 并保存后，即可发送测试消息并开启入库自动推送。</p>
+          </div>
+          {{else}}
+          <div class="notifications-kpi-row">
+            <div class="notifications-kpi">
+              <small>待发队列</small>
+              <strong data-telegram-pending>{{.Stats.Pending}}</strong>
+            </div>
+            <div class="notifications-kpi">
+              <small>失败记录</small>
+              <strong data-telegram-failed>{{.Stats.Failed}}</strong>
+            </div>
+            <div class="notifications-kpi">
+              <small>最近成功发送</small>
+              <strong class="notifications-kpi-time" data-telegram-last-sent>{{if .Settings.LastSentAt}}{{.Settings.LastSentAt}}{{else}}尚未发送{{end}}</strong>
+            </div>
+          </div>
+
+          {{if .Settings.LastError}}
+          <div class="notifications-error-box" role="alert" data-telegram-last-error>
+            <strong>最近投递异常</strong>
+            <p>{{.Settings.LastError}}</p>
+            {{if .Settings.LastErrorAt}}<small>发生于 {{.Settings.LastErrorAt}}</small>{{end}}
+          </div>
+          {{else if gt .Stats.Failed 0}}
+          <div class="notifications-warning-note" role="alert" data-telegram-queue-warning>
+            <strong>存在 {{.Stats.Failed}} 条历史失败通知</strong>
+            <p>最近一次连通正常，但下方失败队列中仍有未处理条目，请点击重试或清空。</p>
+          </div>
+          {{else if gt .Stats.Pending 0}}
+          <div class="notifications-pending-note" data-telegram-queue-pending>
+            <p>当前有 {{.Stats.Pending}} 条通知正在排队投递中。</p>
+          </div>
+          {{else}}
+          <div class="notifications-healthy-note" data-telegram-healthy>
+            <div class="notifications-healthy-ic" aria-hidden="true">
+              <svg class="icon"><use href="{{assetIconsSVG}}#icon-check"></use></svg>
+            </div>
+            <p>投递通道正常，无未处理错误。</p>
+          </div>
+          {{end}}
+          {{end}}
+
+          <div class="notifications-test-bar">
+            <button type="button" class="secondary-button" data-telegram-test-btn {{if not .Configured}}disabled{{end}}>发送测试消息</button>
+            <p class="notifications-test-status" role="status" aria-live="polite" data-telegram-test-status></p>
+          </div>
+        </section>
+      </div>
+
+      <div class="card-foot notifications-save-foot">
+        <button type="submit" class="primary-button">保存通知设置</button>
+      </div>
+    </form>
+
+    {{if .FailedItems}}
+    <section class="card notifications-failed-section" aria-label="失败投递队列">
+      <div class="card-head notifications-failed-head">
+        <div>
+          <h2 class="card-title">失败投递队列（{{.Stats.Failed}}）</h2>
+          <p class="notifications-hint">命中配置/权限错误或达到最大重试次数的消息会保留在此，修复配置后可一键重新发送。</p>
+        </div>
+        <div class="notifications-failed-actions">
+          <form method="post" action="/admin/settings/notifications/retry">
+            <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
+            <button type="submit" class="secondary-button compact-button">重试全部失败</button>
+          </form>
+          <form method="post" action="/admin/settings/notifications/clear-failed">
+            <input type="hidden" name="csrfToken" value="{{.CSRFToken}}">
+            <button type="submit" class="secondary-button compact-button">清空失败记录</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="notifications-failed-list">
+        {{range .FailedItems}}
+        <article class="notifications-failed-item">
+          <div class="notifications-failed-meta">
+            <span class="notifications-kind-tag">{{if eq .Kind "summary"}}批量汇总{{else}}单专辑{{end}}</span>
+            <small>重试 {{.Attempts}} 次 · {{.UpdatedAt}}</small>
+          </div>
+          <pre class="notifications-failed-preview">{{.MessageText}}</pre>
+          {{if .LastError}}<p class="notifications-failed-reason">{{.LastError}}</p>{{end}}
+        </article>
+        {{end}}
+      </div>
+    </section>
+    {{end}}
+  </main>
+</body>
+</html>
