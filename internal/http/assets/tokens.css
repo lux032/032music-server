@@ -191,3 +191,12 @@
 }
 
 body.np-collapsed { --content-right: 0px; }
+
+/* Theme-adaptive 032 Rhythm brand icon (switches instantaneously with data-theme). */
+.brand-rhythm-svg { display: block; flex: none; }
+.brand-rhythm-svg .rhythm-tile { fill: #f4f4f6; stroke: #d8d8e0; }
+.brand-rhythm-svg .rhythm-dot  { fill: #5b47e0; }
+.brand-rhythm-svg .rhythm-bar  { fill: #111115; }
+:root[data-theme="dark"] .brand-rhythm-svg .rhythm-tile { fill: #0f0f13; stroke: #262632; }
+:root[data-theme="dark"] .brand-rhythm-svg .rhythm-dot  { fill: #8d7dff; }
+:root[data-theme="dark"] .brand-rhythm-svg .rhythm-bar  { fill: #f4f4f6; }

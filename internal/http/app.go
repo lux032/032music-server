@@ -467,9 +467,9 @@ func NewApp(cfg config.Config, store *storage.Store, scannerManager *scanner.Man
 		"assetSetupJS":               func() string { return assets.assetURL("setup.js") },
 		"assetThemeJS":               func() string { return assets.assetURL("theme.js") },
 		"assetFaviconICO":            func() string { return assets.assetURL("favicon.ico") },
+		"assetFaviconSVG":            func() string { return assets.assetURL("favicon.svg") },
 		"assetIcon192":               func() string { return assets.assetURL("icon-192.png") },
 		"assetAppleIcon":             func() string { return assets.assetURL("apple-touch-icon.png") },
-		"assetBrandIcon":             func() string { return assets.assetURL("icon-96.png") },
 		"appBuild":                   func() string { return assets.hash },
 		// thumb appends a thumbnail size parameter to an artwork or artist
 		// image URL. Empty URLs stay empty so {{if}} guards keep working.
@@ -1010,6 +1010,9 @@ func (a *App) Handler() http.Handler {
 	// directly), so the root path serves the same embedded icon.
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		a.assets.serveNamed(w, r, "favicon.ico", "public, max-age=86400")
+	})
+	mux.HandleFunc("GET /favicon.svg", func(w http.ResponseWriter, r *http.Request) {
+		a.assets.serveNamed(w, r, "favicon.svg", "public, max-age=86400")
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/home", http.StatusSeeOther)

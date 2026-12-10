@@ -1,4 +1,10 @@
-<p align="center"><img src="docs/images/icon-v2.png" alt="032 Music Server" width="128" height="128"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-v2.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/icon-v2-light.png">
+    <img src="docs/images/icon-v2.png" alt="032 Music Server" width="128" height="128">
+  </picture>
+</p>
 
 # 032 Music Server
 

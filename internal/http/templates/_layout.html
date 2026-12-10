@@ -5,8 +5,9 @@
 <meta name="csrf-token" content="{{.CSRFToken}}">
 <meta name="app-build" content="{{appBuild}}">
 <meta name="icon-sprite" content="{{assetIconsSVG}}">
-<link rel="icon" href="{{assetFaviconICO}}" sizes="16x16 32x32 48x48">
+<link rel="icon" href="{{assetFaviconICO}}" sizes="32x32">
 <link rel="icon" type="image/png" href="{{assetIcon192}}" sizes="192x192">
+<link rel="icon" type="image/svg+xml" href="{{assetFaviconSVG}}" sizes="any">
 <link rel="apple-touch-icon" href="{{assetAppleIcon}}">
 <script src="{{assetThemeJS}}"></script>
 <link rel="stylesheet" href="{{assetTokensCSS}}">
@@ -27,7 +28,12 @@
 <aside class="sidebar{{if .IsAdminNav}} is-admin-workspace{{end}}" id="app-sidebar">
   <div class="brand-row">
   <a class="wordmark" href="{{if .IsAdminNav}}/admin{{else}}/admin/home{{end}}" id="sidebar-wordmark">
-    <img class="wordmark-icon" src="{{assetBrandIcon}}" alt="" width="28" height="28">
+    <svg class="wordmark-icon brand-rhythm-svg" viewBox="0 0 256 256" width="28" height="28" aria-hidden="true">
+      <rect class="rhythm-tile" x="3" y="3" width="250" height="250" rx="56" stroke-width="6"/>
+      <circle class="rhythm-dot" cx="62" cy="170" r="22.5"/>
+      <rect class="rhythm-bar" x="106" y="60" width="44" height="132" rx="22"/>
+      <rect class="rhythm-bar" x="172" y="104" width="44" height="88" rx="22"/>
+    </svg>
     <span>032</span>
     <small class="wordmark-sub-music">MUSIC</small>
     <small class="wordmark-sub-admin">ADMIN</small>

@@ -446,3 +446,79 @@ func TestCSSWideScreenShellAndTokenGuards(t *testing.T) {
 		t.Errorf("pages.css must scope .zero-state .review-hub-zero-ic to outrank base.css .zero-state span")
 	}
 }
+
+func TestAdaptiveFaviconServedAndLinked(t *testing.T) {
+	app, cookie, _ := csrfSessionApp(t)
+	handler := app.Handler()
+
+	// Both root /favicon.svg and versioned asset path must return adaptive SVG.
+	for _, target := range []string{"/favicon.svg", app.assets.assetURL("favicon.svg")} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want %d", target, rec.Code, http.StatusOK)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "image/svg+xml") {
+			t.Fatalf("GET %s Content-Type = %q, want image/svg+xml", target, ct)
+		}
+		if !strings.Contains(rec.Body.String(), "prefers-color-scheme: dark") {
+			t.Fatalf("GET %s missing prefers-color-scheme: dark rule", target)
+		}
+	}
+
+	icoLink := `<link rel="icon" href="` + app.assets.assetURL("favicon.ico") + `" sizes="32x32">`
+	pngLink := `<link rel="icon" type="image/png" href="` + app.assets.assetURL("icon-192.png") + `" sizes="192x192">`
+	svgLink := `<link rel="icon" type="image/svg+xml" href="` + app.assets.assetURL("favicon.svg") + `" sizes="any">`
+
+	checkLinks := func(name, html string) {
+		t.Helper()
+		icoIdx := strings.Index(html, icoLink)
+		pngIdx := strings.Index(html, pngLink)
+		svgIdx := strings.Index(html, svgLink)
+		if icoIdx < 0 || pngIdx < 0 || svgIdx < 0 {
+			t.Fatalf("%s missing expected favicon link markup (ico=%d png=%d svg=%d)", name, icoIdx, pngIdx, svgIdx)
+		}
+		if !(icoIdx < pngIdx && pngIdx < svgIdx) {
+			t.Fatalf("%s favicon link order must be ico -> png -> svg(any) for Chromium SVG preference (ico=%d png=%d svg=%d)", name, icoIdx, pngIdx, svgIdx)
+		}
+	}
+
+	// Shared layout (/admin) and login (/admin/login).
+	for _, tc := range []struct {
+		name   string
+		path   string
+		authed bool
+	}{
+		{name: "admin", path: "/admin", authed: true},
+		{name: "login", path: "/admin/login", authed: false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if tc.authed {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want %d", tc.path, rec.Code, http.StatusOK)
+		}
+		checkLinks(tc.name, rec.Body.String())
+	}
+
+	// Setup template embeds the same adaptive favicon link order and hides the decorative brand icon.
+	setupRaw, err := webFiles.ReadFile("templates/setup.html")
+	if err != nil {
+		t.Fatalf("read templates/setup.html: %v", err)
+	}
+	setupSrc := string(setupRaw)
+	for _, snippet := range []string{
+		`<link rel="icon" href="{{assetFaviconICO}}" sizes="32x32">`,
+		`<link rel="icon" type="image/png" href="{{assetIcon192}}" sizes="192x192">`,
+		`<link rel="icon" type="image/svg+xml" href="{{assetFaviconSVG}}" sizes="any">`,
+		`<svg class="brand-icon brand-rhythm-svg" viewBox="0 0 256 256" width="28" height="28" aria-hidden="true">`,
+	} {
+		if !strings.Contains(setupSrc, snippet) {
+			t.Fatalf("templates/setup.html missing %q", snippet)
+		}
+	}
+}

@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>登录 · 032 Music Server</title>
-  <link rel="icon" href="{{assetFaviconICO}}" sizes="16x16 32x32 48x48">
+  <link rel="icon" href="{{assetFaviconICO}}" sizes="32x32">
   <link rel="icon" type="image/png" href="{{assetIcon192}}" sizes="192x192">
+  <link rel="icon" type="image/svg+xml" href="{{assetFaviconSVG}}" sizes="any">
   <link rel="apple-touch-icon" href="{{assetAppleIcon}}">
   <script src="{{assetThemeJS}}"></script>
   <link rel="stylesheet" href="{{assetTokensCSS}}">
@@ -15,7 +16,12 @@
 </head>
 <body class="login-page">
   <main class="login-card">
-    <img class="brand-mark" src="{{assetBrandIcon}}" alt="032 Music Server" width="56" height="56">
+    <svg class="brand-mark brand-rhythm-svg" viewBox="0 0 256 256" width="56" height="56" role="img" aria-label="032 Music Server">
+      <rect class="rhythm-tile" x="2" y="2" width="252" height="252" rx="56" stroke-width="4"/>
+      <circle class="rhythm-dot" cx="68" cy="166" r="20.5"/>
+      <rect class="rhythm-bar" x="108" y="66" width="40" height="120" rx="20"/>
+      <rect class="rhythm-bar" x="168" y="106" width="40" height="80" rx="20"/>
+    </svg>
     <p class="eyebrow">SELF-HOSTED MUSIC</p>
     <h1>音乐服务器管理面板</h1>
     {{if .TOTP}}

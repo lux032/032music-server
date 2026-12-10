@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="032 Music">
+  <style>
+    .tile { fill: #F4F4F6; stroke: #D6D6DF; }
+    .dot  { fill: #5B47E0; }
+    .bar  { fill: #111115; }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #0F0F13; stroke: #2B2B38; }
+      .dot  { fill: #8D7DFF; }
+      .bar  { fill: #F4F4F6; }
+    }
+  </style>
+  <rect class="tile" x="3" y="3" width="250" height="250" rx="56" stroke-width="6"/>
+  <circle class="dot" cx="62" cy="170" r="22.5"/>
+  <rect class="bar" x="106" y="60" width="44" height="132" rx="22"/>
+  <rect class="bar" x="172" y="104" width="44" height="88" rx="22"/>
+</svg>

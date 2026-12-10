@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{.CSRFToken}}">
   <title>初始化引导 · 032 Music Server</title>
-  <link rel="icon" href="{{assetFaviconICO}}" sizes="16x16 32x32 48x48">
+  <link rel="icon" href="{{assetFaviconICO}}" sizes="32x32">
   <link rel="icon" type="image/png" href="{{assetIcon192}}" sizes="192x192">
+  <link rel="icon" type="image/svg+xml" href="{{assetFaviconSVG}}" sizes="any">
   <link rel="apple-touch-icon" href="{{assetAppleIcon}}">
   <script src="{{assetThemeJS}}"></script>
   <link rel="stylesheet" href="{{assetTokensCSS}}">
@@ -34,7 +35,12 @@
   <header class="setup-header">
     <div class="setup-header-inner">
       <div class="brand">
-        <img class="brand-icon" src="{{assetBrandIcon}}" alt="032 Music Server" width="28" height="28">
+        <svg class="brand-icon brand-rhythm-svg" viewBox="0 0 256 256" width="28" height="28" aria-hidden="true">
+          <rect class="rhythm-tile" x="3" y="3" width="250" height="250" rx="56" stroke-width="6"/>
+          <circle class="rhythm-dot" cx="62" cy="170" r="22.5"/>
+          <rect class="rhythm-bar" x="106" y="60" width="44" height="132" rx="22"/>
+          <rect class="rhythm-bar" x="172" y="104" width="44" height="88" rx="22"/>
+        </svg>
         <span class="brand-word">032 <span class="brand-sub">MUSIC</span></span>
         <span class="brand-divider" aria-hidden="true"></span>
         <span class="brand-context" id="header-context">首次启动初始化</span>
