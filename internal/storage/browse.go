@@ -146,7 +146,7 @@ func (s *Store) hydrateAlbums(ctx context.Context, ids []int64) ([]Album, error)
 	placeholders, args := inClause(ids)
 	byID := make(map[int64]*Album, len(ids))
 
-	base, err := s.db.QueryContext(ctx, `SELECT a.id,COALESCE(a.user_title,a.title),COALESCE(a.user_release_year,a.release_year,0),`+albumDiscCountSQL+`,COALESCE(a.user_performed_by,a.performed_by,''),COALESCE(a.user_album_type,a.album_type,'album'),COALESCE(a.user_version,a.version,''),a.added_at,a.updated_at,a.is_favorite,COALESCE(a.user_album_type,''),COALESCE(a.album_type,''),COALESCE(a.album_type_source,'') FROM albums a WHERE a.id IN (`+placeholders+`)`, args...)
+	base, err := s.db.QueryContext(ctx, `SELECT a.id,COALESCE(a.user_title,a.title),COALESCE(a.user_release_year,a.release_year,0),`+albumDiscCountSQL+`,COALESCE(a.user_performed_by,a.performed_by,''),COALESCE(a.user_album_type,a.album_type,'album'),COALESCE(a.user_version,a.version,''),COALESCE(a.user_release_date,a.release_date,''),COALESCE(a.user_original_release_date,a.original_release_date,''),a.added_at,a.updated_at,a.is_favorite,COALESCE(a.user_album_type,''),COALESCE(a.album_type,''),COALESCE(a.album_type_source,'') FROM albums a WHERE a.id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +155,7 @@ func (s *Store) hydrateAlbums(ctx context.Context, ids []int64) ([]Album, error)
 		v := Album{Artist: "Unknown Artist"}
 		var favorite int
 		in := &releaseKindInput{}
-		if err = base.Scan(&v.ID, &v.Title, &v.Year, &v.DiscCount, &v.PerformedBy, &v.AlbumType, &v.Version, &v.AddedAt, &v.UpdatedAt, &favorite, &in.UserType, &in.StoredType, &in.Source); err != nil {
+		if err = base.Scan(&v.ID, &v.Title, &v.Year, &v.DiscCount, &v.PerformedBy, &v.AlbumType, &v.Version, &v.ReleaseDate, &v.OriginalReleaseDate, &v.AddedAt, &v.UpdatedAt, &favorite, &in.UserType, &in.StoredType, &in.Source); err != nil {
 			base.Close()
 			return nil, err
 		}

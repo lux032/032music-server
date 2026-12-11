@@ -21,7 +21,7 @@ func TestArtistDiscographyRelationsAndDateOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	add("Older personal", "2021-01-01", 2021, []string{"Singer"}, []string{"Singer"}, nil)
+	add("Older personal", "2021-01-01", 2021, []string{"Singer"}, []string{"Singer"}, map[string][]string{"ORIGINALDATE": {"2020-06-15"}})
 	add("Joint", "2024/05/01", 2024, []string{"Singer", "Other"}, []string{"Singer"}, nil)
 	add("Duet", "2024-11-01", 2024, []string{"Other"}, []string{"Singer", "Other"}, nil)
 	add("Duet compilation", "2023-03-01", 2023, []string{"Various Artists"}, []string{"Singer", "Other"}, map[string][]string{"COMPILATION": {"1"}})
@@ -31,7 +31,7 @@ func TestArtistDiscographyRelationsAndDateOrder(t *testing.T) {
 	add("Solo best", "2022-01-01", 2022, []string{"Singer"}, []string{"Singer"}, map[string][]string{"RELEASETYPE": {"compilation"}})
 	add("Year only", "", 2024, []string{"Singer"}, []string{"Singer"}, nil)
 	add("Undated", "", 0, []string{"Singer"}, []string{"Singer"}, nil)
-	add("Edited", "2000-01-01", 2000, []string{"Singer"}, []string{"Singer"}, nil)
+	add("Edited", "2000-01-01", 2000, []string{"Singer"}, []string{"Singer"}, map[string][]string{"ORIGINALDATE": {"1998-01-01"}})
 	add("Composer only", "2026-01-01", 2026, []string{"Other"}, []string{"Other"}, nil)
 	add("Unrelated", "2027-01-01", 2027, []string{"Other"}, []string{"Other"}, nil)
 	var singer int64
@@ -42,7 +42,7 @@ func TestArtistDiscographyRelationsAndDateOrder(t *testing.T) {
 	if _, err := f.store.db.ExecContext(f.ctx, `INSERT INTO track_artists(track_id,artist_id,position,role) SELECT id,?,0,'composer' FROM tracks WHERE album_id=?`, singer, composer); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.UpdateAlbum(f.ctx, f.albumID(t, "Edited"), AlbumEdit{Title: "Edited", ReleaseDate: "2025-01-01"}); err != nil {
+	if err := f.store.UpdateAlbum(f.ctx, f.albumID(t, "Edited"), AlbumEdit{Title: "Edited", ReleaseDate: "2025-01-01", OriginalReleaseDate: "1999-12-31"}); err != nil {
 		t.Fatal(err)
 	}
 	releases, err := f.store.ArtistDiscography(f.ctx, singer)
@@ -50,12 +50,28 @@ func TestArtistDiscographyRelationsAndDateOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []string
+	gotDates := map[string][2]string{}
 	for _, r := range releases {
 		got = append(got, r.Title+":"+r.Relation)
+		gotDates[r.Title] = [2]string{r.ReleaseDate, r.OriginalReleaseDate}
 	}
 	want := []string{"Edited:personal", "Guest:appearance", "Duet:appearance", "Joint:collaboration", "Year only:personal", "Duet compilation:appearance", "Multi compilation:appearance", "Various:appearance", "Solo best:personal", "Older personal:personal", "Undated:personal"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("releases = %v, want %v", got, want)
+	}
+	wantDates := map[string][2]string{
+		"Edited":         {"2025-01-01", "1999-12-31"},
+		"Guest":          {"2024.12.01", ""},
+		"Duet":           {"2024-11-01", ""},
+		"Joint":          {"2024/05/01", ""},
+		"Year only":      {"", ""},
+		"Older personal": {"2021-01-01", "2020-06-15"},
+		"Undated":        {"", ""},
+	}
+	for title, wantPair := range wantDates {
+		if gotDates[title] != wantPair {
+			t.Fatalf("dates[%s] = %v, want %v", title, gotDates[title], wantPair)
+		}
 	}
 	var other int64
 	if err := f.store.db.QueryRowContext(f.ctx, `SELECT id FROM artists WHERE display_name='Other'`).Scan(&other); err != nil {
